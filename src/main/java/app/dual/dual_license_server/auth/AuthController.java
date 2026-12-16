@@ -40,8 +40,9 @@ import app.dual.dual_license_server.user.Identity.Provider;
 		+ "Every sign-in returns the same token pair; a 409 `/problems/device-limit` means: pick a device to remove and call `/v1/auth/complete`.")
 public class AuthController {
 
-	@Schema(description = "Address to send a 6-digit sign-in code to. Trimmed and lower-cased.")
-	public record EmailStartRequest(@Schema(example = "asha@example.com") @NotBlank @Email @Size(max = 254) String email) {
+	@Schema(description = "Address to send a 6-digit code to (trimmed and lower-cased), and whether the user is signing in or creating an account.")
+	public record EmailStartRequest(@Schema(example = "asha@example.com") @NotBlank @Email @Size(max = 254) String email,
+			@Schema(example = "SIGN_IN") @NotNull EmailIntent intent) {
 	}
 
 	@Schema(description = "The emailed code plus the device signing in.")
@@ -132,28 +133,32 @@ public class AuthController {
 	}
 
 	/** Always 202 with an empty body, whether or not the email belongs to a user. */
-	@Operation(summary = "Send a sign-in code", description = "Emails a 6-digit code valid for 10 minutes, replacing any earlier one. Always 202 with an empty body, whether or not the email has an account. Limits: 5 per hour per email, 100 per hour per IP.")
-	@ApiResponse(responseCode = "202", description = "Code sent (or silently not, if limits allow no more).", content = @Content)
+	@Operation(summary = "Send a sign-in or sign-up code", description = "Emails a 6-digit code valid for 10 minutes, replacing any earlier one, and remembers the intent. `SIGN_IN` needs an existing account; `SIGN_UP` needs an email without one (the account is created when the code is verified). Limits run first, so refused requests count too: 5 per hour per email, 100 per hour per IP.")
+	@ApiResponse(responseCode = "202", description = "Code sent.", content = @Content)
 	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/account-not-found`: `SIGN_IN` for an email with no account; no code sent.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/account-exists`: `SIGN_UP` for an email that already has an account; no code sent.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited` (with `Retry-After`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@PostMapping("/email/start")
 	Mono<ResponseEntity<Void>> startEmail(@Valid @RequestBody EmailStartRequest body, ServerHttpRequest request) {
-		return this.emailCodes.start(body.email(), this.clientIp.of(request))
+		return this.emailCodes.start(body.email(), body.intent(), this.clientIp.of(request))
 			.thenReturn(ResponseEntity.accepted().build());
 	}
 
-	@Operation(summary = "Sign in with an email code", description = "Checks the code (5 wrong attempts allowed, single use), finds or creates the user (linking by verified email), registers the device and returns tokens. Limit: 200 per hour per IP.")
+	@Operation(summary = "Sign in with an email code", description = "Checks the code (5 wrong attempts allowed, single use), finds the user (linking an EMAIL identity by verified email) or, only for a code requested with `SIGN_UP`, creates it; registers the device and returns tokens. Limit: 200 per hour per IP.")
 	@ApiResponse(responseCode = "200", description = "Signed in: token pair, user and device.", content = @Content(schema = @Schema(implementation = SignInResult.class)))
 	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "`/problems/invalid-code` (wrong or already used) or `/problems/code-expired`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/account-disabled`: the account is disabled.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/account-not-found`: a code requested with `SIGN_IN` whose account no longer exists; no account is created.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "409", description = "`/problems/device-limit`: the plan's device limit is reached. Lists the active devices and a `pendingSignIn` for `/v1/auth/complete`; no tokens.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "429", description = "`/problems/too-many-attempts` (code deleted; request a new one) or `/problems/rate-limited` (with `Retry-After`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@PostMapping("/email/verify")
 	Mono<SignInResult> verifyEmail(@Valid @RequestBody EmailVerifyRequest body, ServerHttpRequest request) {
 		return limit(Budget.CODE_CHECK, request).then(this.emailCodes.verify(body.email(), body.code()))
-			.flatMap(email -> this.auth.completeSignIn(new SignInIdentity(Provider.EMAIL, email, email, true),
-					body.device()));
+			.flatMap(verified -> this.auth.completeSignIn(
+					new SignInIdentity(Provider.EMAIL, verified.email(), verified.email(), true), body.device(),
+					verified.maySignUp()));
 	}
 
 	@Operation(summary = "Sign in with Google", description = "Verifies a Google ID token (signature, issuer, audience, expiry, verified email), finds, links or creates the user, registers the device and returns tokens. Limit: 200 per hour per IP.")

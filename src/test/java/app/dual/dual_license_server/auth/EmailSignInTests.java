@@ -55,9 +55,23 @@ class EmailSignInTests {
 		return (AuthTestSupport.CapturingEmailSender) this.emailSender;
 	}
 
+	/** Sign-up start: these tests mostly use fresh emails. */
 	WebTestClient.ResponseSpec start(String email, String ip) {
+		return start(email, "SIGN_UP", ip);
+	}
+
+	WebTestClient.ResponseSpec start(String email, String intent, String ip) {
 		return this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", ip)
-			.bodyValue(Map.of("email", email)).exchange();
+			.bodyValue(Map.of("email", email, "intent", intent)).exchange();
+	}
+
+	/** Signs up a fresh email over HTTP and returns the new user's id. */
+	String signUp(String email) {
+		String ip = randomIp();
+		start(email, "SIGN_UP", ip).expectStatus().isAccepted();
+		String body = verify(email, sender().lastCode(email), "install-1", ip).expectStatus().isOk()
+			.expectBody(String.class).returnResult().getResponseBody();
+		return com.jayway.jsonpath.JsonPath.read(body, "$.user.id");
 	}
 
 	WebTestClient.ResponseSpec verify(String email, String code, String installId, String ip) {
@@ -209,6 +223,93 @@ class EmailSignInTests {
 
 	static String wrong(String code) {
 		return code.equals("000000") ? "111111" : "000000";
+	}
+
+	// --- intent (change email-sign-up-intent)
+
+	@Test
+	void signInForAnEmailWithNoAccountIs404AndSendsNoCode() {
+		String email = randomEmail();
+		start(email, "SIGN_IN", randomIp()).expectStatus().isNotFound()
+			.expectBody().jsonPath("$.type").isEqualTo("/problems/account-not-found");
+		assertThat(sender().sentCount(email)).isZero();
+		StepVerifier.create(this.codes.findById(Hashes.sha256(email))).verifyComplete();
+	}
+
+	@Test
+	void signUpForAnEmailThatHasAnAccountIs409AndSendsNoCode() {
+		String email = randomEmail();
+		signUp(email);
+		int sentBefore = sender().sentCount(email);
+
+		start(email, "SIGN_UP", randomIp()).expectStatus().isEqualTo(409)
+			.expectBody().jsonPath("$.type").isEqualTo("/problems/account-exists");
+		assertThat(sender().sentCount(email)).isEqualTo(sentBefore);
+		StepVerifier.create(this.codes.findById(Hashes.sha256(email))).verifyComplete();
+	}
+
+	@Test
+	void signInForAnExistingAccountSendsACodeAndSignsIntoThatUser() {
+		String email = randomEmail();
+		String userId = signUp(email);
+		String ip = randomIp();
+
+		start(email, "SIGN_IN", ip).expectStatus().isAccepted();
+		verify(email, sender().lastCode(email), "install-1", ip).expectStatus().isOk()
+			.expectBody().jsonPath("$.user.id").isEqualTo(userId);
+	}
+
+	@Test
+	void signUpForANewEmailSendsACodeStoresTheIntentAndCreatesTheUser() {
+		String email = randomEmail();
+		String ip = randomIp();
+		start(email, "SIGN_UP", ip).expectStatus().isAccepted();
+		StepVerifier.create(this.codes.findById(Hashes.sha256(email)).map(OtpCode::intent))
+			.expectNext(EmailIntent.SIGN_UP)
+			.verifyComplete();
+		StepVerifier.create(this.users.findByEmail(email)).verifyComplete();
+
+		verify(email, sender().lastCode(email), "install-1", ip).expectStatus().isOk();
+		StepVerifier.create(this.users.findByEmail(email).map(user -> user.email())).expectNext(email).verifyComplete();
+	}
+
+	@Test
+	void signInCodeNeverCreatesAUser() {
+		String email = randomEmail();
+		String userId = signUp(email);
+		String ip = randomIp();
+		start(email, "SIGN_IN", ip).expectStatus().isAccepted();
+		StepVerifier.create(this.codes.findById(Hashes.sha256(email)).map(OtpCode::intent))
+			.expectNext(EmailIntent.SIGN_IN)
+			.verifyComplete();
+		// The account disappears between start and verify.
+		this.identities.findAll().filter(identity -> identity.userId().equals(userId))
+			.flatMap(this.identities::delete).then(this.users.deleteById(userId)).block();
+
+		verify(email, sender().lastCode(email), "install-1", ip).expectStatus().isNotFound()
+			.expectBody()
+			.jsonPath("$.type").isEqualTo("/problems/account-not-found")
+			.jsonPath("$.accessToken").doesNotExist();
+		StepVerifier.create(this.users.findByEmail(email)).verifyComplete();
+	}
+
+	@Test
+	void rateLimitsApplyBeforeTheAccountLookup() {
+		String email = randomEmail();
+		String ip = randomIp();
+		for (int i = 0; i < 5; i++) {
+			start(email, "SIGN_IN", ip).expectStatus().isNotFound();
+		}
+		// Refused requests counted: the 6th is 429, not another 404.
+		start(email, "SIGN_IN", ip).expectStatus().isEqualTo(429).expectHeader().exists(HttpHeaders.RETRY_AFTER);
+		start(email, "SIGN_UP", ip).expectStatus().isEqualTo(429);
+	}
+
+	@Test
+	void missingOrUnknownIntentIs400() {
+		this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", randomIp())
+			.bodyValue(Map.of("email", randomEmail())).exchange().expectStatus().isBadRequest();
+		start(randomEmail(), "REGISTER", randomIp()).expectStatus().isBadRequest();
 	}
 
 }

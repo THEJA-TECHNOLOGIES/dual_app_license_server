@@ -242,7 +242,7 @@ class EndpointTests {
 	void codesAndTokensNeverAppearInLogsOrErrorResponses(CapturedOutput output) {
 		String email = randomEmail();
 		String ip = randomIp();
-		this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", ip).bodyValue(Map.of("email", email))
+		this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", ip).bodyValue(Map.of("email", email, "intent", "SIGN_UP"))
 			.exchange().expectStatus().isAccepted();
 		String code = ((AuthTestSupport.CapturingEmailSender) this.emailSender).lastCode(email);
 		String wrong = code.equals("000000") ? "111111" : "000000";

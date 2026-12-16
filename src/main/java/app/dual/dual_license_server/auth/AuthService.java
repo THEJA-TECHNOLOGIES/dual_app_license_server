@@ -71,7 +71,16 @@ public class AuthService {
 	 * {@link DeviceLimitException} carrying a {@code pendingSignIn} for {@link #completeAfterRemoval}.
 	 */
 	public Mono<SignInResult> completeSignIn(SignInIdentity identity, DeviceInfo device) {
-		return resolveUser(identity).flatMap(AuthService::requireActive).flatMap(user -> signInDevice(user, device));
+		return completeSignIn(identity, device, true);
+	}
+
+	/**
+	 * Signs in; with {@code mayCreate} false (an email code requested for sign-in) an unknown user
+	 * is 404 {@code /problems/account-not-found} and nothing is written.
+	 */
+	public Mono<SignInResult> completeSignIn(SignInIdentity identity, DeviceInfo device, boolean mayCreate) {
+		return resolveUser(identity, mayCreate).flatMap(AuthService::requireActive)
+			.flatMap(user -> signInDevice(user, device));
 	}
 
 	/** Errors with 403 {@code /problems/account-disabled} unless the user is active. */
@@ -131,9 +140,13 @@ public class AuthService {
 		return this.devices.remove(userId, deviceId);
 	}
 
-	/** Finds the user for this identity, else links it to the user with the same verified email, else creates one. */
-	Mono<User> resolveUser(SignInIdentity identity) {
-		Mono<User> resolve = findByIdentity(identity).switchIfEmpty(Mono.defer(() -> linkOrCreate(identity)));
+	/**
+	 * Finds the user for this identity, else links it to the user with the same verified email,
+	 * else creates one (only when {@code mayCreate}).
+	 */
+	Mono<User> resolveUser(SignInIdentity identity, boolean mayCreate) {
+		Mono<User> resolve = findByIdentity(identity)
+			.switchIfEmpty(Mono.defer(() -> linkOrCreate(identity, mayCreate)));
 		return this.transactional.transactional(resolve)
 			// Two first sign-ins of the same identity at once: the other one created it.
 			.onErrorResume(DuplicateKeyException.class, ex -> findByIdentity(identity));
@@ -144,12 +157,15 @@ public class AuthService {
 			.flatMap(found -> this.users.findById(found.userId()));
 	}
 
-	private Mono<User> linkOrCreate(SignInIdentity identity) {
+	private Mono<User> linkOrCreate(SignInIdentity identity, boolean mayCreate) {
 		Instant now = this.clock.instant();
 		String email = identity.emailVerified() ? identity.email() : null;
 		Mono<User> byEmail = (email != null) ? this.users.findByEmail(email) : Mono.empty();
-		return byEmail.switchIfEmpty(Mono.defer(() -> this.users
-			.insert(new User(Ids.newId(), email, User.Status.ACTIVE, User.DEFAULT_PLAN, now, null))))
+		Mono<User> create = mayCreate
+				? Mono.defer(() -> this.users
+					.insert(new User(Ids.newId(), email, User.Status.ACTIVE, User.DEFAULT_PLAN, now, null)))
+				: Mono.error(EmailCodeService::accountNotFound);
+		return byEmail.switchIfEmpty(create)
 			.flatMap(user -> this.identities
 				.insert(new Identity(Ids.newId(), user.id(), identity.provider(), identity.subject(), now))
 				.thenReturn(user));

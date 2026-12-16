@@ -65,7 +65,7 @@ class OpenApiDocTests {
 	@Test
 	void everyProblemTypeIsDocumented() {
 		String doc = json();
-		for (String type : List.of("account-disabled", "code-expired", "device-limit", "device-not-found", "invalid-code",
+		for (String type : List.of("account-disabled", "account-exists", "account-not-found", "code-expired", "device-limit", "device-not-found", "invalid-code",
 				"invalid-id-token", "invalid-pending-sign-in", "invalid-refresh-token", "rate-limited", "token-reused",
 				"too-many-attempts")) {
 			assertThat(doc).as(type).contains("/problems/" + type);

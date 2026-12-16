@@ -136,7 +136,7 @@ class SocialSignInTests {
 	void emailUserThenGoogleWithTheSameVerifiedEmailIsOneUser() {
 		String email = randomEmail();
 		String ip = randomIp();
-		this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", ip).bodyValue(Map.of("email", email))
+		this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", ip).bodyValue(Map.of("email", email, "intent", "SIGN_UP"))
 			.exchange().expectStatus().isAccepted();
 		String code = ((AuthTestSupport.CapturingEmailSender) this.emailSender).lastCode(email);
 		String emailUser = userId(this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", ip)
@@ -162,7 +162,7 @@ class SocialSignInTests {
 			.jsonPath("$.accessToken").doesNotExist();
 
 		String ip = randomIp();
-		this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", ip).bodyValue(Map.of("email", email))
+		this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", ip).bodyValue(Map.of("email", email, "intent", "SIGN_IN"))
 			.exchange().expectStatus().isAccepted();
 		String code = ((AuthTestSupport.CapturingEmailSender) this.emailSender).lastCode(email);
 		this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", ip)
@@ -183,10 +183,10 @@ class SocialSignInTests {
 		String ip = randomIp();
 		for (int i = 0; i < 100; i++) {
 			this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", ip)
-				.bodyValue(Map.of("email", randomEmail())).exchange().expectStatus().isAccepted();
+				.bodyValue(Map.of("email", randomEmail(), "intent", "SIGN_UP")).exchange().expectStatus().isAccepted();
 		}
 		this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", ip)
-			.bodyValue(Map.of("email", randomEmail())).exchange().expectStatus().isEqualTo(429);
+			.bodyValue(Map.of("email", randomEmail(), "intent", "SIGN_UP")).exchange().expectStatus().isEqualTo(429);
 
 		// Code sends are used up; the other budgets for the same IP are untouched.
 		this.client.post().uri("/v1/auth/oauth/google").header("X-Forwarded-For", ip)

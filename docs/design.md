@@ -101,7 +101,7 @@ The same layers apply on Android, iOS, macOS and Windows. Screens never call the
 
 Sign-in is passwordless: an emailed 6-digit code, Sign in with Google, or Sign in with Apple. No passwords means no password storage, resets or breach risk. Apple requires Sign in with Apple on iOS whenever Google sign-in is offered.
 
-1. **Start:** the app calls `POST /v1/auth/email/start`; the server stores a hashed code in MongoDB with a 10-minute TTL and emails it. Limit 5 sends per hour per email and per IP.
+1. **Start:** the app calls `POST /v1/auth/email/start` with the email and an intent, `SIGN_IN` or `SIGN_UP` (separate screens in the app). After the rate limits (5 sends per hour per email, 100 per IP), `SIGN_IN` for an email with no account returns 404 `/problems/account-not-found` and `SIGN_UP` for an email that has one returns 409 `/problems/account-exists`, without sending a code. Otherwise the server stores a hashed code with the intent in MongoDB with a 10-minute TTL and emails it. Verifying creates an account only for a `SIGN_UP` code. (Change `email-sign-up-intent`.)
 2. **Verify:** `POST /v1/auth/email/verify` with the code (5 tries), or `POST /v1/auth/oauth/{google|apple}` with the provider's ID token, which the server checks against the provider's published keys.
 3. **Register the device** in the same call: a device ID made on first install and kept in Keychain or Android Keystore, plus platform, model and app version.
 4. **Tokens back:** an access token (JWT, ES256, 15 minutes) and a refresh token (random 256-bit, stored only as a SHA-256 hash, 60 days, tied to that device).
@@ -225,7 +225,7 @@ All routes are versioned under `/v1`, JSON over HTTPS, errors as RFC 9457 proble
 
 | Method and path | Auth | Purpose |
 | --- | --- | --- |
-| POST /v1/auth/email/start | none, rate-limited | Send a 6-digit code |
+| POST /v1/auth/email/start | none, rate-limited | Send a 6-digit code for `SIGN_IN` (account must exist) or `SIGN_UP` (must not) |
 | POST /v1/auth/email/verify | none, rate-limited | Code + device info → tokens |
 | POST /v1/auth/oauth/google, /apple | none | Provider ID token + device info → tokens |
 | POST /v1/auth/refresh | refresh token | Rotate tokens |

@@ -29,6 +29,7 @@ import reactor.core.publisher.Mono;
 import app.dual.dual_license_server.common.ApiProblem;
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.ratelimit.RateLimiter;
+import app.dual.dual_license_server.user.UserRepository;
 
 /**
  * Emailed 6-digit sign-in codes. Only an HMAC of each code (keyed with the server pepper and
@@ -50,6 +51,8 @@ public class EmailCodeService {
 
 	private final OtpCodeRepository codes;
 
+	private final UserRepository users;
+
 	private final ReactiveMongoTemplate mongo;
 
 	private final EmailSender emailSender;
@@ -60,9 +63,11 @@ public class EmailCodeService {
 
 	private final byte[] pepper;
 
-	public EmailCodeService(OtpCodeRepository codes, ReactiveMongoTemplate mongo, EmailSender emailSender,
-			RateLimiter rateLimiter, AuthProperties properties, Environment environment, Clock clock) {
+	public EmailCodeService(OtpCodeRepository codes, UserRepository users, ReactiveMongoTemplate mongo,
+			EmailSender emailSender, RateLimiter rateLimiter, AuthProperties properties, Environment environment,
+			Clock clock) {
 		this.codes = codes;
+		this.users = users;
 		this.mongo = mongo;
 		this.emailSender = emailSender;
 		this.rateLimiter = rateLimiter;
@@ -76,27 +81,39 @@ public class EmailCodeService {
 	}
 
 	/**
-	 * Sends a new code to {@code email}, replacing any earlier one. Limits: 5 per hour per email,
-	 * 100 per hour per IP (loose for carrier NAT). Completes the same way whether or not a user has this email.
+	 * Sends a new code to {@code email}, replacing any earlier one, and stores {@code intent} with
+	 * it. Limits run first (5 per hour per email, 100 per hour per IP, loose for carrier NAT), so
+	 * refused requests count too. Then: {@code SIGN_IN} without a user is 404
+	 * {@code /problems/account-not-found}, {@code SIGN_UP} with a user is 409
+	 * {@code /problems/account-exists}; neither stores or sends a code.
 	 */
-	public Mono<Void> start(String email, String clientIp) {
+	public Mono<Void> start(String email, EmailIntent intent, String clientIp) {
 		String normalized = normalize(email);
 		String emailKey = Hashes.sha256(normalized);
-		String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
-		OtpCode otp = new OtpCode(emailKey, hmac(normalized, code), 0, this.clock.instant().plus(CODE_TTL));
 		return this.rateLimiter.check("code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
 			.then(this.rateLimiter.check("code-email:" + emailKey, 5, Duration.ofHours(1)))
-			.then(this.codes.save(otp))
-			.then(this.emailSender.sendSignInCode(normalized, code));
+			.then(this.users.findByEmail(normalized).hasElement())
+			.flatMap(exists -> {
+				if (intent == EmailIntent.SIGN_IN && !exists) {
+					return Mono.error(accountNotFound());
+				}
+				if (intent == EmailIntent.SIGN_UP && exists) {
+					return Mono.error(accountExists());
+				}
+				String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
+				OtpCode otp = new OtpCode(emailKey, hmac(normalized, code), 0, this.clock.instant().plus(CODE_TTL),
+						intent);
+				return this.codes.save(otp).then(this.emailSender.sendSignInCode(normalized, code));
+			});
 	}
 
 	/**
 	 * Checks {@code code} for {@code email}. On success the code is deleted and the normalized
-	 * email is returned. Errors: 401 {@code /problems/invalid-code} (wrong, unknown or already
+	 * email is returned with the intent the code was requested with. Errors: 401 {@code /problems/invalid-code} (wrong, unknown or already
 	 * used), 401 {@code /problems/code-expired}, 429 {@code /problems/too-many-attempts} (the
 	 * code is deleted after 5 wrong attempts).
 	 */
-	public Mono<String> verify(String email, String code) {
+	public Mono<VerifiedEmail> verify(String email, String code) {
 		String normalized = normalize(email);
 		String emailKey = Hashes.sha256(normalized);
 		Instant now = this.clock.instant();
@@ -114,7 +131,7 @@ public class EmailCodeService {
 				Query exact = Query.query(Criteria.where("_id").is(emailKey).and("codeHash").is(otp.codeHash()));
 				return this.mongo.findAndRemove(exact, OtpCode.class)
 					.switchIfEmpty(Mono.error(EmailCodeService::invalidCode))
-					.thenReturn(normalized);
+					.thenReturn(new VerifiedEmail(normalized, otp.intentOrSignIn()));
 			}
 			Query sameCode = Query.query(Criteria.where("_id").is(emailKey).and("codeHash").is(otp.codeHash()));
 			return this.mongo.updateFirst(sameCode, new Update().inc("attempts", 1), OtpCode.class)
@@ -145,6 +162,16 @@ public class EmailCodeService {
 		byte[] random = new byte[32];
 		RANDOM.nextBytes(random);
 		return random;
+	}
+
+	static RuntimeException accountNotFound() {
+		return ApiProblem.of(HttpStatus.NOT_FOUND, "/problems/account-not-found", "No account",
+				"No account uses this email. Create an account instead.");
+	}
+
+	static RuntimeException accountExists() {
+		return ApiProblem.of(HttpStatus.CONFLICT, "/problems/account-exists", "Account exists",
+				"An account already uses this email. Sign in instead.");
 	}
 
 	static RuntimeException invalidCode() {

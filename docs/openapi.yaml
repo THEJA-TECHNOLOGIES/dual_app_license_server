@@ -82,8 +82,10 @@ paths:
   /v1/auth/email/start:
     post:
       description: "Emails a 6-digit code valid for 10 minutes, replacing any earlier\
-        \ one. Always 202 with an empty body, whether or not the email has an account.\
-        \ Limits: 5 per hour per email, 100 per hour per IP."
+        \ one, and remembers the intent. `SIGN_IN` needs an existing account; `SIGN_UP`\
+        \ needs an email without one (the account is created when the code is verified).\
+        \ Limits run first, so refused requests count too: 5 per hour per email, 100\
+        \ per hour per IP."
       operationId: startEmail
       requestBody:
         content:
@@ -93,27 +95,42 @@ paths:
         required: true
       responses:
         "202":
-          description: "Code sent (or silently not, if limits allow no more)."
+          description: Code sent.
         "400":
           content:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
           description: Invalid request body (`about:blank`).
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/account-not-found`: `SIGN_IN` for an email with\
+            \ no account; no code sent."
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/account-exists`: `SIGN_UP` for an email that already\
+            \ has an account; no code sent."
         "429":
           content:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
           description: '`/problems/rate-limited` (with `Retry-After`).'
-      summary: Send a sign-in code
+      summary: Send a sign-in or sign-up code
       tags:
       - Auth
   /v1/auth/email/verify:
     post:
       description: "Checks the code (5 wrong attempts allowed, single use), finds\
-        \ or creates the user (linking by verified email), registers the device and\
-        \ returns tokens. Limit: 200 per hour per IP."
+        \ the user (linking an EMAIL identity by verified email) or, only for a code\
+        \ requested with `SIGN_UP`, creates it; registers the device and returns tokens.\
+        \ Limit: 200 per hour per IP."
       operationId: verifyEmail
       requestBody:
         content:
@@ -146,6 +163,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
           description: "`/problems/account-disabled`: the account is disabled."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/account-not-found`: a code requested with `SIGN_IN`\
+            \ whose account no longer exists; no account is created."
         "409":
           content:
             application/problem+json:
@@ -541,7 +565,8 @@ components:
           example: ANDROID
     EmailStartRequest:
       type: object
-      description: Address to send a 6-digit sign-in code to. Trimmed and lower-cased.
+      description: "Address to send a 6-digit code to (trimmed and lower-cased), and\
+        \ whether the user is signing in or creating an account."
       properties:
         email:
           type: string
@@ -549,8 +574,17 @@ components:
           example: asha@example.com
           maxLength: 254
           minLength: 0
+        intent:
+          type: string
+          description: "`SIGN_IN`: the email must have an account. `SIGN_UP`: the\
+            \ email must not have one; verifying the code creates it."
+          enum:
+          - SIGN_IN
+          - SIGN_UP
+          example: SIGN_IN
       required:
       - email
+      - intent
     EmailVerifyRequest:
       type: object
       description: The emailed code plus the device signing in.
