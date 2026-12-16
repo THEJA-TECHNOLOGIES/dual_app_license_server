@@ -38,3 +38,12 @@ management:
           include: livenessState
         readiness:
           include: readinessState,mongo
+
+app:
+  plans:
+    free:
+      max-devices: 1
+    plus:
+      max-devices: 2
+    pro:
+      max-devices: 3

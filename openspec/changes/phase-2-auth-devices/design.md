@@ -26,7 +26,7 @@ common/ratelimit/ RateLimiter
 | --- | --- | --- |
 | users | _id, email (lower-case), status (ACTIVE, DISABLED), planCode (default `free`), createdAt, lastSignInAt | unique email |
 | identities | _id, userId, provider (EMAIL, GOOGLE, APPLE), subject, createdAt | unique (provider, subject); userId |
-| devices | _id, userId, installId, platform (ANDROID, IOS, MACOS, WINDOWS), model, appVersion, createdAt, lastSeenAt, revokedAt | unique (userId, installId); userId |
+| devices | _id, userId, installId, platform (ANDROID, IOS, MACOS, WINDOWS), model, appVersion, createdAt, lastSeenAt, revokedAt | unique (userId, installId), which also serves lookups by userId |
 | refresh_tokens | _id, userId, deviceId, familyId, tokenHash, createdAt, expiresAt, usedAt, revokedAt | unique tokenHash; familyId; TTL on expiresAt |
 | otp_codes | _id = sha256(email), codeHash, attempts, expiresAt | TTL on expiresAt |
 | rate_limits | _id = key + window start, count, expiresAt | TTL on expiresAt |

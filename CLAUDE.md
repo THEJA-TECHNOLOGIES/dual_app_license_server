@@ -43,4 +43,4 @@ docker run -e SPRING_PROFILES_ACTIVE=prod -e SPRING_MONGODB_URI=... -e APP_JWT_S
 ```
 - Port 8080 is the API; 8081 is Actuator health (`/actuator/health/liveness`, `/readiness`) and must stay internal.
 - With profile `prod`, startup fails if `SPRING_MONGODB_URI` is missing.
-- The Docker image is built only in GitHub Actions (on push to `develop`) from the CI jar.
+- The Docker image is built only in GitHub Actions (on push to `dev`) from the CI jar.
