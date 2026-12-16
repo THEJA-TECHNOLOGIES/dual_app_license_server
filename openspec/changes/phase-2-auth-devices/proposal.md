@@ -10,7 +10,7 @@ Phase 1 left every route refused. The design makes sign-in mandatory for every u
 - Device registration in the same call as sign-in, with a per-plan device limit (Free 1, Plus 2, Pro 3 for now, from configuration).
 - Session tokens: ES256 access token (15 min) + opaque rotating refresh token (60 days, stored as SHA-256 hash, one family per device, reuse revokes the family).
 - Security: replace the phase-1 deny-all rule with JWT resource-server authentication; `/v1/auth/**` public, everything else needs a valid access token for a non-revoked device.
-- Endpoints: `/v1/auth/email/start`, `/v1/auth/email/verify`, `/v1/auth/oauth/google`, `/v1/auth/oauth/apple`, `/v1/auth/refresh`, `/v1/auth/logout`, `GET /v1/me`, `GET /v1/devices`, `DELETE /v1/devices/{id}`.
+- Endpoints: `/v1/auth/email/start`, `/v1/auth/email/verify`, `/v1/auth/oauth/google`, `/v1/auth/oauth/apple`, `/v1/auth/complete` (finish sign-in after removing a device at the limit), `/v1/auth/refresh`, `/v1/auth/logout`, `GET /v1/me`, `GET /v1/devices`, `DELETE /v1/devices/{id}`.
 - MongoDB collections `users`, `identities`, `devices`, `refresh_tokens`, `otp_codes`, `rate_limits` and a small versioned migration runner that creates their indexes (TTL included).
 - Rate limits on code sends, code checks and sign-ins, stored in MongoDB with TTL (no Redis).
 
@@ -30,6 +30,6 @@ Phase 1 left every route refused. The design makes sign-in mandatory for every u
 ## Impact
 
 - Code: new packages `auth`, `device`, `user`, `common/migration`, `common/ratelimit`, `common/security` (token service, key loading).
-- Config: `app.jwt.signing-key` (PEM PKCS#8 EC P-256) and `app.jwt.key-id` become required under `prod`; new `app.auth.google.client-ids`, `app.auth.apple.audiences`; `app.plans.<code>.max-devices`.
+- Config: `app.jwt.signing-key` (a private EC P-256 JWK as JSON, which also carries the `kid`) becomes required under `prod`; new `app.auth.google.client-ids`, `app.auth.apple.audiences`; `app.plans.<code>.max-devices`.
 - No new Maven dependencies: Nimbus JOSE comes with the OAuth2 resource-server starter.
 - Out of scope: real email delivery provider (an `EmailSender` interface with a log-only dev implementation ships now; provider chosen later), licenses and JWKS endpoint (phase 3), account sync (phase 4), Play Integrity / App Attest (later), account deletion (phase 6).

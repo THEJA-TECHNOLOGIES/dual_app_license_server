@@ -29,6 +29,7 @@ common/ratelimit/ RateLimiter
 | devices | _id, userId, installId, platform (ANDROID, IOS, MACOS, WINDOWS), model, appVersion, createdAt, lastSeenAt, revokedAt | unique (userId, installId), which also serves lookups by userId |
 | refresh_tokens | _id, userId, deviceId, familyId, tokenHash, createdAt, expiresAt, usedAt, revokedAt | unique tokenHash; familyId; TTL on expiresAt |
 | otp_codes | _id = sha256(email), codeHash, attempts, expiresAt | TTL on expiresAt |
+| pending_sign_ins | _id = sha256(pendingSignIn), userId, planCode, device (DeviceInfo), expiresAt | TTL on expiresAt (migration `0002-pending-sign-ins`) |
 | rate_limits | _id = key + window start, count, expiresAt | TTL on expiresAt |
 | migrations | _id = migration id, appliedAt | — |
 
@@ -50,14 +51,16 @@ Verify the provider ID token locally with `NimbusReactiveJwtDecoder.withJwkSetUr
 
 ### Complete sign-in (shared by all three methods)
 1. Find or create the user and identity (in a Mongo transaction).
-2. Register device: upsert by (userId, installId); if it is new and the user's active devices >= plan limit → 409 problem with `type` `/problems/device-limit` and the list of active devices (id, platform, model, lastSeenAt) so the app can offer removal. The 409 response also carries a short-lived (5 min) single-use `pendingSignIn` token so the app can retry after removing a device without re-entering the code; keep it simple: an opaque value stored in `otp_codes`-style TTL doc.
+2. Register device: upsert by (userId, installId); if it is new and the user's active devices >= plan limit → 409 problem with `type` `/problems/device-limit` and the list of active devices (id, platform, model, lastSeenAt) so the app can offer removal. The 409 response also carries `pendingSignIn`: 32 random bytes (base64url), valid 5 minutes, single use, stored only as its SHA-256 in `pending_sign_ins` with the user id, plan and the new device's info.
+   - `POST /v1/auth/complete {pendingSignIn, removeDeviceId}` (public, rate-limited like other sign-ins): look up by hash (unexpired) → check `removeDeviceId` is an active device of that user (else 404, pending kept) → atomically delete the pending document (`findAndRemove`; if already gone → 401 `/problems/invalid-pending-sign-in`) → revoke that device and its refresh tokens → register the new device → issue tokens. Same response as a normal sign-in.
 3. Issue tokens (below), update `lastSignInAt`, `lastSeenAt`.
 Response: `{accessToken, accessTokenExpiresAt, refreshToken, refreshTokenExpiresAt, user: {id, email, planCode}, device: {id}}`.
 
 ### Tokens
-- Access token: JWT ES256, header `kid` = `app.jwt.key-id`; claims `iss` = `app.jwt.issuer` (default `https://api.dual.app`, placeholder), `sub` userId, `did` deviceId, `plan` planCode, `iat`, `exp` = 15 min, `jti`. Signed with Nimbus `ECDSASigner` (CPU-only, no blocking I/O).
-- `SigningKeyLoader` reads `app.jwt.signing-key` (PEM, PKCS#8, EC P-256) at startup; public key derived from it. Outside `prod`, if missing, generate an ephemeral key and log a WARN.
-- Validation: `ReactiveJwtDecoder` built with `NimbusReactiveJwtDecoder.withPublicKey(ecPublicKey).signatureAlgorithm(ES256)`, plus issuer validator; then a reactive check that `did` is not revoked (cache-free lookup on `devices`; acceptable at this scale). Principal exposes userId, deviceId, plan.
+- Access token: JWT ES256, header `kid` = the signing JWK's `kid`; claims `iss` = `app.jwt.issuer` (default `https://api.dual.app`, placeholder), `sub` userId, `did` deviceId, `plan` planCode, `iat`, `exp` = 15 min, `jti`. Signed with Nimbus `ECDSASigner` (CPU-only, no blocking I/O).
+- `SigningKeyLoader` reads `app.jwt.signing-key` at startup: a private EC P-256 JWK as JSON, parsed with Nimbus `ECKey.parse`, holding the private key, public key and `kid` in one value (no separate key-id setting, no key derivation code). It must be curve P-256, have the private part `d`, and have a `kid`. Outside `prod`, if missing, generate an ephemeral key with `ECKeyGenerator(Curve.P_256)` and log a WARN. Keys are made with the test-scope `TestSigningKeys` generator (see CLAUDE.md).
+- Verification uses `NimbusReactiveJwtDecoder.withJwkSource` serving the public JWK, because Spring's `withPublicKey` builder accepts only RSA keys.
+- Validation: `ReactiveJwtDecoder` built with `NimbusReactiveJwtDecoder.withJwkSource(...)` + `jwsAlgorithm(ES256)`, plus issuer validator; then a reactive check that `did` is not revoked (cache-free lookup on `devices`; acceptable at this scale). Principal exposes userId, deviceId, plan.
 - Refresh token: 32 random bytes, base64url; store SHA-256 hash. `refresh`: look up by hash; if `usedAt` or `revokedAt` set → revoke whole family + 401 (`/problems/token-reused`); if expired → 401; else mark used, issue new pair in same family, update device `lastSeenAt`.
 - `logout`: revoke all refresh tokens of the caller's device family. Access tokens expire naturally (≤15 min) and are rejected sooner because the device check fails after `DELETE /v1/devices/{id}`.
 
@@ -71,16 +74,17 @@ Response: `{accessToken, accessTokenExpiresAt, refreshToken, refreshTokenExpires
 `RateLimiter.check(key, limit, window)`: `findAndModify` upsert `$inc` on `_id = key:windowStart` with TTL; over the limit → 429 problem with `Retry-After`. Client IP from `X-Forwarded-For` only when `app.trust-proxy=true`, else remote address.
 
 ### Errors
-All as `ProblemDetail` with stable `type` URIs: `/problems/invalid-code`, `/problems/code-expired`, `/problems/too-many-attempts`, `/problems/rate-limited`, `/problems/invalid-id-token`, `/problems/device-limit`, `/problems/token-reused`, `/problems/invalid-refresh-token`. Never echo codes or tokens.
+All as `ProblemDetail` with stable `type` URIs: `/problems/invalid-code`, `/problems/code-expired`, `/problems/too-many-attempts`, `/problems/rate-limited`, `/problems/invalid-id-token`, `/problems/device-limit`, `/problems/token-reused`, `/problems/invalid-refresh-token`, `/problems/invalid-pending-sign-in`. Never echo codes or tokens.
 
 ### Tests
 Testcontainers Mongo (replica set mode for transactions). `WebTestClient` end-to-end for each endpoint; `StepVerifier` for services. Social verification tested with a locally generated RSA/EC key and a stub JWKS served by a `MockWebServer`-free approach: inject the `ReactiveJwtDecoder` as a bean so tests can replace it.
 
 ## Risks / Trade-offs
 - [Single instance migration runner] → add a lock document before scaling out.
+- [Two new installs signing in at the same instant can both pass the device-limit count] → accepted for now; phase 6 follow-up: keep a conditional active-device counter on the user and increment it only while below the limit.
 - [Device check on every request hits Mongo] → fine now; add a short cache later if needed.
 - [LoggingEmailSender prints codes] → only non-prod; prod startup fails without a real sender.
-- [Pepper or signing key rotation] → `kid` in tokens; pepper rotation invalidates only in-flight codes (10 min).
+- [Pepper or signing key rotation] → `kid` in tokens (from the JWK); pepper rotation invalidates only in-flight codes (10 min).
 
 ## Migration Plan
-No users exist yet. Add GitHub/host secrets `APP_JWT_SIGNING_KEY`, `APP_JWT_KEY_ID`, `APP_AUTH_CODE_PEPPER`, `APP_AUTH_GOOGLE_CLIENT_IDS`, `APP_AUTH_APPLE_AUDIENCES` before deploying.
+No users exist yet. Add GitHub/host secrets `APP_JWT_SIGNING_KEY` (JWK JSON), `APP_AUTH_CODE_PEPPER`, `APP_AUTH_GOOGLE_CLIENT_IDS`, `APP_AUTH_APPLE_AUDIENCES` before deploying.

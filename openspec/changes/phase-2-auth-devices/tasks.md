@@ -15,7 +15,7 @@
 - [x] 1.2 `common/migration`: `Migration` interface, `MigrationRunner` (ordered, recorded in `migrations`, fails startup on error, readiness only after success); verify with Testcontainers that a second start runs nothing
 - [x] 1.3 Migration `0001-auth-indexes`: all indexes in design.md incl. TTL on `refresh_tokens.expiresAt`, `otp_codes.expiresAt`, `rate_limits.expiresAt`; verify via `listIndexes`
 - [x] 1.4 `common/ratelimit/RateLimiter` (Mongo upsert counter, 429 + `Retry-After`); verify limit+1 call fails
-- [x] 1.5 Config records: `JwtProperties` (signing-key, key-id, issuer), `AuthProperties` (code-pepper, google client-ids, apple audiences), `PlanProperties` (max-devices per plan); add the new prod-required settings to `RequiredProductionSettings`; verify prod start without them fails naming them
+- [x] 1.5 Config records: `JwtProperties` (signing-key, issuer; key-id later dropped, the `kid` comes from the JWK), `AuthProperties` (code-pepper, google client-ids, apple audiences), `PlanProperties` (max-devices per plan); add the new prod-required settings to `RequiredProductionSettings`; verify prod start without them fails naming them
 
 ## 2. Users, identities, devices
 
@@ -24,8 +24,8 @@
 
 ## 3. Tokens and security
 
-- [ ] 3.1 `SigningKeyLoader` (PEM PKCS#8 EC P-256; ephemeral key + WARN outside prod) and `TokenService` (ES256 access token with `kid`, `sub`, `did`, `plan`; refresh token create/rotate/revoke with family reuse detection); verify with StepVerifier incl. reuse case
-- [ ] 3.2 Replace phase-1 `SecurityConfig`: `/v1/auth/**` public, health as before, rest JWT resource server with ES256 public-key decoder + issuer validator + revoked-device check; keep problem-details handlers; verify `/v1/me` 401 without token, 200 with token, 401 after device removal
+- [x] 3.1 `SigningKeyLoader` (EC P-256 JWK JSON via Nimbus `ECKey.parse`, `kid` from the JWK; ephemeral key + WARN outside prod; test-scope `TestSigningKeys` generator) and `TokenService` (ES256 access token with `kid`, `sub`, `did`, `plan`; refresh token create/rotate/revoke with family reuse detection); verify with StepVerifier incl. reuse case
+- [x] 3.2 Replace phase-1 `SecurityConfig`: `/v1/auth/**` public, health as before, rest JWT resource server with ES256 public-key decoder + issuer validator + revoked-device check; keep problem-details handlers; verify `/v1/me` 401 without token, 200 with token, 401 after device removal
 
 ## 4. Sign-in methods
 
@@ -33,14 +33,19 @@
 - [ ] 4.2 `EmailCodeService` start/verify (HMAC with pepper, 10-min TTL, 5 attempts, single use, rate limits); verify all auth-email-code scenarios with WebTestClient
 - [ ] 4.3 `SocialTokenVerifier` for Google and Apple (`NimbusReactiveJwtDecoder.withJwkSetUri`, issuer/audience/expiry, Google `email_verified`), decoders as replaceable beans; verify with test-generated keys
 - [ ] 4.4 `AuthService.completeSignIn` (find/create/link user in a transaction → register device → issue tokens); verify linking by verified email
+- [ ] 4.5 Pending sign-in at the device limit: migration `0002-pending-sign-ins` (TTL index); on `DeviceLimitException` add a 5-min single-use `pendingSignIn` (stored as SHA-256) to the 409; `AuthService.completeAfterRemoval(pendingSignIn, removeDeviceId)` revokes that device and its refresh tokens, registers the new device and issues tokens; verify the three "Finish sign-in by removing a device" scenarios
 
 ## 5. Endpoints
 
-- [ ] 5.1 `AuthController`: email/start, email/verify, oauth/google, oauth/apple, refresh, logout, with Bean Validation on request records
+- [ ] 5.1 `AuthController`: email/start, email/verify, oauth/google, oauth/apple, complete, refresh, logout, with Bean Validation on request records
 - [ ] 5.2 `MeController` `GET /v1/me`; `DeviceController` `GET /v1/devices`, `DELETE /v1/devices/{id}`
 - [ ] 5.3 Problem `type` URIs as listed in design.md; verify no response or log contains a code or token
 
 ## 6. Wrap-up
 
-- [ ] 6.1 Update `CLAUDE.md` secrets table with `APP_JWT_SIGNING_KEY`, `APP_JWT_KEY_ID`, `APP_AUTH_CODE_PEPPER`, `APP_AUTH_GOOGLE_CLIENT_IDS`, `APP_AUTH_APPLE_AUDIENCES`, and a one-line command to generate a P-256 PKCS#8 key with openssl
+- [x] 6.1 Update `CLAUDE.md` secrets table with `APP_JWT_SIGNING_KEY` (JWK JSON), `APP_AUTH_CODE_PEPPER`, `APP_AUTH_GOOGLE_CLIENT_IDS`, `APP_AUTH_APPLE_AUDIENCES`, and the command that generates a signing JWK with `TestSigningKeys`; verify the documented command prints a key that `SigningKeyLoader` accepts
 - [ ] 6.2 `./mvnw verify` green; every scenario in `specs/` covered by a test
+
+## Follow-ups for phase 6 (not tracked in this change)
+
+- Device-limit race: keep a conditional active-device counter on the user (increment only while below the plan limit, decrement on removal) so two installs signing in at once cannot both pass the count.

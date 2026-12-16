@@ -26,11 +26,16 @@ jobs:
       # Secrets the build needs go in as -D<spring.property>. Add new ones the same way.
       # Tests still use Testcontainers MongoDB (@ServiceConnection overrides the URI),
       # so the build never writes to the real database.
+      # Secrets go through env and are quoted as "$VAR", so values with quotes or other
+      # shell characters (the signing key is JSON) arrive intact and are never run as code.
       - name: Build with Maven
+        env:
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+          JWT_SIGNING_KEY: ${{ secrets.JWT_SIGNING_KEY }}
         run: >
           ./mvnw -B package
-          -Dspring.mongodb.uri="${{ secrets.MONGODB_URI }}"
-          -Dapp.jwt.signing-key="${{ secrets.JWT_SIGNING_KEY }}"
+          -Dspring.mongodb.uri="$MONGODB_URI"
+          -Dapp.jwt.signing-key="$JWT_SIGNING_KEY"
 
       # The image holds no secrets; pass them with `docker run -e ...` where it runs.
       - name: Build Docker image

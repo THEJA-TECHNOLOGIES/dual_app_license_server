@@ -1,0 +1,142 @@
+package app.dual.dual_license_server.common.security;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Date;
+
+import com.nimbusds.jose.JOSEException;
+import com.nimbusds.jose.JOSEObjectType;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.ECDSASigner;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.stereotype.Service;
+import reactor.core.publisher.Mono;
+
+import app.dual.dual_license_server.common.Hashes;
+import app.dual.dual_license_server.common.Ids;
+
+/**
+ * Issues ES256 access tokens and manages refresh tokens: create, rotate with reuse
+ * detection, and revoke. Signing is CPU-only (no I/O), so it runs inline.
+ */
+@Service
+public class TokenService {
+
+	static final Duration ACCESS_TOKEN_TTL = Duration.ofMinutes(15);
+
+	static final Duration REFRESH_TOKEN_TTL = Duration.ofDays(60);
+
+	private final SigningKeys keys;
+
+	private final ECDSASigner signer;
+
+	private final JwtProperties properties;
+
+	private final RefreshTokenRepository refreshTokens;
+
+	private final ReactiveMongoTemplate mongo;
+
+	private final Clock clock;
+
+	public TokenService(SigningKeys keys, JwtProperties properties, RefreshTokenRepository refreshTokens,
+			ReactiveMongoTemplate mongo, Clock clock) throws JOSEException {
+		this.keys = keys;
+		this.signer = new ECDSASigner(keys.privateKey());
+		this.properties = properties;
+		this.refreshTokens = refreshTokens;
+		this.mongo = mongo;
+		this.clock = clock;
+	}
+
+	/** Access token: claims {@code iss sub did plan iat exp jti}, header {@code kid}, 15 minutes. */
+	public AccessToken issueAccessToken(String userId, String deviceId, String planCode) {
+		Instant now = this.clock.instant();
+		Instant expiresAt = now.plus(ACCESS_TOKEN_TTL);
+		JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(this.properties.issuer())
+			.subject(userId)
+			.claim("did", deviceId)
+			.claim("plan", planCode)
+			.issueTime(Date.from(now))
+			.expirationTime(Date.from(expiresAt))
+			.jwtID(Ids.newId())
+			.build();
+		JWSHeader header = new JWSHeader.Builder(JWSAlgorithm.ES256).keyID(this.keys.keyId())
+			.type(JOSEObjectType.JWT)
+			.build();
+		SignedJWT jwt = new SignedJWT(header, claims);
+		try {
+			jwt.sign(this.signer);
+		}
+		catch (JOSEException ex) {
+			throw new IllegalStateException("Cannot sign access token", ex);
+		}
+		return new AccessToken(jwt.serialize(), expiresAt);
+	}
+
+	/** First refresh token of a new sign-in on a device (a new family). */
+	public Mono<IssuedRefreshToken> startFamily(String userId, String deviceId) {
+		return create(userId, deviceId, Ids.newId());
+	}
+
+	/**
+	 * Retires {@code value} and returns a replacement in the same family. An unknown or
+	 * expired token errors with {@link InvalidRefreshTokenException}. A token that was already
+	 * used or revoked revokes its whole family and errors with {@link TokenReusedException}.
+	 */
+	public Mono<RefreshRotation> rotate(String value) {
+		Instant now = this.clock.instant();
+		return this.refreshTokens.findByTokenHash(Hashes.sha256(value))
+			.switchIfEmpty(Mono.error(InvalidRefreshTokenException::new))
+			.flatMap(token -> {
+				if (token.usedAt() != null || token.revokedAt() != null) {
+					return revokeFamily(token.familyId()).then(Mono.error(new TokenReusedException()));
+				}
+				if (!token.expiresAt().isAfter(now)) {
+					return Mono.error(new InvalidRefreshTokenException());
+				}
+				return markUsed(token, now)
+					// Lost a race with another request presenting the same token: treat as reuse.
+					.switchIfEmpty(revokeFamily(token.familyId()).then(Mono.error(new TokenReusedException())))
+					.flatMap(used -> create(used.userId(), used.deviceId(), used.familyId()))
+					.map(next -> new RefreshRotation(token.userId(), token.deviceId(), next));
+			});
+	}
+
+	/** Revokes every live refresh token of a device (sign-out, device removal). */
+	public Mono<Void> revokeDevice(String deviceId) {
+		return revokeWhere(Criteria.where("deviceId").is(deviceId));
+	}
+
+	public Mono<Void> revokeFamily(String familyId) {
+		return revokeWhere(Criteria.where("familyId").is(familyId));
+	}
+
+	private Mono<IssuedRefreshToken> create(String userId, String deviceId, String familyId) {
+		Instant now = this.clock.instant();
+		String value = Hashes.randomToken();
+		RefreshToken token = new RefreshToken(Ids.newId(), userId, deviceId, familyId, Hashes.sha256(value), now,
+				now.plus(REFRESH_TOKEN_TTL), null, null);
+		return this.refreshTokens.insert(token).map(saved -> new IssuedRefreshToken(value, familyId, saved.expiresAt()));
+	}
+
+	/** Sets {@code usedAt} only if the token is still unused and not revoked (atomic). */
+	private Mono<RefreshToken> markUsed(RefreshToken token, Instant now) {
+		Query unused = Query.query(Criteria.where("_id").is(token.id()).and("usedAt").isNull().and("revokedAt").isNull());
+		return this.mongo.findAndModify(unused, new Update().set("usedAt", now),
+				FindAndModifyOptions.options().returnNew(true), RefreshToken.class);
+	}
+
+	private Mono<Void> revokeWhere(Criteria criteria) {
+		Query live = Query.query(criteria.and("revokedAt").isNull());
+		return this.mongo.updateMulti(live, new Update().set("revokedAt", this.clock.instant()), RefreshToken.class).then();
+	}
+
+}

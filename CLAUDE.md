@@ -30,17 +30,26 @@ Full design: `docs/design.md` (exported from the design doc; the doc wins if the
 - Run locally with a throwaway Mongo: run `TestDualLicenseServerApplication` from the test sources.
 
 ## Secrets and running the image
-Each secret lives in GitHub secrets (environment `production`). The Maven build gets the ones it needs as `-D<spring.property>` in `.github/workflows/ci.yml`; the container gets all of them as env vars at `docker run`. Add new secrets as one more row here and in the workflow.
+Each secret lives in GitHub secrets (environment `production`). The Maven build gets the ones it needs as `-D<spring.property>` in `.github/workflows/ci.yml` (passed through step `env` and quoted `"$VAR"`); the container gets all of them as env vars at `docker run`. Add new secrets as one more row here (and in the workflow if the build needs them).
 
-| GitHub secret | Build (`-D`) | Runtime env var |
-| --- | --- | --- |
-| `MONGODB_URI` | `-Dspring.mongodb.uri` | `SPRING_MONGODB_URI` |
-| `JWT_SIGNING_KEY` | `-Dapp.jwt.signing-key` | `APP_JWT_SIGNING_KEY` (used from the token-signing phase) |
+| GitHub secret | Build (`-D`) | Runtime env var | Value |
+| --- | --- | --- | --- |
+| `MONGODB_URI` | `-Dspring.mongodb.uri` | `SPRING_MONGODB_URI` | MongoDB connection string |
+| `JWT_SIGNING_KEY` | `-Dapp.jwt.signing-key` | `APP_JWT_SIGNING_KEY` | Private EC P-256 JWK as one line of JSON; its `kid` goes in every token |
+| `AUTH_CODE_PEPPER` | not needed | `APP_AUTH_CODE_PEPPER` | Random secret for hashing sign-in codes (e.g. `openssl rand -base64 32`) |
+| `AUTH_GOOGLE_CLIENT_IDS` | not needed | `APP_AUTH_GOOGLE_CLIENT_IDS` | Comma-separated Google OAuth client ids |
+| `AUTH_APPLE_AUDIENCES` | not needed | `APP_AUTH_APPLE_AUDIENCES` | Comma-separated Apple audiences (bundle id, service id) |
+
+Generate a signing key (prints one line of JSON; pick a new `kid` per key, e.g. by date):
+```
+java -cp ~/.m2/repository/com/nimbusds/nimbus-jose-jwt/10.9.1/nimbus-jose-jwt-10.9.1.jar \
+  src/test/java/app/dual/dual_license_server/common/security/TestSigningKeys.java 2026-12-k1
+```
 
 ```
-docker run -e SPRING_PROFILES_ACTIVE=prod -e SPRING_MONGODB_URI=... -e APP_JWT_SIGNING_KEY=... \
-  -p 8080:8080 -p 127.0.0.1:8081:8081 dual-license-server
+docker run --env-file /etc/dual-license/app.env -p 8080:8080 -p 127.0.0.1:8081:8081 dual-license-server
 ```
+- Put the runtime variables (plus `SPRING_PROFILES_ACTIVE=prod`) in the env file, one `NAME=value` per line, no quotes; JSON values work as-is.
 - Port 8080 is the API; 8081 is Actuator health (`/actuator/health/liveness`, `/readiness`) and must stay internal.
-- With profile `prod`, startup fails if `SPRING_MONGODB_URI` is missing.
+- With profile `prod`, startup fails naming any missing runtime variable above.
 - The Docker image is built only in GitHub Actions (on push to `dev`) from the CI jar.

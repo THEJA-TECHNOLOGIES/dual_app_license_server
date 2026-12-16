@@ -18,7 +18,7 @@ The pipeline SHALL run on every push to the `dev` branch, in the `production` Gi
 - **THEN** the workflow does not run
 
 ### Requirement: Build-time secrets passed as system properties
-Secrets the Maven build needs SHALL be passed to `mvnw` as `-D<spring.property>=${{ secrets.NAME }}` from GitHub secrets. Currently these are `MONGODB_URI` and `JWT_SIGNING_KEY`; later phases add more the same way.
+Secrets the Maven build needs SHALL be passed to `mvnw` as `-D<spring.property>` from GitHub secrets (through step `env` and quoted `"$VAR"`, so JSON values arrive intact). Currently these are `MONGODB_URI` and `JWT_SIGNING_KEY`; later phases add more the same way.
 
 #### Scenario: Secrets reach the build
 - **WHEN** the workflow runs with the GitHub secrets set

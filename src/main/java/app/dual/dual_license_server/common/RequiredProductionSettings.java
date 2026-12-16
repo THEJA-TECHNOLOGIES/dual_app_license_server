@@ -23,7 +23,6 @@ public class RequiredProductionSettings implements EnvironmentPostProcessor, Ord
 	private static final List<Setting> REQUIRED = List.of(
 			new Setting("spring.mongodb.uri", "SPRING_MONGODB_URI"),
 			new Setting("app.jwt.signing-key", "APP_JWT_SIGNING_KEY"),
-			new Setting("app.jwt.key-id", "APP_JWT_KEY_ID"),
 			new Setting("app.auth.code-pepper", "APP_AUTH_CODE_PEPPER"),
 			new Setting("app.auth.google.client-ids", "APP_AUTH_GOOGLE_CLIENT_IDS"),
 			new Setting("app.auth.apple.audiences", "APP_AUTH_APPLE_AUDIENCES"));

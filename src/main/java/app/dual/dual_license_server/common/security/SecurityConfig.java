@@ -1,0 +1,72 @@
+package app.dual.dual_license_server.common.security;
+
+import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
+import org.springframework.boot.security.autoconfigure.actuate.web.reactive.EndpointRequest;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
+import org.springframework.security.config.web.server.ServerHttpSecurity;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.security.oauth2.jwt.BadJwtException;
+import org.springframework.security.oauth2.jwt.JwtValidators;
+import org.springframework.security.oauth2.jwt.NimbusReactiveJwtDecoder;
+import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
+import org.springframework.security.web.server.SecurityWebFilterChain;
+import org.springframework.security.web.server.ServerAuthenticationEntryPoint;
+import org.springframework.security.web.server.authorization.ServerAccessDeniedHandler;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+
+import app.dual.dual_license_server.device.DeviceRepository;
+
+/**
+ * {@code /v1/auth/**} and health are public; every other request needs a valid ES256 access
+ * token (our key, our issuer, unexpired) whose device is still active. Refusals are RFC 9457
+ * problem details. Stateless: no sessions, Basic, form login or CSRF.
+ */
+@Configuration(proxyBeanMethods = false)
+@EnableWebFluxSecurity
+public class SecurityConfig {
+
+	@Bean
+	SecurityWebFilterChain securityWebFilterChain(ServerHttpSecurity http, ReactiveJwtDecoder accessTokenDecoder) {
+		ServerAuthenticationEntryPoint unauthorized = (exchange, ex) -> ProblemResponses.write(exchange.getResponse(),
+				HttpStatus.UNAUTHORIZED, "Authentication is required.");
+		ServerAccessDeniedHandler forbidden = (exchange, ex) -> ProblemResponses.write(exchange.getResponse(),
+				HttpStatus.FORBIDDEN, "Access is denied.");
+		return http.csrf(ServerHttpSecurity.CsrfSpec::disable)
+			.httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)
+			.formLogin(ServerHttpSecurity.FormLoginSpec::disable)
+			.logout(ServerHttpSecurity.LogoutSpec::disable)
+			.authorizeExchange(exchanges -> exchanges.matchers(EndpointRequest.to(HealthEndpoint.class))
+				.permitAll()
+				.pathMatchers("/v1/auth/**")
+				.permitAll()
+				.anyExchange()
+				.authenticated())
+			.oauth2ResourceServer(oauth2 -> oauth2
+				.jwt(jwt -> jwt.jwtDecoder(accessTokenDecoder)
+					.jwtAuthenticationConverter(token -> Mono.just(new DeviceAuthenticationToken(token))))
+				.authenticationEntryPoint(unauthorized)
+				.accessDeniedHandler(forbidden))
+			.exceptionHandling(handling -> handling.authenticationEntryPoint(unauthorized).accessDeniedHandler(forbidden))
+			.build();
+	}
+
+	/** Verifies our access tokens, then rejects tokens whose device was removed or is unknown. */
+	@Bean
+	ReactiveJwtDecoder accessTokenDecoder(SigningKeys keys, JwtProperties properties, DeviceRepository devices) {
+		NimbusReactiveJwtDecoder signatureAndClaims = NimbusReactiveJwtDecoder
+			.withJwkSource(jwt -> Flux.just(keys.publicJwk()))
+			.jwsAlgorithm(SignatureAlgorithm.ES256)
+			.build();
+		signatureAndClaims.setJwtValidator(JwtValidators.createDefaultWithIssuer(properties.issuer()));
+		return token -> signatureAndClaims.decode(token)
+			.flatMap(jwt -> devices.findById(String.valueOf(jwt.getClaimAsString("did")))
+				.filter(device -> device.isActive() && device.userId().equals(jwt.getSubject()))
+				.map(device -> jwt)
+				.switchIfEmpty(Mono.error(() -> new BadJwtException("Device is not active"))));
+	}
+
+}
