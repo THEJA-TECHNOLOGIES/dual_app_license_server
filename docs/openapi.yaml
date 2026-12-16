@@ -1,0 +1,721 @@
+openapi: 3.1.0
+info:
+  description: "Sign-in, devices, signed offline licenses, account sync and billing\
+    \ for Dual App. Every error is RFC 9457 problem details (`application/problem+json`)\
+    \ whose `type` names the case, e.g. `/problems/device-limit`."
+  title: Dual App License Server
+  version: v1
+servers:
+- url: /
+tags:
+- description: "Sign-in (email code, Google, Apple), finishing a sign-in at the device\
+    \ limit, refresh and logout. Every sign-in returns the same token pair; a 409\
+    \ `/problems/device-limit` means: pick a device to remove and call `/v1/auth/complete`."
+  name: Auth
+- description: The signed-in user.
+  name: Me
+- description: "The signed-in user's devices. Each plan allows a number of active\
+    \ devices (free 1, plus 2, pro 3)."
+  name: Devices
+paths:
+  /v1/auth/complete:
+    post:
+      description: "After a 409 `/problems/device-limit`: revokes the chosen device\
+        \ and its refresh tokens, registers the new device and returns tokens, without\
+        \ signing in again. Limit: 30 per hour per IP."
+      operationId: complete
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompleteRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInResult"
+          description: "Signed in: token pair, user and device."
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Invalid request body (`about:blank`).
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/invalid-pending-sign-in`: unknown, used or expired\
+            \ `pendingSignIn`."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/account-disabled`: the account is disabled."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/device-not-found`: not an active device of this\
+            \ user; the `pendingSignIn` stays usable."
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/device-limit`: still at the limit (another device\
+            \ signed in meanwhile); carries a new `pendingSignIn`."
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      summary: Finish a sign-in by removing a device
+      tags:
+      - Auth
+  /v1/auth/email/start:
+    post:
+      description: "Emails a 6-digit code valid for 10 minutes, replacing any earlier\
+        \ one. Always 202 with an empty body, whether or not the email has an account.\
+        \ Limits: 5 per hour per email, 100 per hour per IP."
+      operationId: startEmail
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmailStartRequest"
+        required: true
+      responses:
+        "202":
+          description: "Code sent (or silently not, if limits allow no more)."
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Invalid request body (`about:blank`).
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      summary: Send a sign-in code
+      tags:
+      - Auth
+  /v1/auth/email/verify:
+    post:
+      description: "Checks the code (5 wrong attempts allowed, single use), finds\
+        \ or creates the user (linking by verified email), registers the device and\
+        \ returns tokens. Limit: 200 per hour per IP."
+      operationId: verifyEmail
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmailVerifyRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInResult"
+          description: "Signed in: token pair, user and device."
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Invalid request body (`about:blank`).
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/invalid-code` (wrong or already used) or `/problems/code-expired`.'
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/account-disabled`: the account is disabled."
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/device-limit`: the plan's device limit is reached.\
+            \ Lists the active devices and a `pendingSignIn` for `/v1/auth/complete`;\
+            \ no tokens."
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/too-many-attempts` (code deleted; request a new
+            one) or `/problems/rate-limited` (with `Retry-After`).'
+      summary: Sign in with an email code
+      tags:
+      - Auth
+  /v1/auth/logout:
+    post:
+      description: "Revokes the calling device and its refresh tokens (same as deleting\
+        \ it), freeing its device slot. The access token stops working immediately."
+      operationId: logout
+      responses:
+        "204":
+          description: Logged out.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+      security:
+      - bearer-jwt: []
+      summary: Log out this device
+      tags:
+      - Auth
+  /v1/auth/oauth/apple:
+    post:
+      description: "Verifies an Apple ID token (signature, issuer, audience, expiry);\
+        \ the email is optional (users may hide it). Finds, links or creates the user,\
+        \ registers the device and returns tokens. Limit: 200 per hour per IP."
+      operationId: apple
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IdTokenRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInResult"
+          description: "Signed in: token pair, user and device."
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Invalid request body (`about:blank`).
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/invalid-id-token`: bad, expired or foreign token."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/account-disabled`: the account is disabled."
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/device-limit`: the plan's device limit is reached.\
+            \ Lists the active devices and a `pendingSignIn` for `/v1/auth/complete`;\
+            \ no tokens."
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      summary: Sign in with Apple
+      tags:
+      - Auth
+  /v1/auth/oauth/google:
+    post:
+      description: "Verifies a Google ID token (signature, issuer, audience, expiry,\
+        \ verified email), finds, links or creates the user, registers the device\
+        \ and returns tokens. Limit: 200 per hour per IP."
+      operationId: google
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IdTokenRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInResult"
+          description: "Signed in: token pair, user and device."
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Invalid request body (`about:blank`).
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/invalid-id-token`: bad, expired or foreign token,\
+            \ or unverified email."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/account-disabled`: the account is disabled."
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/device-limit`: the plan's device limit is reached.\
+            \ Lists the active devices and a `pendingSignIn` for `/v1/auth/complete`;\
+            \ no tokens."
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      summary: Sign in with Google
+      tags:
+      - Auth
+  /v1/auth/refresh:
+    post:
+      description: Uses up the refresh token and returns a new pair with the user's
+        current plan. Reusing a used token revokes that device's whole token family.
+      operationId: refresh
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInResult"
+          description: New token pair.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Invalid request body (`about:blank`).
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/invalid-refresh-token` (unknown, expired or revoked)\
+            \ or `/problems/token-reused` (family revoked)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/account-disabled`: the account is disabled."
+      summary: Refresh the token pair
+      tags:
+      - Auth
+  /v1/devices:
+    get:
+      description: "The user's active devices, oldest first; `current` marks the calling\
+        \ device."
+      operationId: list
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Device"
+          description: Active devices.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Missing or invalid access token, removed device or disabled\
+            \ account (`about:blank`)."
+      security:
+      - bearer-jwt: []
+      summary: List devices
+      tags:
+      - Devices
+  /v1/devices/{id}:
+    delete:
+      description: "Revokes the device and its refresh tokens, freeing its slot; its\
+        \ access token stops working immediately. Removing the calling device works\
+        \ like logout."
+      operationId: remove
+      parameters:
+      - description: Device id.
+        example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: Removed.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Missing or invalid access token, removed device or disabled\
+            \ account (`about:blank`)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/device-not-found`: not an active device of this\
+            \ user."
+      security:
+      - bearer-jwt: []
+      summary: Remove a device
+      tags:
+      - Devices
+  /v1/me:
+    get:
+      description: "Returns the user's id, email and plan code."
+      operationId: me
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+          description: The user.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Missing or invalid access token, removed device or disabled\
+            \ account (`about:blank`)."
+      security:
+      - bearer-jwt: []
+      summary: Get the signed-in user
+      tags:
+      - Me
+components:
+  schemas:
+    CompleteRequest:
+      type: object
+      description: Finishes a sign-in refused with `/problems/device-limit`.
+      properties:
+        pendingSignIn:
+          type: string
+          description: "`pendingSignIn` from the 409 response (single use, 5 minutes)."
+          example: q3V1c2Vyc2lnbmlu...
+          maxLength: 128
+          minLength: 0
+        removeDeviceId:
+          type: string
+          description: Id of one of the user's devices listed in the 409 response.
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+          maxLength: 64
+          minLength: 0
+      required:
+      - pendingSignIn
+      - removeDeviceId
+    Device:
+      type: object
+      description: An active device of the user.
+      properties:
+        appVersion:
+          type:
+          - string
+          - "null"
+          example: 3.0.0
+        createdAt:
+          type: string
+          format: date-time
+          example: 2026-12-01T08:00:00Z
+        current:
+          type: boolean
+          description: True for the device making this request.
+          example: true
+        id:
+          type: string
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+        lastSeenAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+          example: 2026-12-16T09:30:00Z
+        model:
+          type:
+          - string
+          - "null"
+          example: Pixel 9
+        platform:
+          type: string
+          enum:
+          - ANDROID
+          - IOS
+          - MACOS
+          - WINDOWS
+          example: ANDROID
+    DeviceInfo:
+      type: object
+      description: What the app reports about itself when it signs in. The same `installId`
+        signing in again reuses its device.
+      properties:
+        appVersion:
+          type:
+          - string
+          - "null"
+          example: 3.0.0
+          maxLength: 32
+          minLength: 0
+        installId:
+          type: string
+          description: Random id the app generates once per install and keeps.
+          example: 5f0c2a7e-91d4-4b8a-a3e2-7c6d1b9f0e45
+          maxLength: 64
+          minLength: 0
+        model:
+          type:
+          - string
+          - "null"
+          example: Pixel 9
+          maxLength: 100
+          minLength: 0
+        platform:
+          type: string
+          enum:
+          - ANDROID
+          - IOS
+          - MACOS
+          - WINDOWS
+          example: ANDROID
+      required:
+      - installId
+      - platform
+    DeviceSummary:
+      type: object
+      description: A device listed in a device-limit problem.
+      properties:
+        id:
+          type: string
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+        lastSeenAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+          example: 2026-12-16T09:30:00Z
+        model:
+          type:
+          - string
+          - "null"
+          example: Pixel 9
+        platform:
+          type: string
+          enum:
+          - ANDROID
+          - IOS
+          - MACOS
+          - WINDOWS
+          example: ANDROID
+    EmailStartRequest:
+      type: object
+      description: Address to send a 6-digit sign-in code to. Trimmed and lower-cased.
+      properties:
+        email:
+          type: string
+          format: email
+          example: asha@example.com
+          maxLength: 254
+          minLength: 0
+      required:
+      - email
+    EmailVerifyRequest:
+      type: object
+      description: The emailed code plus the device signing in.
+      properties:
+        code:
+          type: string
+          description: The 6-digit code from the email.
+          example: "482913"
+          minLength: 1
+          pattern: "\\d{6}"
+        device:
+          $ref: "#/components/schemas/DeviceInfo"
+        email:
+          type: string
+          format: email
+          example: asha@example.com
+          maxLength: 254
+          minLength: 0
+      required:
+      - code
+      - device
+      - email
+    IdTokenRequest:
+      type: object
+      description: "An ID token from Google or Apple sign-in on the device, plus the\
+        \ device signing in."
+      properties:
+        device:
+          $ref: "#/components/schemas/DeviceInfo"
+        idToken:
+          type: string
+          description: The provider's ID token (JWT) as returned to the app.
+          example: eyJhbGciOiJSUzI1NiIsImtpZCI6Ij...
+          maxLength: 8192
+          minLength: 0
+      required:
+      - device
+      - idToken
+    Me:
+      type: object
+      description: The signed-in user's profile.
+      properties:
+        email:
+          type:
+          - string
+          - "null"
+          description: Absent for an Apple user who hid their email.
+          example: asha@example.com
+        id:
+          type: string
+          example: 01936f39-0c1d-7a2b-8c3d-4e5f60718293
+        planCode:
+          type: string
+          description: "`free`, `plus` or `pro`."
+          example: free
+    Problem:
+      type: object
+      description: RFC 9457 problem details. `type` identifies the case; extra fields
+        appear only for `/problems/device-limit`.
+      properties:
+        detail:
+          type: string
+          description: Human-readable explanation of this occurrence.
+          example: Your plan allows 1 device(s). Remove one to sign in here.
+        devices:
+          type:
+          - array
+          - "null"
+          description: "`/problems/device-limit` only: the user's active devices,\
+            \ to pick one to remove."
+          items:
+            $ref: "#/components/schemas/DeviceSummary"
+        instance:
+          type: string
+          description: Request path.
+          example: /v1/auth/oauth/google
+        maxDevices:
+          type:
+          - integer
+          - "null"
+          format: int32
+          description: "`/problems/device-limit` only: devices the plan allows."
+          example: 1
+        pendingSignIn:
+          type:
+          - string
+          - "null"
+          description: "`/problems/device-limit` only: single-use value (5 minutes)\
+            \ for `POST /v1/auth/complete`."
+          example: q3V1c2Vyc2lnbmlu...
+        status:
+          type: integer
+          format: int32
+          description: HTTP status.
+          example: 409
+        title:
+          type: string
+          description: Short summary of the problem type.
+          example: Device limit reached
+        type:
+          type: string
+          description: Problem type URI; `about:blank` for generic 400/401 errors.
+          example: /problems/device-limit
+    RefreshRequest:
+      type: object
+      description: The current refresh token; it is used up and replaced.
+      properties:
+        refreshToken:
+          type: string
+          example: Jt3mQ0x2b9pVd8zK1uA7cE4fH6iL5nR0sT2wY3xZ9q
+          maxLength: 128
+          minLength: 0
+      required:
+      - refreshToken
+    SignInDevice:
+      type: object
+      properties:
+        id:
+          type: string
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+    SignInResult:
+      type: object
+      description: "Token pair plus the signed-in user and device. Send `accessToken`\
+        \ as `Authorization: Bearer ...`; keep `refreshToken` in secure storage."
+      properties:
+        accessToken:
+          type: string
+          description: "ES256 JWT, 15 minutes. Claims: sub (user), did (device), plan."
+          example: eyJhbGciOiJFUzI1NiIsImtpZCI6IjIwMjYtMTIta2EifQ...
+        accessTokenExpiresAt:
+          type: string
+          format: date-time
+          example: 2026-12-16T10:15:00Z
+        device:
+          $ref: "#/components/schemas/SignInDevice"
+        refreshToken:
+          type: string
+          description: "Opaque, single use; exchange at `/v1/auth/refresh`."
+          example: Jt3mQ0x2b9pVd8zK1uA7cE4fH6iL5nR0sT2wY3xZ9q
+        refreshTokenExpiresAt:
+          type: string
+          format: date-time
+          example: 2027-01-15T10:00:00Z
+        user:
+          $ref: "#/components/schemas/SignInUser"
+    SignInUser:
+      type: object
+      properties:
+        email:
+          type:
+          - string
+          - "null"
+          description: Absent for an Apple user who hid their email.
+          example: asha@example.com
+        id:
+          type: string
+          example: 01936f39-0c1d-7a2b-8c3d-4e5f60718293
+        planCode:
+          type: string
+          description: "`free`, `plus` or `pro`."
+          example: free
+  securitySchemes:
+    bearer-jwt:
+      bearerFormat: JWT
+      description: "The `accessToken` from a sign-in or refresh response (ES256, 15\
+        \ minutes)."
+      scheme: bearer
+      type: http

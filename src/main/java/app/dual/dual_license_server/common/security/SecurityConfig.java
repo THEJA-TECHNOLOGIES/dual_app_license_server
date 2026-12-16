@@ -2,6 +2,7 @@ package app.dual.dual_license_server.common.security;
 
 import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
 import org.springframework.boot.security.autoconfigure.actuate.web.reactive.EndpointRequest;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -24,7 +25,7 @@ import app.dual.dual_license_server.user.User;
 import app.dual.dual_license_server.user.UserRepository;
 
 /**
- * {@code /v1/auth/**} (except logout) and health are public; every other request needs a valid ES256 access
+ * {@code /v1/auth/**} (except logout), health and (when enabled) the API docs are public; every other request needs a valid ES256 access
  * token (our key, our issuer, unexpired) whose device is still active. Refusals are RFC 9457
  * problem details. Stateless: no sessions, Basic, form login or CSRF.
  */
@@ -32,8 +33,12 @@ import app.dual.dual_license_server.user.UserRepository;
 @EnableWebFluxSecurity
 public class SecurityConfig {
 
+	static final String[] DOCS_PATHS = { "/v3/api-docs", "/v3/api-docs/**", "/v3/api-docs.yaml", "/swagger-ui.html",
+			"/swagger-ui/**", "/webjars/swagger-ui/**" };
+
 	@Bean
-	SecurityWebFilterChain securityWebFilterChain(ServerHttpSecurity http, ReactiveJwtDecoder accessTokenDecoder) {
+	SecurityWebFilterChain securityWebFilterChain(ServerHttpSecurity http, ReactiveJwtDecoder accessTokenDecoder,
+			@Value("${springdoc.api-docs.enabled:true}") boolean docsEnabled) {
 		ServerAuthenticationEntryPoint unauthorized = (exchange, ex) -> ProblemResponses.write(exchange.getResponse(),
 				HttpStatus.UNAUTHORIZED, "Authentication is required.");
 		ServerAccessDeniedHandler forbidden = (exchange, ex) -> ProblemResponses.write(exchange.getResponse(),
@@ -42,14 +47,19 @@ public class SecurityConfig {
 			.httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)
 			.formLogin(ServerHttpSecurity.FormLoginSpec::disable)
 			.logout(ServerHttpSecurity.LogoutSpec::disable)
-			.authorizeExchange(exchanges -> exchanges.matchers(EndpointRequest.to(HealthEndpoint.class))
-				.permitAll()
-				.pathMatchers(HttpMethod.POST, "/v1/auth/logout")
-				.authenticated()
-				.pathMatchers("/v1/auth/**")
-				.permitAll()
-				.anyExchange()
-				.authenticated())
+			.authorizeExchange(exchanges -> {
+				exchanges.matchers(EndpointRequest.to(HealthEndpoint.class)).permitAll();
+				if (docsEnabled) {
+					// Only when springdoc serves them: under prod these paths stay protected (401).
+					exchanges.pathMatchers(DOCS_PATHS).permitAll();
+				}
+				exchanges.pathMatchers(HttpMethod.POST, "/v1/auth/logout")
+					.authenticated()
+					.pathMatchers("/v1/auth/**")
+					.permitAll()
+					.anyExchange()
+					.authenticated();
+			})
 			.oauth2ResourceServer(oauth2 -> oauth2
 				.jwt(jwt -> jwt.jwtDecoder(accessTokenDecoder)
 					.jwtAuthenticationConverter(token -> Mono.just(new DeviceAuthenticationToken(token))))

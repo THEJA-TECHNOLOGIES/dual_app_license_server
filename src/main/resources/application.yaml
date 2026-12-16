@@ -47,3 +47,9 @@ app:
       max-devices: 2
     pro:
       max-devices: 3
+
+# API docs (springdoc): served locally, off under profile prod (application-prod.yaml).
+# Sorted keys keep docs/openapi.yaml stable between runs.
+springdoc:
+  writer-with-order-by-keys: true
+  default-produces-media-type: application/json

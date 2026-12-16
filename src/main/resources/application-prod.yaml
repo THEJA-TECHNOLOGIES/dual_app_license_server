@@ -1,0 +1,6 @@
+# Profile prod: no API docs or Swagger UI (SecurityConfig then keeps their paths protected too).
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
