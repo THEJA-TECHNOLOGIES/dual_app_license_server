@@ -19,8 +19,8 @@
 
 ## 2. Users, identities, devices
 
-- [ ] 2.1 Documents + reactive repositories for `users`, `identities`, `devices`, `refresh_tokens`, `otp_codes`
-- [ ] 2.2 `DeviceService.registerOrReuse` with plan limit and 409 `/problems/device-limit` listing active devices; verify Free user's second install is refused
+- [x] 2.1 Documents + reactive repositories for `users`, `identities`, `devices`, `refresh_tokens`, `otp_codes`
+- [x] 2.2 `DeviceService.registerOrReuse` with plan limit and 409 `/problems/device-limit` listing active devices; verify Free user's second install is refused
 
 ## 3. Tokens and security
 
