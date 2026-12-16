@@ -27,6 +27,11 @@ public record Device(@Id String id, String userId, String installId, Platform pl
 				this.createdAt, at, null);
 	}
 
+	public Device seenAt(Instant at) {
+		return new Device(this.id, this.userId, this.installId, this.platform, this.model, this.appVersion,
+				this.createdAt, at, this.revokedAt);
+	}
+
 	public Device revoked(Instant at) {
 		return new Device(this.id, this.userId, this.installId, this.platform, this.model, this.appVersion,
 				this.createdAt, this.lastSeenAt, at);

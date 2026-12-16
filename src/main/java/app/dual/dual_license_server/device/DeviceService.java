@@ -46,6 +46,18 @@ public class DeviceService {
 			.then(this.tokens.revokeDevice(deviceId));
 	}
 
+	/** The user's active devices, oldest first. */
+	public reactor.core.publisher.Flux<Device> listActive(String userId) {
+		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId);
+	}
+
+	/** Records that the device was just used (on refresh). */
+	public Mono<Void> touch(String deviceId) {
+		return this.devices.findById(deviceId)
+			.flatMap(device -> this.devices.save(device.seenAt(this.clock.instant())))
+			.then();
+	}
+
 	/** True when {@code deviceId} is an active device of {@code userId}. */
 	public Mono<Boolean> isActiveDeviceOf(String userId, String deviceId) {
 		return this.devices.findByIdAndUserId(deviceId, userId).map(Device::isActive).defaultIfEmpty(false);

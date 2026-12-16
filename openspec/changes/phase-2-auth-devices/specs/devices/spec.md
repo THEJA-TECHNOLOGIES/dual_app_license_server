@@ -32,11 +32,15 @@ The 409 device-limit response SHALL carry a `pendingSignIn` value, valid for 5 m
 - **THEN** the response is 404 and the `pendingSignIn` remains usable until it expires
 
 ### Requirement: List and remove devices
-`GET /v1/devices` SHALL list the caller's active devices; `DELETE /v1/devices/{id}` SHALL revoke one of them and its refresh tokens; access tokens for a revoked device SHALL be rejected.
+`GET /v1/devices` SHALL list the caller's active devices; `DELETE /v1/devices/{id}` SHALL revoke one of them and its refresh tokens, and `POST /v1/auth/logout` SHALL do the same for the calling device; access tokens for a revoked device SHALL be rejected.
 
 #### Scenario: Remove other device
 - **WHEN** a user deletes another of their devices
 - **THEN** it disappears from the list and requests with its access token return 401
+
+#### Scenario: Logout frees the slot
+- **WHEN** a Free user at the device limit logs out on their device
+- **THEN** that device leaves the list and a sign-in on a new install succeeds without a 409
 
 #### Scenario: Someone else's device
 - **WHEN** a user deletes a device id that is not theirs

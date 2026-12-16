@@ -103,6 +103,34 @@ public class AuthService {
 					.then(Mono.defer(() -> signInDevice(user, pending.device())))));
 	}
 
+	/**
+	 * Rotates a refresh token and returns a new pair with the user's current plan. Errors as
+	 * {@link TokenService#rotate} does, and with 403 {@code /problems/account-disabled} for a
+	 * disabled user. The status is checked before rotation, so a disabled user's token is neither
+	 * used up nor replaced; the check after rotation only covers a user disabled in between.
+	 */
+	public Mono<SignInResult> refresh(String refreshToken) {
+		Mono<Void> notDisabled = this.tokens.ownerOf(refreshToken)
+			.flatMap(this.users::findById)
+			.filter(user -> !user.isActive())
+			.flatMap(user -> Mono.<Void>error(accountDisabled()));
+		return notDisabled.then(this.tokens.rotate(refreshToken)).flatMap(rotation -> this.users.findById(rotation.userId())
+			.filter(User::isActive)
+			.switchIfEmpty(this.tokens.revokeFamily(rotation.refreshToken().familyId()).then(Mono.error(accountDisabled())))
+			.flatMap(user -> this.devices.touch(rotation.deviceId())
+				.thenReturn(SignInResult.of(user, rotation.deviceId(),
+						this.tokens.issueAccessToken(user.id(), rotation.deviceId(), user.planCode()),
+						rotation.refreshToken()))));
+	}
+
+	/**
+	 * Signs the calling device out: revokes it and its refresh tokens (as
+	 * {@code DELETE /v1/devices/{id}} does), which frees its slot and makes its access token fail.
+	 */
+	public Mono<Void> logout(String userId, String deviceId) {
+		return this.devices.remove(userId, deviceId);
+	}
+
 	/** Finds the user for this identity, else links it to the user with the same verified email, else creates one. */
 	Mono<User> resolveUser(SignInIdentity identity) {
 		Mono<User> resolve = findByIdentity(identity).switchIfEmpty(Mono.defer(() -> linkOrCreate(identity)));

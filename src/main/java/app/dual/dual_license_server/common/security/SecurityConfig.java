@@ -4,6 +4,7 @@ import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
 import org.springframework.boot.security.autoconfigure.actuate.web.reactive.EndpointRequest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
 import org.springframework.security.config.web.server.ServerHttpSecurity;
@@ -23,7 +24,7 @@ import app.dual.dual_license_server.user.User;
 import app.dual.dual_license_server.user.UserRepository;
 
 /**
- * {@code /v1/auth/**} and health are public; every other request needs a valid ES256 access
+ * {@code /v1/auth/**} (except logout) and health are public; every other request needs a valid ES256 access
  * token (our key, our issuer, unexpired) whose device is still active. Refusals are RFC 9457
  * problem details. Stateless: no sessions, Basic, form login or CSRF.
  */
@@ -43,6 +44,8 @@ public class SecurityConfig {
 			.logout(ServerHttpSecurity.LogoutSpec::disable)
 			.authorizeExchange(exchanges -> exchanges.matchers(EndpointRequest.to(HealthEndpoint.class))
 				.permitAll()
+				.pathMatchers(HttpMethod.POST, "/v1/auth/logout")
+				.authenticated()
 				.pathMatchers("/v1/auth/**")
 				.permitAll()
 				.anyExchange()

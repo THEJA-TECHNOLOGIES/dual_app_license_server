@@ -91,6 +91,11 @@ public class TokenService {
 	 * expired token errors with {@link InvalidRefreshTokenException}. A token that was already
 	 * used or revoked revokes its whole family and errors with {@link TokenReusedException}.
 	 */
+	/** The user a refresh token belongs to, without using it; empty if the token is unknown. */
+	public Mono<String> ownerOf(String value) {
+		return this.refreshTokens.findByTokenHash(Hashes.sha256(value)).map(RefreshToken::userId);
+	}
+
 	public Mono<RefreshRotation> rotate(String value) {
 		Instant now = this.clock.instant();
 		return this.refreshTokens.findByTokenHash(Hashes.sha256(value))

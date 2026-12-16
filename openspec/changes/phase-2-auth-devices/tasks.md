@@ -37,9 +37,9 @@
 
 ## 5. Endpoints
 
-- [ ] 5.1 `AuthController`: email/start, email/verify, oauth/google, oauth/apple, complete (already added in section 4 to verify its scenarios over HTTP), refresh (403 `/problems/account-disabled` for a disabled user, per the session-tokens "Refresh by a disabled user" scenario), logout, with Bean Validation on request records
-- [ ] 5.2 `MeController` `GET /v1/me`; `DeviceController` `GET /v1/devices`, `DELETE /v1/devices/{id}`
-- [ ] 5.3 Problem `type` URIs as listed in design.md; verify no response or log contains a code or token
+- [x] 5.1 `AuthController`: email/start, email/verify, oauth/google, oauth/apple, complete (already added in section 4 to verify its scenarios over HTTP), refresh (403 `/problems/account-disabled` for a disabled user, per the session-tokens "Refresh by a disabled user" scenario), logout, with Bean Validation on request records
+- [x] 5.2 `MeController` `GET /v1/me`; `DeviceController` `GET /v1/devices`, `DELETE /v1/devices/{id}`
+- [x] 5.3 Problem `type` URIs as listed in design.md; verify no response or log contains a code or token
 
 ## 6. Wrap-up
 

@@ -33,7 +33,7 @@ import app.dual.dual_license_server.user.UserRepository;
 
 /**
  * Checks the access-token rules against a test-only endpoint ({@code /v1/test/principal}),
- * since {@code GET /v1/me} arrives in section 5.
+ * so these checks do not depend on any real endpoint.
  */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
 @AutoConfigureWebTestClient

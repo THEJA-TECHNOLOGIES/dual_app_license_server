@@ -21,10 +21,10 @@ Every successful sign-in SHALL return an ES256 access token (15 minutes, claims 
 - **THEN** the response is 401 `/problems/token-reused` and the newest token of that family no longer works
 
 ### Requirement: Logout
-`POST /v1/auth/logout` with a valid access token SHALL revoke the device's refresh tokens.
+`POST /v1/auth/logout` with a valid access token SHALL revoke the calling device and its refresh tokens, exactly as `DELETE /v1/devices/{id}` on that device does, and return 204.
 
 #### Scenario: After logout
-- **WHEN** the device's refresh token is used after logout
+- **WHEN** the device's refresh token or access token is used after logout
 - **THEN** the response is 401
 
 ### Requirement: Disabled accounts are refused
@@ -40,7 +40,7 @@ A user whose status is DISABLED SHALL NOT get or keep a session: sign-in (email 
 
 #### Scenario: Refresh by a disabled user
 - **WHEN** a disabled user posts a valid refresh token
-- **THEN** the response is 403 `/problems/account-disabled` and no new tokens are issued
+- **THEN** the response is 403 `/problems/account-disabled`, no replacement refresh token is created, and the posted token is not marked used
 
 #### Scenario: Access token of a disabled user
 - **WHEN** a request carries a valid access token for an active device of a user who is now disabled

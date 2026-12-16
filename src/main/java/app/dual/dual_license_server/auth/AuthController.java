@@ -11,6 +11,7 @@ import jakarta.validation.constraints.Size;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.server.reactive.ServerHttpRequest;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -19,6 +20,7 @@ import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.common.ClientIp;
 import app.dual.dual_license_server.common.ratelimit.RateLimiter;
+import app.dual.dual_license_server.common.security.CurrentPrincipal;
 import app.dual.dual_license_server.device.DeviceInfo;
 import app.dual.dual_license_server.user.Identity.Provider;
 
@@ -55,6 +57,15 @@ public class AuthController {
 		@Override
 		public String toString() {
 			return "CompleteRequest[removeDeviceId=" + this.removeDeviceId + "]";
+		}
+
+	}
+
+	public record RefreshRequest(@NotBlank @Size(max = 128) String refreshToken) {
+
+		@Override
+		public String toString() {
+			return "RefreshRequest[]";
 		}
 
 	}
@@ -129,6 +140,17 @@ public class AuthController {
 	@PostMapping("/complete")
 	Mono<SignInResult> complete(@Valid @RequestBody CompleteRequest body, ServerHttpRequest request) {
 		return limit(Budget.COMPLETE, request).then(this.auth.completeAfterRemoval(body.pendingSignIn(), body.removeDeviceId()));
+	}
+
+	@PostMapping("/refresh")
+	Mono<SignInResult> refresh(@Valid @RequestBody RefreshRequest body) {
+		return this.auth.refresh(body.refreshToken());
+	}
+
+	/** Needs an access token (see SecurityConfig); revokes the calling device, freeing its slot. */
+	@PostMapping("/logout")
+	Mono<ResponseEntity<Void>> logout(@AuthenticationPrincipal CurrentPrincipal principal) {
+		return this.auth.logout(principal.userId(), principal.deviceId()).thenReturn(ResponseEntity.noContent().build());
 	}
 
 	private Mono<Void> limit(Budget budget, ServerHttpRequest request) {

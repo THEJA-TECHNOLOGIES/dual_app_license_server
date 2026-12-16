@@ -62,7 +62,8 @@ Response: `{accessToken, accessTokenExpiresAt, refreshToken, refreshTokenExpires
 - Verification uses `NimbusReactiveJwtDecoder.withJwkSource` serving the public JWK, because Spring's `withPublicKey` builder accepts only RSA keys.
 - Validation: `ReactiveJwtDecoder` built with `NimbusReactiveJwtDecoder.withJwkSource(...)` + `jwsAlgorithm(ES256)`, plus issuer validator; then a reactive check that `did` is not revoked (cache-free lookup on `devices`; acceptable at this scale). Principal exposes userId, deviceId, plan.
 - Refresh token: 32 random bytes, base64url; store SHA-256 hash. `refresh`: look up by hash; if `usedAt` or `revokedAt` set → revoke whole family + 401 (`/problems/token-reused`); if expired → 401; else mark used, issue new pair in same family, update device `lastSeenAt`.
-- `logout`: revoke all refresh tokens of the caller's device family. Access tokens expire naturally (≤15 min) and are rejected sooner because the device check fails after `DELETE /v1/devices/{id}`.
+- `logout`: same as `DELETE /v1/devices/{id}` on the calling device: the device is revoked with all its refresh tokens, so its slot is free and its access token fails the per-request device check at once.
+- `refresh`: look up the token's owner first and refuse a disabled user (403) before rotating, so no replacement token is created and the presented token is not used up.
 
 ### Security config
 `/v1/auth/**` permitAll; health as in phase 1; everything else `authenticated()` via `oauth2ResourceServer(jwt)`. Keep phase-1 problem-details entry point and access-denied handler. CORS off (mobile/desktop clients only).
