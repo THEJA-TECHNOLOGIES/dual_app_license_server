@@ -1,0 +1,46 @@
+package app.dual.dual_license_server.common;
+
+import java.util.Arrays;
+import java.util.List;
+
+import org.springframework.boot.EnvironmentPostProcessor;
+import org.springframework.boot.SpringApplication;
+import org.springframework.core.Ordered;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.util.StringUtils;
+
+/**
+ * With the {@code prod} profile, refuses to start when a required setting is missing,
+ * instead of falling back to a default such as a MongoDB on localhost. Runs before any
+ * bean is created, so the error names the missing variable rather than a driver failure.
+ */
+public class RequiredProductionSettings implements EnvironmentPostProcessor, Ordered {
+
+	/** Property name, and the environment variable that usually supplies it. */
+	private record Setting(String property, String envVar) {
+	}
+
+	private static final List<Setting> REQUIRED = List.of(
+			new Setting("spring.mongodb.uri", "SPRING_MONGODB_URI"));
+
+	@Override
+	public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
+		if (!Arrays.asList(environment.getActiveProfiles()).contains("prod")) {
+			return;
+		}
+		List<String> missing = REQUIRED.stream()
+			.filter(setting -> !StringUtils.hasText(environment.getProperty(setting.property())))
+			.map(setting -> setting.envVar() + " (" + setting.property() + ")")
+			.toList();
+		if (!missing.isEmpty()) {
+			throw new IllegalStateException("Missing required setting(s) for profile 'prod': " + String.join(", ", missing));
+		}
+	}
+
+	@Override
+	public int getOrder() {
+		// After config data (application.yaml, profiles) has been loaded.
+		return Ordered.LOWEST_PRECEDENCE;
+	}
+
+}

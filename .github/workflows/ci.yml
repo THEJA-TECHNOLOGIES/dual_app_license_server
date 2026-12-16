@@ -1,0 +1,37 @@
+name: Build
+
+on:
+  push:
+    branches: [ "develop" ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build jar and image
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          java-version: "25"
+          distribution: "temurin"
+          cache: maven
+
+      # Secrets the build needs go in as -D<spring.property>. Add new ones the same way.
+      # Tests still use Testcontainers MongoDB (@ServiceConnection overrides the URI),
+      # so the build never writes to the real database.
+      - name: Build with Maven
+        run: >
+          ./mvnw -B package
+          -Dspring.mongodb.uri="${{ secrets.MONGODB_URI }}"
+          -Dapp.jwt.signing-key="${{ secrets.JWT_SIGNING_KEY }}"
+
+      # The image holds no secrets; pass them with `docker run -e ...` where it runs.
+      - name: Build Docker image
+        run: docker build -t dual-license-server:${{ github.sha }} -t dual-license-server:latest .
