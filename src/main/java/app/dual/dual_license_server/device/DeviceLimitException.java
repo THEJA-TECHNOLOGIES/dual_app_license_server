@@ -40,6 +40,12 @@ public class DeviceLimitException extends ErrorResponseException {
 		return this.devices;
 	}
 
+	/** Adds the one-time value the app sends to {@code POST /v1/auth/complete} after removing a device. */
+	public DeviceLimitException withPendingSignIn(String pendingSignIn) {
+		getBody().setProperty("pendingSignIn", pendingSignIn);
+		return this;
+	}
+
 	private static ProblemDetail problem(int maxDevices) {
 		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT,
 				"Your plan allows " + maxDevices + " device(s). Remove one to sign in here.");

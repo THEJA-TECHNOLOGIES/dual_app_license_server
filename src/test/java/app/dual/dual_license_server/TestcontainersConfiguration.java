@@ -12,7 +12,8 @@ public class TestcontainersConfiguration {
 	@Bean
 	@ServiceConnection
 	MongoDBContainer mongoDbContainer() {
-		return new MongoDBContainer(DockerImageName.parse("mongo:8.0"));
+		// Replica set: sign-in uses multi-document transactions, which standalone MongoDB refuses.
+		return new MongoDBContainer(DockerImageName.parse("mongo:8.0")).withReplicaSet();
 	}
 
 }

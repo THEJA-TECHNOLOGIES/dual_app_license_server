@@ -20,6 +20,10 @@ public record User(@Id String id, String email, Status status, String planCode, 
 		ACTIVE, DISABLED
 	}
 
+	public boolean isActive() {
+		return this.status == Status.ACTIVE;
+	}
+
 	public User withLastSignInAt(Instant at) {
 		return new User(this.id, this.email, this.status, this.planCode, this.createdAt, at);
 	}

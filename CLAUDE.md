@@ -51,5 +51,6 @@ docker run --env-file /etc/dual-license/app.env -p 8080:8080 -p 127.0.0.1:8081:8
 ```
 - Put the runtime variables (plus `SPRING_PROFILES_ACTIVE=prod`) in the env file, one `NAME=value` per line, no quotes; JSON values work as-is.
 - Port 8080 is the API; 8081 is Actuator health (`/actuator/health/liveness`, `/readiness`) and must stay internal.
-- With profile `prod`, startup fails naming any missing runtime variable above.
+- With profile `prod`, startup fails naming any missing runtime variable above, and also until a real `EmailSender` bean exists (the logging one is dev-only).
+- MongoDB must be a replica set (sign-in uses transactions). Atlas always is; a local single node needs `--replSet rs0` and `rs.initiate()`.
 - The Docker image is built only in GitHub Actions (on push to `dev`) from the CI jar.

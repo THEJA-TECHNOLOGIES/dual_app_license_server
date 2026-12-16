@@ -1,0 +1,60 @@
+package app.dual.dual_license_server.auth;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtException;
+import org.springframework.stereotype.Component;
+import reactor.core.publisher.Mono;
+
+import app.dual.dual_license_server.common.ApiProblem;
+import app.dual.dual_license_server.user.Identity.Provider;
+
+/** Turns a Google or Apple ID token into a verified sign-in identity. */
+@Component
+public class SocialTokenVerifier {
+
+	private final IdTokenDecoders decoders;
+
+	public SocialTokenVerifier(IdTokenDecoders decoders) {
+		this.decoders = decoders;
+	}
+
+	/** Google tokens must also carry {@code email_verified: true}. */
+	public Mono<SignInIdentity> verifyGoogle(String idToken) {
+		return decode(this.decoders.google(), idToken).flatMap(jwt -> {
+			String email = jwt.getClaimAsString("email");
+			if (email == null || !isTrue(jwt.getClaims().get("email_verified"))) {
+				return Mono.error(invalidIdToken());
+			}
+			return Mono.just(new SignInIdentity(Provider.GOOGLE, jwt.getSubject(), EmailCodeService.normalize(email), true));
+		});
+	}
+
+	/** Apple sends the email only on the first sign-in (and may relay it); the {@code sub} is the key. */
+	public Mono<SignInIdentity> verifyApple(String idToken) {
+		return decode(this.decoders.apple(), idToken).map(jwt -> {
+			String email = jwt.getClaimAsString("email");
+			boolean verified = email != null && isTrue(jwt.getClaims().get("email_verified"));
+			return new SignInIdentity(Provider.APPLE, jwt.getSubject(),
+					verified ? EmailCodeService.normalize(email) : null, verified);
+		});
+	}
+
+	private static Mono<Jwt> decode(org.springframework.security.oauth2.jwt.ReactiveJwtDecoder decoder, String token) {
+		return decoder.decode(token)
+			.onErrorMap(JwtException.class, ex -> invalidIdToken())
+			.filter(jwt -> jwt.getSubject() != null && !jwt.getSubject().isBlank())
+			.switchIfEmpty(Mono.error(SocialTokenVerifier::invalidIdToken));
+	}
+
+	/** Google sends a boolean; Apple has sent both a boolean and the string "true". */
+	private static boolean isTrue(Object claim) {
+		return Boolean.TRUE.equals(claim) || "true".equals(claim);
+	}
+
+	static RuntimeException invalidIdToken() {
+		return ApiProblem.of(HttpStatus.UNAUTHORIZED, "/problems/invalid-id-token", "Invalid ID token",
+				"The sign-in token could not be verified.");
+	}
+
+}

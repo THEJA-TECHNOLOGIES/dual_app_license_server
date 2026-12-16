@@ -26,3 +26,22 @@ Every successful sign-in SHALL return an ES256 access token (15 minutes, claims 
 #### Scenario: After logout
 - **WHEN** the device's refresh token is used after logout
 - **THEN** the response is 401
+
+### Requirement: Disabled accounts are refused
+A user whose status is DISABLED SHALL NOT get or keep a session: sign-in (email code, Google, Apple), `POST /v1/auth/complete` and `POST /v1/auth/refresh` SHALL return 403 `/problems/account-disabled` without issuing tokens or changing devices, and requests with an access token of a disabled user SHALL be rejected with 401.
+
+#### Scenario: Sign-in by a disabled user
+- **WHEN** a disabled user signs in with a valid code or ID token
+- **THEN** the response is 403 `/problems/account-disabled` with no tokens
+
+#### Scenario: Completing a sign-in for a disabled user
+- **WHEN** a user who was disabled after hitting the device limit posts a valid `pendingSignIn`
+- **THEN** the response is 403 `/problems/account-disabled` and no device is removed
+
+#### Scenario: Refresh by a disabled user
+- **WHEN** a disabled user posts a valid refresh token
+- **THEN** the response is 403 `/problems/account-disabled` and no new tokens are issued
+
+#### Scenario: Access token of a disabled user
+- **WHEN** a request carries a valid access token for an active device of a user who is now disabled
+- **THEN** the response is 401

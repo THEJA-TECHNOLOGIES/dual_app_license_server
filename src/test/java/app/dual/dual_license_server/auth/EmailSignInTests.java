@@ -1,0 +1,214 @@
+package app.dual.dual_license_server.auth;
+
+import static app.dual.dual_license_server.auth.AuthTestSupport.device;
+import static app.dual.dual_license_server.auth.AuthTestSupport.randomEmail;
+import static app.dual.dual_license_server.auth.AuthTestSupport.randomIp;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.convention.TestBean;
+import org.springframework.test.web.reactive.server.WebTestClient;
+import reactor.test.StepVerifier;
+
+import app.dual.dual_license_server.TestcontainersConfiguration;
+import app.dual.dual_license_server.common.Hashes;
+import app.dual.dual_license_server.user.Identity.Provider;
+import app.dual.dual_license_server.user.IdentityRepository;
+import app.dual.dual_license_server.user.UserRepository;
+
+/** The auth-email-code and rate-limiting scenarios, end to end over HTTP. */
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = { "app.trust-proxy=true",
+		"app.auth.google.client-ids=test-client.apps.googleusercontent.com", "app.auth.apple.audiences=app.dual.test" })
+@AutoConfigureWebTestClient
+@Import(TestcontainersConfiguration.class)
+class EmailSignInTests {
+
+	@TestBean
+	EmailSender emailSender;
+
+	static EmailSender emailSender() {
+		return new AuthTestSupport.CapturingEmailSender();
+	}
+
+	@Autowired
+	WebTestClient client;
+
+	@Autowired
+	OtpCodeRepository codes;
+
+	@Autowired
+	UserRepository users;
+
+	@Autowired
+	IdentityRepository identities;
+
+	AuthTestSupport.CapturingEmailSender sender() {
+		return (AuthTestSupport.CapturingEmailSender) this.emailSender;
+	}
+
+	WebTestClient.ResponseSpec start(String email, String ip) {
+		return this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", ip)
+			.bodyValue(Map.of("email", email)).exchange();
+	}
+
+	WebTestClient.ResponseSpec verify(String email, String code, String installId, String ip) {
+		return this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", ip)
+			.bodyValue(Map.of("email", email, "code", code, "device", device(installId))).exchange();
+	}
+
+	@Test
+	void validEmailReturns202AndSendsOneCode() {
+		String email = randomEmail();
+		start(email, randomIp()).expectStatus().isAccepted().expectBody().isEmpty();
+		assertThat(sender().sentCount(email)).isEqualTo(1);
+		assertThat(sender().lastCode(email)).matches("\\d{6}");
+	}
+
+	@Test
+	void emailIsLowerCased() {
+		String email = randomEmail();
+		start(email.toUpperCase(), randomIp()).expectStatus().isAccepted();
+		assertThat(sender().lastCode(email)).isNotNull();
+	}
+
+	@Test
+	void malformedEmailIs400ProblemDetails() {
+		start("not-an-email", randomIp()).expectStatus().isBadRequest()
+			.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+			.expectBody().jsonPath("$.status").isEqualTo(400);
+	}
+
+	@Test
+	void sixthCodeRequestForOneEmailWithinAnHourIs429WithRetryAfter() {
+		String email = randomEmail();
+		String ip = randomIp();
+		for (int i = 0; i < 5; i++) {
+			start(email, ip).expectStatus().isAccepted();
+		}
+		start(email, ip).expectStatus().isEqualTo(429)
+			.expectHeader().exists(HttpHeaders.RETRY_AFTER)
+			.expectBody().jsonPath("$.type").isEqualTo("/problems/rate-limited");
+	}
+
+	@Test
+	void ipFloodOf101EmailsIsRefusedOnThe101st() {
+		String ip = randomIp();
+		for (int i = 0; i < 100; i++) {
+			start(randomEmail(), ip).expectStatus().isAccepted();
+		}
+		start(randomEmail(), ip).expectStatus().isEqualTo(429).expectHeader().exists(HttpHeaders.RETRY_AFTER);
+	}
+
+	@Test
+	void storedCodeIsAHashNotTheCode() {
+		String email = randomEmail();
+		start(email, randomIp()).expectStatus().isAccepted();
+		String code = sender().lastCode(email);
+
+		StepVerifier.create(this.codes.findById(Hashes.sha256(email)))
+			.assertNext(otp -> {
+				assertThat(otp.codeHash()).isNotEqualTo(code).doesNotContain(code);
+				assertThat(otp.attempts()).isZero();
+			})
+			.verifyComplete();
+	}
+
+	@Test
+	void correctCodeForNewEmailCreatesUserAndEmailIdentityAndReturnsTokens() {
+		String email = randomEmail();
+		String ip = randomIp();
+		start(email, ip).expectStatus().isAccepted();
+
+		verify(email, sender().lastCode(email), "install-1", ip).expectStatus().isOk()
+			.expectBody()
+			.jsonPath("$.accessToken").isNotEmpty()
+			.jsonPath("$.refreshToken").isNotEmpty()
+			.jsonPath("$.accessTokenExpiresAt").isNotEmpty()
+			.jsonPath("$.refreshTokenExpiresAt").isNotEmpty()
+			.jsonPath("$.user.email").isEqualTo(email)
+			.jsonPath("$.user.planCode").isEqualTo("free")
+			.jsonPath("$.device.id").isNotEmpty();
+
+		StepVerifier.create(this.users.findByEmail(email).flatMap(user -> this.identities
+				.findByProviderAndSubject(Provider.EMAIL, email).map(identity -> identity.userId().equals(user.id()))))
+			.expectNext(true)
+			.verifyComplete();
+	}
+
+	@Test
+	void wrongCodeIs401AndTheAttemptIsCounted() {
+		String email = randomEmail();
+		String ip = randomIp();
+		start(email, ip).expectStatus().isAccepted();
+
+		verify(email, wrong(sender().lastCode(email)), "install-1", ip).expectStatus().isUnauthorized()
+			.expectBody().jsonPath("$.type").isEqualTo("/problems/invalid-code");
+		StepVerifier.create(this.codes.findById(Hashes.sha256(email)).map(OtpCode::attempts)).expectNext(1).verifyComplete();
+	}
+
+	@Test
+	void sixthAttemptIs429AndTheCodeIsDeleted() {
+		String email = randomEmail();
+		String ip = randomIp();
+		start(email, ip).expectStatus().isAccepted();
+		String code = sender().lastCode(email);
+
+		for (int i = 0; i < 5; i++) {
+			verify(email, wrong(code), "install-1", ip).expectStatus().isUnauthorized();
+		}
+		verify(email, code, "install-1", ip).expectStatus().isEqualTo(429)
+			.expectBody().jsonPath("$.type").isEqualTo("/problems/too-many-attempts");
+		StepVerifier.create(this.codes.findById(Hashes.sha256(email))).verifyComplete();
+	}
+
+	@Test
+	void reusedCodeIs401() {
+		String email = randomEmail();
+		String ip = randomIp();
+		start(email, ip).expectStatus().isAccepted();
+		String code = sender().lastCode(email);
+
+		verify(email, code, "install-1", ip).expectStatus().isOk();
+		verify(email, code, "install-1", ip).expectStatus().isUnauthorized();
+	}
+
+	@Test
+	void newCodeReplacesTheEarlierOne() {
+		String email = randomEmail();
+		String ip = randomIp();
+		start(email, ip).expectStatus().isAccepted();
+		String first = sender().lastCode(email);
+		start(email, ip).expectStatus().isAccepted();
+		String second = sender().lastCode(email);
+
+		if (!first.equals(second)) {
+			verify(email, first, "install-1", ip).expectStatus().isUnauthorized();
+		}
+		verify(email, second, "install-1", ip).expectStatus().isOk();
+	}
+
+	@Test
+	void responsesNeverEchoTheCode() {
+		String email = randomEmail();
+		String ip = randomIp();
+		start(email, ip).expectStatus().isAccepted();
+		String code = sender().lastCode(email);
+
+		String wrongBody = verify(email, wrong(code), "install-1", ip).expectBody(String.class).returnResult().getResponseBody();
+		assertThat(wrongBody).doesNotContain(code).doesNotContain(wrong(code));
+	}
+
+	static String wrong(String code) {
+		return code.equals("000000") ? "111111" : "000000";
+	}
+
+}

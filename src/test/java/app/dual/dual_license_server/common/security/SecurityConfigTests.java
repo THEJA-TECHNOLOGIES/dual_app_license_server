@@ -28,6 +28,8 @@ import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.device.Device;
 import app.dual.dual_license_server.device.Device.Platform;
 import app.dual.dual_license_server.device.DeviceRepository;
+import app.dual.dual_license_server.user.User;
+import app.dual.dual_license_server.user.UserRepository;
 
 /**
  * Checks the access-token rules against a test-only endpoint ({@code /v1/test/principal}),
@@ -50,6 +52,9 @@ class SecurityConfigTests {
 	@Autowired
 	JwtProperties properties;
 
+	@Autowired
+	UserRepository users;
+
 	@LocalManagementPort
 	int managementPort;
 
@@ -64,8 +69,12 @@ class SecurityConfigTests {
 
 	}
 
+	/** An active device of a user, creating the user (active) if needed. */
 	Device activeDevice(String userId) {
 		Instant now = Instant.now();
+		this.users.findById(userId)
+			.switchIfEmpty(this.users.insert(new User(userId, null, User.Status.ACTIVE, "free", now, null)))
+			.block();
 		return this.devices.insert(new Device(Ids.newId(), userId, Ids.newId(), Platform.ANDROID, "Pixel", "3.0", now, now, null))
 			.block();
 	}
@@ -105,6 +114,18 @@ class SecurityConfigTests {
 	}
 
 	@Test
+	void tokenOfADisabledUserIsRejected() {
+		String userId = Ids.newId();
+		Device device = activeDevice(userId);
+		String token = this.tokens.issueAccessToken(userId, device.id(), "free").value();
+		User user = this.users.findById(userId).block();
+		this.users.save(new User(user.id(), user.email(), User.Status.DISABLED, user.planCode(), user.createdAt(), null)).block();
+
+		this.client.get().uri("/v1/test/principal").headers(h -> h.setBearerAuth(token)).exchange()
+			.expectStatus().isUnauthorized();
+	}
+
+	@Test
 	void tokenForSomeoneElsesDeviceIsRejected() {
 		Device device = activeDevice(Ids.newId());
 		String token = this.tokens.issueAccessToken(Ids.newId(), device.id(), "free").value();
@@ -136,8 +157,8 @@ class SecurityConfigTests {
 
 	@Test
 	void authRoutesArePublic() {
-		// No controller yet (section 5), so a public route answers 404, not 401.
-		this.client.post().uri("/v1/auth/email/start").exchange().expectStatus().isNotFound();
+		// Reaches the controller without a token: an empty body is a validation error, not 401.
+		this.client.post().uri("/v1/auth/email/start").exchange().expectStatus().isBadRequest();
 	}
 
 	@Test

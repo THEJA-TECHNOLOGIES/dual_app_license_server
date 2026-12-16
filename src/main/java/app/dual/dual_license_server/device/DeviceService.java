@@ -4,11 +4,14 @@ import java.time.Clock;
 import java.time.Instant;
 
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.common.ApiProblem;
 import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.common.PlanProperties;
+import app.dual.dual_license_server.common.security.TokenService;
 
 /** Registers devices at sign-in and enforces the plan's device limit on the server. */
 @Service
@@ -18,12 +21,34 @@ public class DeviceService {
 
 	private final PlanProperties plans;
 
+	private final TokenService tokens;
+
 	private final Clock clock;
 
-	public DeviceService(DeviceRepository devices, PlanProperties plans, Clock clock) {
+	public DeviceService(DeviceRepository devices, PlanProperties plans, TokenService tokens, Clock clock) {
 		this.devices = devices;
 		this.plans = plans;
+		this.tokens = tokens;
 		this.clock = clock;
+	}
+
+	/**
+	 * Removes one of the user's active devices: marks it revoked (so its access tokens stop
+	 * working) and revokes its refresh tokens. A device that is not an active device of this
+	 * user errors with 404 {@code /problems/device-not-found}.
+	 */
+	public Mono<Void> remove(String userId, String deviceId) {
+		return this.devices.findByIdAndUserId(deviceId, userId)
+			.filter(Device::isActive)
+			.switchIfEmpty(Mono.error(() -> ApiProblem.of(HttpStatus.NOT_FOUND, "/problems/device-not-found",
+					"Device not found", "No such device on your account.")))
+			.flatMap(device -> this.devices.save(device.revoked(this.clock.instant())))
+			.then(this.tokens.revokeDevice(deviceId));
+	}
+
+	/** True when {@code deviceId} is an active device of {@code userId}. */
+	public Mono<Boolean> isActiveDeviceOf(String userId, String deviceId) {
+		return this.devices.findByIdAndUserId(deviceId, userId).map(Device::isActive).defaultIfEmpty(false);
 	}
 
 	/**

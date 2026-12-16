@@ -24,7 +24,7 @@ common/ratelimit/ RateLimiter
 ### Collections (all ids UUIDv7 strings, times `Instant` in UTC)
 | Collection | Fields | Indexes |
 | --- | --- | --- |
-| users | _id, email (lower-case), status (ACTIVE, DISABLED), planCode (default `free`), createdAt, lastSignInAt | unique email |
+| users | _id, email (lower-case, absent for an Apple user who hid it), status (ACTIVE, DISABLED), planCode (default `free`), createdAt, lastSignInAt | unique email where present (partial index, migration `0003-users-email-partial-unique`; a plain unique index treats every missing email as the same null) |
 | identities | _id, userId, provider (EMAIL, GOOGLE, APPLE), subject, createdAt | unique (provider, subject); userId |
 | devices | _id, userId, installId, platform (ANDROID, IOS, MACOS, WINDOWS), model, appVersion, createdAt, lastSeenAt, revokedAt | unique (userId, installId), which also serves lookups by userId |
 | refresh_tokens | _id, userId, deviceId, familyId, tokenHash, createdAt, expiresAt, usedAt, revokedAt | unique tokenHash; familyId; TTL on expiresAt |
@@ -39,7 +39,7 @@ UUIDv7: generate in a small `Ids.newId()` helper (no new dependency).
 `Migration` beans with `id()` (e.g. `0001-auth-indexes`) and `Mono<Void> apply(ReactiveMongoTemplate)`. `MigrationRunner` is an `ApplicationRunner`-style component that runs pending migrations in id order at startup, records each in `migrations`, and fails startup on error. Mongock was not used because its Spring Boot 4 support is unconfirmed. Readiness stays DOWN until migrations finish (publish `ReadinessState.ACCEPTING_TRAFFIC` only after). Single-instance assumption for now; note it in code.
 
 ### Email code
-- `start`: normalise email (trim, lower-case), check rate limits (5 per hour per email, 20 per hour per IP), generate 6 digits with `SecureRandom`, store HMAC-SHA256(code, server pepper) — pepper from `app.auth.code-pepper` — with 10-minute expiry and attempts 0 (upsert replaces any earlier code), send via `EmailSender`. Always return 202 with the same body whether the email exists or not.
+- `start`: normalise email (trim, lower-case), check rate limits (5 per hour per email, 100 per hour per IP), generate 6 digits with `SecureRandom`, store HMAC-SHA256(code, server pepper) — pepper from `app.auth.code-pepper` — with 10-minute expiry and attempts 0 (upsert replaces any earlier code), send via `EmailSender`. Always return 202 with the same body whether the email exists or not.
 - `verify`: max 5 attempts per code; constant-time compare; on success delete the code and continue to "complete sign-in".
 - `EmailSender` interface, `Mono<Void> sendSignInCode(String email, String code)`. Ship `LoggingEmailSender` active only outside `prod` (logs a masked email and the code at DEBUG for local testing). Under `prod` with no real sender bean, startup fails.
 
@@ -71,13 +71,17 @@ Response: `{accessToken, accessTokenExpiresAt, refreshToken, refreshTokenExpires
 `app.plans.free.max-devices=1`, `plus=2`, `pro=3` bound to a `PlanProperties` record. Phase 3 moves plans to the `plans` collection.
 
 ### Rate limiting
+Separate one-hour budgets per IP, loose enough for carrier NAT (many phones share one address): code sends 100, code checks 200, Google 200, Apple 200, `/complete` 30; plus code sends 5 per email. Keys: `code-ip:`, `code-email:<sha256(email)>`, `verify-ip:`, `google-ip:`, `apple-ip:`, `complete-ip:`.
 `RateLimiter.check(key, limit, window)`: `findAndModify` upsert `$inc` on `_id = key:windowStart` with TTL; over the limit → 429 problem with `Retry-After`. Client IP from `X-Forwarded-For` only when `app.trust-proxy=true`, else remote address.
 
 ### Errors
-All as `ProblemDetail` with stable `type` URIs: `/problems/invalid-code`, `/problems/code-expired`, `/problems/too-many-attempts`, `/problems/rate-limited`, `/problems/invalid-id-token`, `/problems/device-limit`, `/problems/token-reused`, `/problems/invalid-refresh-token`, `/problems/invalid-pending-sign-in`. Never echo codes or tokens.
+All as `ProblemDetail` with stable `type` URIs: `/problems/invalid-code`, `/problems/code-expired`, `/problems/too-many-attempts`, `/problems/rate-limited`, `/problems/invalid-id-token`, `/problems/device-limit`, `/problems/token-reused`, `/problems/invalid-refresh-token`, `/problems/invalid-pending-sign-in`, `/problems/device-not-found`, `/problems/account-disabled`. Never echo codes or tokens.
+
+### Disabled accounts
+`User.status = DISABLED` is checked after the user is resolved at sign-in (before any device change or pending sign-in), before anything is claimed or removed in `/complete`, and at refresh (403 `/problems/account-disabled`). The per-request access-token check loads the user after the device and rejects disabled users (401); that is a second lookup per request, acceptable at this scale.
 
 ### Tests
-Testcontainers Mongo (replica set mode for transactions). `WebTestClient` end-to-end for each endpoint; `StepVerifier` for services. Social verification tested with a locally generated RSA/EC key and a stub JWKS served by a `MockWebServer`-free approach: inject the `ReactiveJwtDecoder` as a bean so tests can replace it.
+Testcontainers Mongo started with `withReplicaSet()` (the 2.x container is standalone by default, and MongoDB refuses transactions there). Every environment's MongoDB must be a replica set (Atlas always is). `WebTestClient` end-to-end for each endpoint; `StepVerifier` for services. Social verification tested with a locally generated RSA/EC key and a stub JWKS served by a `MockWebServer`-free approach: inject the `ReactiveJwtDecoder` as a bean so tests can replace it.
 
 ## Risks / Trade-offs
 - [Single instance migration runner] → add a lock document before scaling out.

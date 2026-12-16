@@ -40,7 +40,8 @@ class MigrationRunnerTests {
 		// The context start already ran the runner once.
 		assertThat(this.counting.runs).hasValue(1);
 		StepVerifier.create(this.mongo.findAll(Document.class, MigrationRunner.COLLECTION).map(d -> d.getString("_id")).collectList())
-			.assertNext(ids -> assertThat(ids).contains("0001-auth-indexes", CountingMigration.ID))
+			.assertNext(ids -> assertThat(ids).contains("0001-auth-indexes", "0002-pending-sign-ins",
+					"0003-users-email-partial-unique", CountingMigration.ID))
 			.verifyComplete();
 	}
 
@@ -73,7 +74,7 @@ class MigrationRunnerTests {
 
 	@Test
 	void authIndexesExistIncludingTtl() {
-		assertIndex("users", "email_unique", true, null);
+		assertIndex("users", "email_unique_when_present", true, null);
 		assertIndex("identities", "provider_subject_unique", true, null);
 		assertIndex("identities", "userId", false, null);
 		assertIndex("devices", "userId_installId_unique", true, null);
@@ -82,6 +83,7 @@ class MigrationRunnerTests {
 		assertIndex("refresh_tokens", "expiresAt_ttl", false, 0L);
 		assertIndex("otp_codes", "expiresAt_ttl", false, 0L);
 		assertIndex("rate_limits", "expiresAt_ttl", false, 0L);
+		assertIndex("pending_sign_ins", "expiresAt_ttl", false, 0L);
 	}
 
 	private void assertIndex(String collection, String name, boolean unique, Long expireAfterSeconds) {

@@ -19,6 +19,8 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.device.DeviceRepository;
+import app.dual.dual_license_server.user.User;
+import app.dual.dual_license_server.user.UserRepository;
 
 /**
  * {@code /v1/auth/**} and health are public; every other request needs a valid ES256 access
@@ -54,9 +56,13 @@ public class SecurityConfig {
 			.build();
 	}
 
-	/** Verifies our access tokens, then rejects tokens whose device was removed or is unknown. */
+	/**
+	 * Verifies our access tokens, then rejects tokens whose device was removed or is unknown,
+	 * or whose user is disabled or gone.
+	 */
 	@Bean
-	ReactiveJwtDecoder accessTokenDecoder(SigningKeys keys, JwtProperties properties, DeviceRepository devices) {
+	ReactiveJwtDecoder accessTokenDecoder(SigningKeys keys, JwtProperties properties, DeviceRepository devices,
+			UserRepository users) {
 		NimbusReactiveJwtDecoder signatureAndClaims = NimbusReactiveJwtDecoder
 			.withJwkSource(jwt -> Flux.just(keys.publicJwk()))
 			.jwsAlgorithm(SignatureAlgorithm.ES256)
@@ -65,8 +71,10 @@ public class SecurityConfig {
 		return token -> signatureAndClaims.decode(token)
 			.flatMap(jwt -> devices.findById(String.valueOf(jwt.getClaimAsString("did")))
 				.filter(device -> device.isActive() && device.userId().equals(jwt.getSubject()))
-				.map(device -> jwt)
-				.switchIfEmpty(Mono.error(() -> new BadJwtException("Device is not active"))));
+				.flatMap(device -> users.findById(jwt.getSubject()))
+				.filter(User::isActive)
+				.map(user -> jwt)
+				.switchIfEmpty(Mono.error(() -> new BadJwtException("Device or account is not active"))));
 	}
 
 }

@@ -29,15 +29,15 @@
 
 ## 4. Sign-in methods
 
-- [ ] 4.1 `EmailSender` interface + `LoggingEmailSender` (non-prod only); prod startup fails without a real sender
-- [ ] 4.2 `EmailCodeService` start/verify (HMAC with pepper, 10-min TTL, 5 attempts, single use, rate limits); verify all auth-email-code scenarios with WebTestClient
-- [ ] 4.3 `SocialTokenVerifier` for Google and Apple (`NimbusReactiveJwtDecoder.withJwkSetUri`, issuer/audience/expiry, Google `email_verified`), decoders as replaceable beans; verify with test-generated keys
-- [ ] 4.4 `AuthService.completeSignIn` (find/create/link user in a transaction → register device → issue tokens); verify linking by verified email
-- [ ] 4.5 Pending sign-in at the device limit: migration `0002-pending-sign-ins` (TTL index); on `DeviceLimitException` add a 5-min single-use `pendingSignIn` (stored as SHA-256) to the 409; `AuthService.completeAfterRemoval(pendingSignIn, removeDeviceId)` revokes that device and its refresh tokens, registers the new device and issues tokens; verify the three "Finish sign-in by removing a device" scenarios
+- [x] 4.1 `EmailSender` interface + `LoggingEmailSender` (non-prod only); prod startup fails without a real sender
+- [x] 4.2 `EmailCodeService` start/verify (HMAC with pepper, 10-min TTL, 5 attempts, single use, rate limits); verify all auth-email-code scenarios with WebTestClient
+- [x] 4.3 `SocialTokenVerifier` for Google and Apple (`NimbusReactiveJwtDecoder.withJwkSetUri`, issuer/audience/expiry, Google `email_verified`), decoders as replaceable beans; verify with test-generated keys
+- [x] 4.4 `AuthService.completeSignIn` (find/create/link user in a transaction → register device → issue tokens); verify linking by verified email
+- [x] 4.5 Pending sign-in at the device limit: migration `0002-pending-sign-ins` (TTL index); on `DeviceLimitException` add a 5-min single-use `pendingSignIn` (stored as SHA-256) to the 409; `AuthService.completeAfterRemoval(pendingSignIn, removeDeviceId)` revokes that device and its refresh tokens, registers the new device and issues tokens; verify the three "Finish sign-in by removing a device" scenarios
 
 ## 5. Endpoints
 
-- [ ] 5.1 `AuthController`: email/start, email/verify, oauth/google, oauth/apple, complete, refresh, logout, with Bean Validation on request records
+- [ ] 5.1 `AuthController`: email/start, email/verify, oauth/google, oauth/apple, complete (already added in section 4 to verify its scenarios over HTTP), refresh (403 `/problems/account-disabled` for a disabled user, per the session-tokens "Refresh by a disabled user" scenario), logout, with Bean Validation on request records
 - [ ] 5.2 `MeController` `GET /v1/me`; `DeviceController` `GET /v1/devices`, `DELETE /v1/devices/{id}`
 - [ ] 5.3 Problem `type` URIs as listed in design.md; verify no response or log contains a code or token
 
