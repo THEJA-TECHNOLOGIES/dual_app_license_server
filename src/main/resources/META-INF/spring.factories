@@ -1,0 +1,2 @@
+org.springframework.boot.EnvironmentPostProcessor=\
+app.dual.dual_license_server.common.RequiredProductionSettings

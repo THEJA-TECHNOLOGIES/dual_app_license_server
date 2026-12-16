@@ -1,0 +1,41 @@
+# Tasks
+
+## 0. Prep
+
+- [ ] 0.1 Archive `phase-1-skeleton` so its specs land in `openspec/specs/` (needed for the MODIFIED `api-security` delta); verify `openspec/specs/api-security/spec.md` exists
+
+## 1. Foundations
+
+- [ ] 1.1 `common/Ids` (UUIDv7 string ids, no new dependency); verify with a unit test that ids sort by creation time
+- [ ] 1.2 `common/migration`: `Migration` interface, `MigrationRunner` (ordered, recorded in `migrations`, fails startup on error, readiness only after success); verify with Testcontainers that a second start runs nothing
+- [ ] 1.3 Migration `0001-auth-indexes`: all indexes in design.md incl. TTL on `refresh_tokens.expiresAt`, `otp_codes.expiresAt`, `rate_limits.expiresAt`; verify via `listIndexes`
+- [ ] 1.4 `common/ratelimit/RateLimiter` (Mongo upsert counter, 429 + `Retry-After`); verify limit+1 call fails
+- [ ] 1.5 Config records: `JwtProperties` (signing-key, key-id, issuer), `AuthProperties` (code-pepper, google client-ids, apple audiences), `PlanProperties` (max-devices per plan); add the new prod-required settings to `RequiredProductionSettings`; verify prod start without them fails naming them
+
+## 2. Users, identities, devices
+
+- [ ] 2.1 Documents + reactive repositories for `users`, `identities`, `devices`, `refresh_tokens`, `otp_codes`
+- [ ] 2.2 `DeviceService.registerOrReuse` with plan limit and 409 `/problems/device-limit` listing active devices; verify Free user's second install is refused
+
+## 3. Tokens and security
+
+- [ ] 3.1 `SigningKeyLoader` (PEM PKCS#8 EC P-256; ephemeral key + WARN outside prod) and `TokenService` (ES256 access token with `kid`, `sub`, `did`, `plan`; refresh token create/rotate/revoke with family reuse detection); verify with StepVerifier incl. reuse case
+- [ ] 3.2 Replace phase-1 `SecurityConfig`: `/v1/auth/**` public, health as before, rest JWT resource server with ES256 public-key decoder + issuer validator + revoked-device check; keep problem-details handlers; verify `/v1/me` 401 without token, 200 with token, 401 after device removal
+
+## 4. Sign-in methods
+
+- [ ] 4.1 `EmailSender` interface + `LoggingEmailSender` (non-prod only); prod startup fails without a real sender
+- [ ] 4.2 `EmailCodeService` start/verify (HMAC with pepper, 10-min TTL, 5 attempts, single use, rate limits); verify all auth-email-code scenarios with WebTestClient
+- [ ] 4.3 `SocialTokenVerifier` for Google and Apple (`NimbusReactiveJwtDecoder.withJwkSetUri`, issuer/audience/expiry, Google `email_verified`), decoders as replaceable beans; verify with test-generated keys
+- [ ] 4.4 `AuthService.completeSignIn` (find/create/link user in a transaction → register device → issue tokens); verify linking by verified email
+
+## 5. Endpoints
+
+- [ ] 5.1 `AuthController`: email/start, email/verify, oauth/google, oauth/apple, refresh, logout, with Bean Validation on request records
+- [ ] 5.2 `MeController` `GET /v1/me`; `DeviceController` `GET /v1/devices`, `DELETE /v1/devices/{id}`
+- [ ] 5.3 Problem `type` URIs as listed in design.md; verify no response or log contains a code or token
+
+## 6. Wrap-up
+
+- [ ] 6.1 Update `CLAUDE.md` secrets table with `APP_JWT_SIGNING_KEY`, `APP_JWT_KEY_ID`, `APP_AUTH_CODE_PEPPER`, `APP_AUTH_GOOGLE_CLIENT_IDS`, `APP_AUTH_APPLE_AUDIENCES`, and a one-line command to generate a P-256 PKCS#8 key with openssl
+- [ ] 6.2 `./mvnw verify` green; every scenario in `specs/` covered by a test

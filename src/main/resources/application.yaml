@@ -1,3 +1,40 @@
+# Non-secret settings only. Secrets and connection details come from the environment
+# (e.g. SPRING_MONGODB_URI) or from -D system properties in CI. Never put them here.
 spring:
   application:
     name: dual-license-server
+  mongodb:
+    representation:
+      uuid: standard
+  data:
+    mongodb:
+      # Indexes are created by versioned migrations, not as a side effect of annotations.
+      auto-index-creation: false
+  webflux:
+    problemdetails:
+      enabled: true
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+server:
+  port: 8080
+  shutdown: graceful
+
+# Actuator runs on its own port so health stays internal (not on the public API port).
+management:
+  server:
+    port: 8081
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState,mongo

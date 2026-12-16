@@ -28,3 +28,19 @@ Full design: `docs/design.md` (exported from the design doc; the doc wins if the
 ## Commands
 - Build and test: `./mvnw verify` (needs Docker running for Testcontainers).
 - Run locally with a throwaway Mongo: run `TestDualLicenseServerApplication` from the test sources.
+
+## Secrets and running the image
+Each secret lives in GitHub secrets (environment `production`). The Maven build gets the ones it needs as `-D<spring.property>` in `.github/workflows/ci.yml`; the container gets all of them as env vars at `docker run`. Add new secrets as one more row here and in the workflow.
+
+| GitHub secret | Build (`-D`) | Runtime env var |
+| --- | --- | --- |
+| `MONGODB_URI` | `-Dspring.mongodb.uri` | `SPRING_MONGODB_URI` |
+| `JWT_SIGNING_KEY` | `-Dapp.jwt.signing-key` | `APP_JWT_SIGNING_KEY` (used from the token-signing phase) |
+
+```
+docker run -e SPRING_PROFILES_ACTIVE=prod -e SPRING_MONGODB_URI=... -e APP_JWT_SIGNING_KEY=... \
+  -p 8080:8080 -p 127.0.0.1:8081:8081 dual-license-server
+```
+- Port 8080 is the API; 8081 is Actuator health (`/actuator/health/liveness`, `/readiness`) and must stay internal.
+- With profile `prod`, startup fails if `SPRING_MONGODB_URI` is missing.
+- The Docker image is built only in GitHub Actions (on push to `develop`) from the CI jar.
