@@ -24,12 +24,8 @@ hs_err_pid*
 replay_pid*
 
 .idea/
-.mvn/
 target/
 .vscode/
 .RestfulApiTool/
-mvnw
-mvnw.cmd
-.mvn
 .DS_Store
 /paho*/.lck

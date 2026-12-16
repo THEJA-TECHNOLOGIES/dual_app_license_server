@@ -1,0 +1,353 @@
+# Dual App licensing server design
+
+Exported 2026-12-16 from the [design doc](https://claude.ai/artifact/4smMg52Tk1xreoPiNzab5k). The doc is the source of truth; refresh this copy when it changes.
+
+## Goals and scope
+
+The server knows who the user is, which devices they use, what their plan allows, and the list of accounts they added, so a second device loads that list in one step. It never sees chats, passwords or sessions of the third-party apps, or vault media; those stay on the device.
+
+- **Today:** Dual App is free, unlimited accounts, everything local, no sign-in.
+- **After this:** users sign in, pick Free, Plus or Pro, and the app unlocks features from a signed license it can check offline.
+- **Account list sync:** each added account's label, phone number or username, type, and domain (for custom sites) is saved to the user's profile and loaded on every device they sign in to.
+- **Sign-in is required for every user, Free included.** After onboarding and permissions the app shows the sign-in screen; a user who is already signed in goes straight to the accounts list. Existing users sign in once after the update, and their local accounts upload to their profile.
+- **Out of scope:** syncing chat sessions, cookies or vault media. The user still logs in to each app inside Dual App on each new device.
+
+The website says "No sign-up" and "no online copy". Both need rewording: every user now has an account, and the account list is stored online (never chats or media).
+
+## Tech stack
+
+Spring Boot 4.2.0 (released 19 Nov 2026) with WebFlux and reactive MongoDB keeps every request non-blocking end to end. One blocking call (a blocking driver or SDK) would undo the point of WebFlux, so outbound calls use WebClient.
+
+| Layer | Choice | Why |
+| --- | --- | --- |
+| Language | Java 25 (LTS) | Current long-term support release |
+| Framework | Spring Boot 4.2 + Spring WebFlux (Reactor Netty) | Non-blocking HTTP |
+| Security | Spring Security reactive + OAuth2 Resource Server (JWT) | Validates our access tokens on every request |
+| Database | MongoDB 8 (Atlas or self-hosted replica set) via Spring Data MongoDB Reactive | Reactive driver; a replica set allows multi-document transactions |
+| Short-lived data | MongoDB TTL indexes | Sign-in codes and rate-limit counters expire by themselves, so no Redis is needed |
+| Schema changes | Mongock, if its Spring Boot 4 support is confirmed at build time; else a small versioned migration runner | Indexes and data changes tracked in code |
+| Signing keys | ES256 key pair from a secret store (see Security) | Signs access and license tokens |
+| Outbound calls | WebClient | RevenueCat, Razorpay, Google, Apple, email |
+| Build | Maven | As you chose |
+| Tests | JUnit 5, StepVerifier, Testcontainers (MongoDB) | Real database in tests |
+| Ops | Docker image, GitHub Actions for build, test, image push and deploy | As you chose |
+| Observability | Actuator, Micrometer, OpenTelemetry | Health, metrics, traces |
+
+**GitHub Actions pipeline:** on every pull request run `mvn verify` with Testcontainers; on merge to `main` build the Docker image, push it to GitHub Container Registry, and deploy to the server. Secrets (Mongo URI, RevenueCat and Razorpay keys, signing key) live in GitHub environment secrets and the host's secret store, never in the repository.
+
+Sources: [Spring Boot release lines](https://endoflife.date/spring-boot), [Spring Boot 4.1.2 announcement](https://spring.io/blog/2026/10/23/spring-boot-4-1-2-available-now/).
+
+## Backend architecture
+
+```mermaid
+flowchart TB
+  subgraph Clients["Dual App clients (Android, iPhone/iPad, macOS, Windows)"]
+  end
+  subgraph Server["Licensing server: Spring Boot 4.2 + WebFlux, in Docker"]
+    Auth["Auth: sign-in, tokens"]
+    Devices["Devices: register, limits"]
+    Licenses["Licenses: plans, signed tokens"]
+    Billing["Billing: RevenueCat, Razorpay"]
+    Accounts["Account sync: label, number, type"]
+    User["User: profile, deletion"]
+  end
+  Mongo[("MongoDB: users, accounts, licenses")]
+  Secrets["Secret manager: signing and data keys"]
+  subgraph Outside["Outside services"]
+    RC["RevenueCat (Play + App Store)"]
+    RZP["Razorpay (desktop + web)"]
+    IdP["Google, Apple sign-in keys"]
+    Mail["Email sender (sign-in codes)"]
+  end
+  Clients <-->|"HTTPS, JSON, /v1, access token"| Server
+  Clients -->|"store purchases via RevenueCat SDK"| RC
+  Server --> Mongo
+  Server --> Secrets
+  Server <-->|"check purchases, webhooks, send codes"| Outside
+```
+
+One Spring Boot service sits between the apps and the stores. The Licenses module is the heart of it: it turns a verified purchase into a short-lived signed token that each app checks by itself, offline.
+
+## App architecture
+
+```mermaid
+flowchart TB
+  Screens["Screens: Onboarding, PIN unlock, Sign in, Upgrade, Accounts list, Add account, Web view tabs, Vault, Settings"]
+  VM["View models: session, plan and entitlements, account list, vault, open tab"]
+  subgraph Services
+    AuthS["AuthService: sign-in, refresh, tokens in Keystore"]
+    Lic["LicenseVerifier: ES256 check offline, applies entitlements"]
+    Repo["AccountsRepo: saves locally first, then syncs"]
+    Pur["PurchaseService: RevenueCat SDK; Razorpay on desktop"]
+    Api["ApiClient: HTTPS, pinning, retry, 401 refresh"]
+    Web["WebViewManager: one isolated session per account"]
+  end
+  subgraph Storage["On-device storage"]
+    Sec["Secure storage (Keychain/Keystore): tokens, license, device ID"]
+    DB["Local database: accounts, settings"]
+    Vault["Vault files: encrypted media"]
+    Prof["Web view profiles: cookies per account"]
+  end
+  Screens --> VM --> Services --> Storage
+  Services --> LS["Licensing server"]
+  Services --> RC["RevenueCat"]
+  Services --> RZP["Razorpay"]
+  Services --> Sites["Account websites"]
+```
+
+The same layers apply on Android, iOS, macOS and Windows. Screens never call the network directly; services do, and every secret stays in Keychain or Keystore.
+
+## Authentication
+
+Sign-in is passwordless: an emailed 6-digit code, Sign in with Google, or Sign in with Apple. No passwords means no password storage, resets or breach risk. Apple requires Sign in with Apple on iOS whenever Google sign-in is offered.
+
+1. **Start:** the app calls `POST /v1/auth/email/start`; the server stores a hashed code in MongoDB with a 10-minute TTL and emails it. Limit 5 sends per hour per email and per IP.
+2. **Verify:** `POST /v1/auth/email/verify` with the code (5 tries), or `POST /v1/auth/oauth/{google|apple}` with the provider's ID token, which the server checks against the provider's published keys.
+3. **Register the device** in the same call: a device ID made on first install and kept in Keychain or Android Keystore, plus platform, model and app version.
+4. **Tokens back:** an access token (JWT, ES256, 15 minutes) and a refresh token (random 256-bit, stored only as a SHA-256 hash, 60 days, tied to that device).
+5. **Refresh:** `POST /v1/auth/refresh` returns a new pair and retires the old refresh token. If a retired token is used again, the whole token family for that device is revoked and the user must sign in again (theft signal).
+6. **Sign out / remove device:** revokes that device's refresh tokens and frees a device slot.
+
+Every user signs in once per device, right after onboarding and permissions. There is no skip button; Free users sign in too, which is what lets their account list follow them to a new device.
+
+## Sign-in and app-start flow
+
+```mermaid
+flowchart LR
+  Open["App opens"] --> Onb["Onboarding and permissions"] --> Q{"Signed in?"}
+  Q -- yes --> Unlock["Unlock: PIN or biometrics"] --> Check["Check license (refreshed when online)"] --> List["Accounts list (synced list loaded)"]
+  Q -- no --> SignIn["Sign in: email code, Google or Apple"] --> Srv["Server checks identity, device limit"]
+  Srv -- ok --> List
+  Srv -- full --> Limit["Device limit reached: remove one, try again"]
+```
+
+Offline, the app skips the refresh and opens with the saved license and list. On a new device the list arrives already filled; the user taps each account once to log in inside that site.
+
+## Licensing model
+
+The app unlocks features from a signed license token, not from a live server call, so it keeps working offline and the server is never on the critical path of opening a chat.
+
+**Plans and entitlements.** A plan is a named bundle of entitlements. The app checks entitlements, never plan names or prices, so plans can change without an app update. Prices below are India launch prices and may change; the Play Store and App Store set local prices in other countries, not our server.
+
+| Plan | Price (India) | max\_accounts | sync | desktop | max\_devices |
+| --- | --- | --- | --- | --- | --- |
+| Free | ₹0 | 2 | yes | open question | 1 |
+| Plus | ₹50 per month (period to confirm) | 4 | yes | open question | 2 (to confirm) |
+| Pro | ₹149 per month (period to confirm) | unlimited | yes | yes | 3 (to confirm) |
+| Lifetime (later) | to decide | unlimited | yes | yes | 3 |
+
+The same plan codes (`free`, `plus`, `pro`) are the entitlement IDs in RevenueCat and the plan codes for Razorpay, so a purchase from any store maps to one plan.
+
+**The license token.** A compact JWT signed with ES256 by the server's private key (see Security). The app ships the public keys (and can refresh them from `/.well-known/jwks.json`) and verifies the signature locally. Claims:
+
+- `sub` user ID, `did` device ID, `plan`, `ent` (entitlements map), `iat`, `exp` = 7 days, `grace` = 14 days after `exp`, `kid` key ID.
+
+**Lifecycle.**
+
+1. After sign-in or purchase the app calls `POST /v1/licenses/activate`; the server checks the device limit and returns a token.
+2. The app refreshes the token once a day when online (`POST /v1/licenses/refresh`).
+3. Offline, the token stays valid until `exp`, then shows a soft warning until `grace` ends, then falls back to Free features. Nothing is deleted; extra accounts become read-only or hidden until the license returns.
+4. When a subscription lapses or is refunded, the next refresh returns a Free token.
+5. Device limit reached: the server returns `409` with the list of devices so the user can remove one from the app.
+
+## How the apps trust tokens and users
+
+The app handles two tokens differently: it only carries the access token, but it checks the license token itself. Proving a user is genuine happens on the server, at sign-in and at every refresh.
+
+**Access token (for API calls).** The app never decodes it. It stores it in Keychain or Android Keystore and sends it as `Authorization: Bearer`. The server checks the signature, expiry, issuer and that the device is not revoked. A `401` makes the app call refresh once; if that fails, it signs out.
+
+**License token (for unlocking features).** The app checks it on every launch, offline:
+
+1. Signature: ES256 against the public key built into the app (plus keys fetched from `/.well-known/jwks.json`, chosen by `kid`). A wrong signature means Free.
+2. Device: `did` must equal this install's device ID from secure storage.
+3. Time: `now` before `exp` = full plan; between `exp` and `grace` = plan plus a "connect to renew" banner; after `grace` = Free.
+4. Clock: if the device clock is earlier than the last server time the app saw, treat the token as expired.
+5. Apply entitlements: `max_accounts`, `sync`, `desktop`.
+
+**Genuine user and genuine app (server side).**
+
+- **Identity:** the email code proves the user owns the inbox; Google and Apple ID tokens are verified against those providers' public keys, audience and expiry.
+- **Device binding:** refresh tokens and licenses are tied to one device ID; a reused refresh token revokes that device's session.
+- **Genuine app:** Play Integrity on Android and App Attest on iOS at sign-in and license activation. A failed check gives a 24-hour license instead of 7 days and is logged; it does not block, since the checks can fail on honest devices.
+- **Genuine purchase:** the server never trusts the app's word that a purchase happened. It asks RevenueCat (mobile) or Razorpay (web) directly before issuing a paid license.
+- **Limits on the server too:** the server refuses to save a 5th account for a Plus user, so a patched app cannot sync more accounts than the plan allows.
+
+## Synced account list
+
+When a signed-in user adds an account, the app saves it locally and sends a small record to the server; on a new device, signing in loads the whole list in one call, so the user only has to log in inside each app.
+
+**Saved per account**
+
+| Field | Example | Notes |
+| --- | --- | --- |
+| accountId | UUID made by the app | Same ID on every device |
+| label | "Work WhatsApp" | The name the user typed |
+| identifier | +91 98xxxxxx10, or a username | Encrypted on the server (below) |
+| type | whatsapp, instagram, facebook, telegram, custom | From the Add account picker |
+| domain | example.com | Only for custom type |
+| color, order | #064734, 2 | So the list looks the same everywhere |
+| createdAt, updatedAt, version | timestamps, number | Conflict handling |
+| deletedAt | timestamp or empty | Soft delete so removals reach other devices |
+
+**Not saved, ever:** passwords, OTPs, cookies, web-view sessions, chats, contacts, vault media.
+
+**Flow**
+
+1. Add account on device A → saved locally at once → `PUT /v1/accounts/{accountId}` in the background (retried when back online).
+2. The server checks the plan's `max_accounts` before saving; over the limit returns `403` with the limit, and the app shows the upgrade sheet.
+3. Sign in on device B → `GET /v1/accounts` → the list appears with each account marked "Log in needed".
+4. On each app open (and when returning to the app) the app calls `GET /v1/accounts?since=<last sync time>` to pick up changes from other devices.
+5. Conflicts: the higher `version` wins; equal versions use the later `updatedAt`. Deletes win over edits.
+6. Downgrade (Pro to Plus): nothing is deleted. The first 4 accounts by order stay usable; the rest show as locked until the user upgrades or removes some.
+
+**Privacy of phone numbers.** The identifier is encrypted with AES-256-GCM in the server before it reaches MongoDB (MongoDB's Queryable Encryption is an alternative). A settings switch, "Sync account list", is on by default for signed-in users and can be turned off, which deletes the server copy.
+
+## Data model
+
+Ten MongoDB collections hold everything the server knows. IDs are UUIDv7 strings (time-ordered), times are UTC.
+
+| Collection | Key fields | Indexes and notes |
+| --- | --- | --- |
+| users | \_id, email, status, planCode, createdAt, deletedAt | Unique on email (lower-case) |
+| identities | \_id, userId, provider (email, google, apple), providerSubject | Unique on provider + providerSubject |
+| devices | \_id, userId, installId, platform, model, appVersion, lastSeenAt, revokedAt | Counts toward max\_devices when not revoked |
+| refresh\_tokens | \_id, deviceId, familyId, tokenHash, expiresAt, usedAt, revokedAt | TTL index on expiresAt |
+| accounts | \_id (accountId), userId, label, identifierEnc, type, domain, color, order, version, updatedAt, deletedAt | Index on userId + updatedAt for `since` queries |
+| plans | \_id (free, plus, pro), name, entitlements, active | Edited without an app release |
+| subscriptions | \_id, userId, source (revenuecat, razorpay), externalId, planCode, status, currentPeriodEnd, autoRenew | One per purchase chain |
+| billing\_events | \_id (provider event ID), source, type, payload, receivedAt, processedAt | Unique \_id makes webhooks idempotent |
+| licenses | \_id (jti), userId, deviceId, planCode, issuedAt, expiresAt, revokedAt | Audit and revocation |
+| otp\_codes, rate\_limits | key, hash or count, expiresAt | TTL index, replaces Redis |
+
+## API endpoints
+
+All routes are versioned under `/v1`, JSON over HTTPS, errors as RFC 9457 problem details.
+
+| Method and path | Auth | Purpose |
+| --- | --- | --- |
+| POST /v1/auth/email/start | none, rate-limited | Send a 6-digit code |
+| POST /v1/auth/email/verify | none, rate-limited | Code + device info → tokens |
+| POST /v1/auth/oauth/google, /apple | none | Provider ID token + device info → tokens |
+| POST /v1/auth/refresh | refresh token | Rotate tokens |
+| POST /v1/auth/logout | access token | Revoke this device's tokens |
+| GET /v1/me | access token | Profile, plan, entitlements |
+| DELETE /v1/me | access token | Delete account and all synced data |
+| GET /v1/devices | access token | List devices |
+| DELETE /v1/devices/{id} | access token | Remove a device, free a slot |
+| GET /v1/accounts?since= | access token | Synced account list, or changes since a time |
+| PUT /v1/accounts/{accountId} | access token | Add or update one account (checks max\_accounts) |
+| DELETE /v1/accounts/{accountId} | access token | Remove one account (soft delete) |
+| PUT /v1/accounts/order | access token | Save the list order |
+| POST /v1/licenses/activate | access token | Issue license for this device |
+| POST /v1/licenses/refresh | access token | Renew license token |
+| POST /v1/billing/sync | access token | Ask the server to re-check RevenueCat after a purchase or restore |
+| POST /v1/billing/razorpay/subscriptions | access token | Create a Razorpay subscription for desktop/web checkout |
+| POST /v1/webhooks/revenuecat | authorization header + HMAC signature | Purchases, renewals, cancellations, refunds from both stores |
+| POST /v1/webhooks/razorpay | X-Razorpay-Signature (HMAC SHA256) | Web subscription events |
+| GET /.well-known/jwks.json | none | Public keys for license and access tokens |
+| GET /actuator/health | internal only | Health checks |
+
+## Payments
+
+RevenueCat handles Google Play and App Store purchases; Razorpay handles desktop and web. Our server never talks to Google or Apple billing directly and treats RevenueCat and Razorpay as the source of truth.
+
+**Mobile (RevenueCat)**
+
+1. After sign-in the app calls RevenueCat `logIn(userId)` so the RevenueCat customer ID equals our user ID.
+2. The app shows Plus and Pro from RevenueCat Offerings; the stores show local prices (₹50 and ₹149 in India).
+3. The user buys; RevenueCat validates the receipt with the store.
+4. The app calls `POST /v1/billing/sync`; the server calls RevenueCat's `GET /subscribers/{userId}`, saves the subscription, and returns a new license. Unlock is instant.
+5. RevenueCat webhooks (renewal, cancellation, expiration, refund, billing issue) reach `/v1/webhooks/revenuecat`. The server checks the authorization header and the HMAC signature on the raw body, stores the event by its ID (duplicates are ignored), then re-reads the subscriber from RevenueCat, as RevenueCat recommends.
+
+**Desktop and web (Razorpay)**
+
+1. The desktop app opens a checkout page on our website in the browser.
+2. The server creates a Razorpay subscription for the plan and returns its ID; Razorpay Checkout takes payment (UPI AutoPay, cards).
+3. Razorpay webhooks (`subscription.activated`, `subscription.charged`, `subscription.cancelled`, `subscription.halted`) reach `/v1/webhooks/razorpay`; the server verifies `X-Razorpay-Signature` (HMAC SHA256 of the raw body with the webhook secret) and updates the subscription.
+4. The desktop app refreshes its license and unlocks.
+
+**Rules to respect:** the phone apps must not show or link to the Razorpay price; a plan bought on desktop can still unlock the phone apps when the user signs in, which store rules allow for multiplatform services. Lifetime is added later as a non-renewing product in RevenueCat and a one-time Razorpay order.
+
+Sources: [RevenueCat webhooks](https://www.revenuecat.com/docs/integrations/webhooks).
+
+## Security
+
+A cloud KMS is not required. What matters is that the private signing key is never in the repository or Docker image, only the server can read it, and it can be rotated.
+
+| Where the signing key lives | Cost and effort | Risk | Fit |
+| --- | --- | --- | --- |
+| Docker secret or env var, set from GitHub Actions secrets | Free, simplest | Anyone with shell access to the server can copy it | Fine for launch |
+| Secret manager (AWS Secrets Manager, Google Secret Manager, Doppler, Infisical) | Low monthly cost | Access is logged and can be revoked | Recommended |
+| Cloud KMS or HSM | Every signature is a network call | Key can never be copied | Later, if revenue justifies it |
+
+Recommendation: load the ES256 key from a secret manager at startup and keep a `kid` on every token, so moving to KMS later is a configuration change, not a redesign. If a key leaks, mark its `kid` revoked in JWKS, sign with a new key, and apps drop the old key on their next online refresh.
+
+A licensing check that runs on the user's device can always be cracked by a determined person; the aim is to make it not worth the effort while honest users see no friction.
+
+- **Binding:** licenses carry the device ID, so copying a token to another device fails.
+- **Server-side limits:** account counts and device counts are enforced on the server, not only in the app.
+- **Genuine app:** Play Integrity and App Attest at sign-in and activation (see How the apps trust tokens and users).
+- **Abuse limits:** TTL-based counters on code sends, sign-in attempts and activations per user and IP.
+- **Data protection:** phone numbers and usernames in the account list are encrypted (AES-256-GCM) before storage; the data key comes from the same secret manager.
+- **Privacy law:** account deletion removes all personal data within 30 days (store policy and India's DPDP Act).
+- **Transport:** HTTPS only, HSTS, certificate pinning in the apps for the API host.
+
+## Project structure, phases and open questions
+
+Start as one deployable service (a modular monolith) with a package per area; split later only if one area needs to scale on its own.
+
+```
+dual-license-server/
+  pom.xml
+  Dockerfile
+  .github/workflows/ci.yml        build, test, push image, deploy
+  src/main/java/app/dual/dual_license_server/
+    auth/        email codes, Google/Apple sign-in, tokens
+    device/      device registration and limits
+    accounts/    synced account list, encryption of identifiers
+    license/     plans, entitlements, token signing, JWKS
+    billing/     RevenueCat and Razorpay clients and webhooks
+    user/        profile, deletion
+    common/      errors, security config, key loading, rate limits
+  src/main/java/.../migrations/   versioned Mongo index and data changes
+  src/test/java/...               Testcontainers (MongoDB) tests
+  CLAUDE.md                       rules for Claude Code
+  docs/design.md                  this document
+```
+
+**Phases**
+
+1. **Skeleton:** Maven project on Boot 4.2, MongoDB, Docker image, GitHub Actions CI, health checks.
+2. **Auth and devices:** email code, Google and Apple sign-in, refresh rotation, device list.
+3. **Licenses:** plans, token signing, activate and refresh, JWKS; license check in the apps.
+4. **Account sync:** accounts API with plan limits and encryption; sync in the apps.
+5. **Billing:** RevenueCat sync and webhooks, then Razorpay checkout and webhooks.
+6. **Launch:** account deletion, monitoring, load test, website copy update.
+
+**Open questions for you**
+
+- [ ] Plus and Pro billing period: monthly, yearly, or both (₹50 and ₹149 assumed monthly)
+- [ ] Does Free or Plus include the desktop app?
+- [ ] Device limit per plan (doc assumes Free 1, Plus 2, Pro 3)
+- [ ] Existing users after the update: sign in at the next launch, or allow a few days' grace first?
+- [ ] Hosting for the server and MongoDB (MongoDB Atlas in Mumbai region, or a VPS)
+- [ ] Email sender for sign-in codes (Amazon SES, Resend, Postmark)
+- [ ] Repository name and GitHub account for the server code
+
+## Continuing this work in Claude Code
+
+The context lives in three places that outlast this conversation: this document, the Dual App project's memory, and (once it exists) the code repository. Any new Claude Code session that can read those starts where this one stopped.
+
+**Easiest: keep building inside this project.**
+
+1. Create an empty private GitHub repository for the server (or ask here and Claude creates it).
+2. Connect GitHub and add the repository to the project under Project settings, Resources.
+3. In the project chat, say "start building the licensing server from the design doc, phase 1". The new thread reads this doc and the project memory, so nothing needs repeating.
+
+**In your own terminal or IDE.**
+
+1. Put this design into the repository as `docs/design.md` and add a short `CLAUDE.md` that points to it and lists the rules (Boot 4.2, WebFlux only, no blocking calls, reactive MongoDB, Maven). Claude Code reads `CLAUDE.md` automatically in every session: terminal, VS Code, JetBrains or web.
+2. To pull a cloud coding session into your terminal, run `claude --teleport` from a checkout of the same repository (clean git state, branch pushed, signed in with your claude.ai account). Inside a session, `/teleport` does the same.
+3. `claude --continue` reopens your last local session and `claude --resume` lets you pick one; these only see sessions started on that machine.
+
+This design conversation has no repository attached, so it cannot be teleported itself; the doc and `CLAUDE.md` are what carry it over. Source: [Claude Code in the cloud](https://code.claude.com/docs/en/claude-code-on-the-web).
