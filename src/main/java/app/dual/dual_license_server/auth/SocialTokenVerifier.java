@@ -3,6 +3,7 @@ package app.dual.dual_license_server.auth;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtException;
+import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
@@ -40,9 +41,9 @@ public class SocialTokenVerifier {
 		});
 	}
 
-	private static Mono<Jwt> decode(org.springframework.security.oauth2.jwt.ReactiveJwtDecoder decoder, String token) {
+	private static Mono<Jwt> decode(ReactiveJwtDecoder decoder, String token) {
 		return decoder.decode(token)
-			.onErrorMap(JwtException.class, ex -> invalidIdToken())
+			.onErrorMap(JwtException.class, _ -> invalidIdToken())
 			.filter(jwt -> jwt.getSubject() != null && !jwt.getSubject().isBlank())
 			.switchIfEmpty(Mono.error(SocialTokenVerifier::invalidIdToken));
 	}

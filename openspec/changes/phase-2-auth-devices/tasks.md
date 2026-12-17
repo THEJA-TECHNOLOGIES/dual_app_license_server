@@ -44,7 +44,7 @@
 ## 6. Wrap-up
 
 - [x] 6.1 Update `CLAUDE.md` secrets table with `APP_JWT_SIGNING_KEY` (JWK JSON), `APP_AUTH_CODE_PEPPER`, `APP_AUTH_GOOGLE_CLIENT_IDS`, `APP_AUTH_APPLE_AUDIENCES`, and the command that generates a signing JWK with `TestSigningKeys`; verify the documented command prints a key that `SigningKeyLoader` accepts
-- [ ] 6.2 `./mvnw verify` green; every scenario in `specs/` covered by a test
+- [x] 6.2 `./mvnw verify` green; every scenario in `specs/` covered by a test
 
 ## Follow-ups for phase 6 (not tracked in this change)
 

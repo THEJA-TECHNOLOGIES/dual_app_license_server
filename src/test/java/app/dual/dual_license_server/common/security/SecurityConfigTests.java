@@ -1,5 +1,7 @@
 package app.dual.dual_license_server.common.security;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import java.time.Instant;
 import java.util.Date;
 import java.util.Map;
@@ -153,6 +155,14 @@ class SecurityConfigTests {
 
 		this.client.get().uri("/v1/test/principal").headers(h -> h.setBearerAuth(wrongIssuer)).exchange()
 			.expectStatus().isUnauthorized();
+	}
+
+	@Test
+	void noGeneratedPassword(@Autowired org.springframework.context.ApplicationContext context) {
+		// Spring Boot logs "Using generated security password" only when it creates this in-memory
+		// user store; with the JWT resource server configured there must be none.
+		assertThat(context.getBeanNamesForType(
+				org.springframework.security.core.userdetails.ReactiveUserDetailsService.class)).isEmpty();
 	}
 
 	@Test

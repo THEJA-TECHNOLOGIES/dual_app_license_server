@@ -122,7 +122,7 @@ public class AuthService {
 		Mono<Void> notDisabled = this.tokens.ownerOf(refreshToken)
 			.flatMap(this.users::findById)
 			.filter(user -> !user.isActive())
-			.flatMap(user -> Mono.<Void>error(accountDisabled()));
+			.flatMap(_ -> Mono.error(accountDisabled()));
 		return notDisabled.then(this.tokens.rotate(refreshToken)).flatMap(rotation -> this.users.findById(rotation.userId())
 			.filter(User::isActive)
 			.switchIfEmpty(this.tokens.revokeFamily(rotation.refreshToken().familyId()).then(Mono.error(accountDisabled())))

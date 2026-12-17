@@ -24,6 +24,8 @@ import app.dual.dual_license_server.device.DeviceRepository;
 import app.dual.dual_license_server.user.User;
 import app.dual.dual_license_server.user.UserRepository;
 
+import java.util.Objects;
+
 /**
  * {@code /v1/auth/**} (except logout), health and (when enabled) the API docs are public; every other request needs a valid ES256 access
  * token (our key, our issuer, unexpired) whose device is still active. Refusals are RFC 9457
@@ -39,9 +41,9 @@ public class SecurityConfig {
 	@Bean
 	SecurityWebFilterChain securityWebFilterChain(ServerHttpSecurity http, ReactiveJwtDecoder accessTokenDecoder,
 			@Value("${springdoc.api-docs.enabled:true}") boolean docsEnabled) {
-		ServerAuthenticationEntryPoint unauthorized = (exchange, ex) -> ProblemResponses.write(exchange.getResponse(),
+		ServerAuthenticationEntryPoint unauthorized = (exchange, _) -> ProblemResponses.write(exchange.getResponse(),
 				HttpStatus.UNAUTHORIZED, "Authentication is required.");
-		ServerAccessDeniedHandler forbidden = (exchange, ex) -> ProblemResponses.write(exchange.getResponse(),
+		ServerAccessDeniedHandler forbidden = (exchange, _) -> ProblemResponses.write(exchange.getResponse(),
 				HttpStatus.FORBIDDEN, "Access is denied.");
 		return http.csrf(ServerHttpSecurity.CsrfSpec::disable)
 			.httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)
@@ -77,16 +79,16 @@ public class SecurityConfig {
 	ReactiveJwtDecoder accessTokenDecoder(SigningKeys keys, JwtProperties properties, DeviceRepository devices,
 			UserRepository users) {
 		NimbusReactiveJwtDecoder signatureAndClaims = NimbusReactiveJwtDecoder
-			.withJwkSource(jwt -> Flux.just(keys.publicJwk()))
+			.withJwkSource(_ -> Flux.just(keys.publicJwk()))
 			.jwsAlgorithm(SignatureAlgorithm.ES256)
 			.build();
 		signatureAndClaims.setJwtValidator(JwtValidators.createDefaultWithIssuer(properties.issuer()));
 		return token -> signatureAndClaims.decode(token)
 			.flatMap(jwt -> devices.findById(String.valueOf(jwt.getClaimAsString("did")))
 				.filter(device -> device.isActive() && device.userId().equals(jwt.getSubject()))
-				.flatMap(device -> users.findById(jwt.getSubject()))
+				.flatMap(_ -> users.findById(Objects.requireNonNull(jwt.getSubject())))
 				.filter(User::isActive)
-				.map(user -> jwt)
+				.map(_ -> jwt)
 				.switchIfEmpty(Mono.error(() -> new BadJwtException("Device or account is not active"))));
 	}
 

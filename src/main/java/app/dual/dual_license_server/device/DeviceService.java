@@ -6,6 +6,7 @@ import java.time.Instant;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.common.ApiProblem;
@@ -47,7 +48,7 @@ public class DeviceService {
 	}
 
 	/** The user's active devices, oldest first. */
-	public reactor.core.publisher.Flux<Device> listActive(String userId) {
+	public Flux<Device> listActive(String userId) {
 		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId);
 	}
 
@@ -94,7 +95,7 @@ public class DeviceService {
 		return this.devices.insert(device)
 			// The same install signed in twice at once: the other request created it; reuse it.
 			.onErrorResume(DuplicateKeyException.class,
-					ex -> this.devices.findByUserIdAndInstallId(userId, info.installId()));
+					_ -> this.devices.findByUserIdAndInstallId(userId, info.installId()));
 	}
 
 }
