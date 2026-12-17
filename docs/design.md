@@ -106,8 +106,9 @@ Sign-in is passwordless: an emailed 6-digit code, Sign in with Google, or Sign i
 2. **Verify:** `POST /v1/auth/email/verify` with the code (5 tries), or `POST /v1/auth/oauth/{google|apple}` with the provider's ID token (checked against the provider's published keys) and the same intent. A user is created only by `SIGN_UP`; signing in never creates one.
    - Google/Apple `SIGN_IN` finds the user by provider identity, else links to the user with the same verified email. With no user it returns 404 `/problems/account-not-found`, writes nothing, and includes a `signUpToken` (random, stored hashed with provider, subject and email, 10 minutes, single use) when the token carried a verified email; `POST /v1/auth/oauth/sign-up {signUpToken, device}` then creates the account and signs in.
    - Google/Apple `SIGN_UP` for an existing user (same identity or verified email) returns 409 `/problems/account-exists`. A first Apple sign-up without an email returns 422 `/problems/email-required`: every user has an email.
-3. **Register the device** in the same call: a device ID made on first install and kept in Keychain or Android Keystore, plus platform, model and app version.
-4. **Tokens back:** an access token (JWT, ES256, 15 minutes) and a refresh token (random 256-bit, stored only as a SHA-256 hash, 60 days, tied to that device).
+   - Every sign-up needs a `displayName` (trimmed, 1 to 80 characters), else 400 with a `displayName` field error: email sign-up sends it to `/email/verify` (the code stays usable after a 400); Google/Apple sign-up and `/oauth/sign-up` use the request's name, else Google's `name` claim (kept in the sign-up token). Apple sends no name, so the app sends it. Users start with edition `PERSONAL`.
+3. **Register the device** in the same call: a device ID made on first install and kept in Keychain or Android Keystore, plus platform, model, app version and OS version.
+4. **Tokens back:** an access token (JWT, ES256, 15 minutes; claims include `plan` and `ed`, the edition) and a refresh token (random 256-bit, stored only as a SHA-256 hash, 60 days, tied to that device).
 5. **Refresh:** `POST /v1/auth/refresh` returns a new pair and retires the old refresh token. If a retired token is used again, the whole token family for that device is revoked and the user must sign in again (theft signal).
 6. **Sign out / remove device:** revokes that device's refresh tokens and frees a device slot.
 
@@ -207,13 +208,13 @@ When a signed-in user adds an account, the app saves it locally and sends a smal
 
 ## Data model
 
-Ten MongoDB collections hold everything the server knows. IDs are UUIDv7 strings (time-ordered), times are UTC.
+The MongoDB collections below hold everything the server knows: users and their sign-in identities, devices, refresh tokens, synced accounts, plans, subscriptions, billing events, licenses, daily activity, and short-lived sign-in data (codes, rate limits, pending sign-ins, sign-up tokens). IDs are UUIDv7 strings (time-ordered), times are UTC.
 
 | Collection | Key fields | Indexes and notes |
 | --- | --- | --- |
-| users | \_id, email, status, planCode, createdAt, deletedAt | Unique on email (lower-case) where present |
+| users | \_id, email, displayName, edition (PERSONAL, BUSINESS), status, planCode, createdAt, deletedAt | Unique on email (lower-case) where present |
 | identities | \_id, userId, provider (email, google, apple), providerSubject | Unique on provider + providerSubject |
-| devices | \_id, userId, installId, platform, model, appVersion, lastSeenAt, revokedAt | Counts toward max\_devices when not revoked |
+| devices | \_id, userId, installId, platform, model, appVersion, osVersion, lastSeenAt, revokedAt | Counts toward max\_devices when not revoked |
 | refresh\_tokens | \_id, deviceId, familyId, tokenHash, expiresAt, usedAt, revokedAt | TTL index on expiresAt |
 | accounts | \_id (accountId), userId, label, identifierEnc, type, domain, color, order, version, updatedAt, deletedAt | Index on userId + updatedAt for `since` queries |
 | plans | \_id (free, plus, pro), name, entitlements, active | Edited without an app release |
@@ -221,6 +222,7 @@ Ten MongoDB collections hold everything the server knows. IDs are UUIDv7 strings
 | billing\_events | \_id (provider event ID), source, type, payload, receivedAt, processedAt | Unique \_id makes webhooks idempotent |
 | licenses | \_id (jti), userId, deviceId, planCode, issuedAt, expiresAt, revokedAt | Audit and revocation |
 | otp\_codes, rate\_limits, pending\_sign\_ins, sign\_up\_tokens | key, hash or count, expiresAt | TTL index, replaces Redis |
+| user\_activity\_days | \_id, userId, day (yyyy-MM-dd, UTC), platform, appVersion, firstSeenAt | One row per user per day, inserted on sign-in and refresh, never updated; unique on userId + day, TTL 400 days; for later analytics, no endpoints |
 
 ## API endpoints
 
@@ -234,7 +236,8 @@ All routes are versioned under `/v1`, JSON over HTTPS, errors as RFC 9457 proble
 | POST /v1/auth/oauth/sign-up | none, rate-limited | `signUpToken` from a social `SIGN_IN` 404 + device info → creates the account, tokens |
 | POST /v1/auth/refresh | refresh token | Rotate tokens |
 | POST /v1/auth/logout | access token | Revoke this device's tokens |
-| GET /v1/me | access token | Profile, plan, entitlements |
+| GET /v1/me | access token | Profile (name, edition), plan, entitlements |
+| PATCH /v1/me | access token | Change `displayName` |
 | DELETE /v1/me | access token | Delete account and all synced data |
 | GET /v1/devices | access token | List devices |
 | DELETE /v1/devices/{id} | access token | Remove a device, free a slot |

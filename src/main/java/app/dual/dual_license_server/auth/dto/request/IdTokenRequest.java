@@ -12,7 +12,8 @@ import app.dual.dual_license_server.device.DeviceInfo;
 @Schema(description = "An ID token from Google or Apple sign-in on the device, the device signing in, and whether the user is signing in or creating an account.")
 public record IdTokenRequest(
 		@Schema(description = "The provider's ID token (JWT) as returned to the app.", example = "eyJhbGciOiJSUzI1NiIsImtpZCI6Ij...") @NotBlank @Size(max = 8192) String idToken,
-		@NotNull @Valid DeviceInfo device, @Schema(example = "SIGN_IN") @NotNull SignInIntent intent) {
+		@NotNull @Valid DeviceInfo device, @Schema(example = "SIGN_IN") @NotNull SignInIntent intent,
+		@Schema(description = "`SIGN_UP` only (trimmed, 1 to 80 characters). Defaults to the provider's name (Google); Apple sends none, so the app sends it.", example = "Asha Rao", nullable = true) String displayName) {
 
 	@Override
 	public String toString() {

@@ -19,6 +19,7 @@ import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
+import app.dual.dual_license_server.user.User.Edition;
 
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
@@ -35,7 +36,7 @@ class TokenServiceTests {
 
 	@Test
 	void accessTokenHasEs256KidAndClaimsAndLasts15Minutes() throws Exception {
-		AccessToken token = this.tokens.issueAccessToken("user-1", "device-1", "plus");
+		AccessToken token = this.tokens.issueAccessToken("user-1", "device-1", "plus", Edition.PERSONAL);
 		SignedJWT jwt = SignedJWT.parse(token.value());
 
 		assertThat(jwt.getHeader().getAlgorithm()).isEqualTo(JWSAlgorithm.ES256);
@@ -45,6 +46,7 @@ class TokenServiceTests {
 		assertThat(claims.getSubject()).isEqualTo("user-1");
 		assertThat(claims.getStringClaim("did")).isEqualTo("device-1");
 		assertThat(claims.getStringClaim("plan")).isEqualTo("plus");
+		assertThat(claims.getStringClaim("ed")).isEqualTo("PERSONAL");
 		assertThat(claims.getJWTID()).isNotBlank();
 		assertThat(Duration.between(claims.getIssueTime().toInstant(), claims.getExpirationTime().toInstant()))
 			.isEqualTo(Duration.ofMinutes(15));

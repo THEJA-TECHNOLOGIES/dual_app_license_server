@@ -33,17 +33,19 @@ class DeviceServiceTests {
 	DeviceRepository devices;
 
 	static DeviceInfo install(String installId) {
-		return new DeviceInfo(installId, Platform.ANDROID, "Pixel 9", "3.0.0");
+		return new DeviceInfo(installId, Platform.ANDROID, "Pixel 9", "3.0.0", "15");
 	}
 
 	@Test
 	void sameInstallSigningInTwiceReusesTheDevice() {
 		String userId = Ids.newId();
 		Device first = this.service.registerOrReuse(userId, "free", install("a")).block();
-		Device second = this.service.registerOrReuse(userId, "free", new DeviceInfo("a", Platform.ANDROID, "Pixel 9", "3.1.0")).block();
+		Device second = this.service.registerOrReuse(userId, "free", new DeviceInfo("a", Platform.ANDROID, "Pixel 9", "3.1.0", "16")).block();
 
 		assertThat(second.id()).isEqualTo(first.id());
+		assertThat(first.osVersion()).isEqualTo("15");
 		assertThat(second.appVersion()).isEqualTo("3.1.0");
+		assertThat(second.osVersion()).isEqualTo("16");
 		StepVerifier.create(this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId).count())
 			.expectNext(1L)
 			.verifyComplete();

@@ -33,3 +33,4 @@ Phase 2 code works and is tested (98 tests). This change keeps every response st
 
 - The sign-in code email is not an event: `/email/start` exists to deliver it, so it is awaited in the request and a sender failure is 503 `/problems/email-unavailable` (the stored code is deleted). Welcome and new-device emails stay after-commit, fire-and-forget events.
 - `GlobalExceptionHandler` handles Spring Security's `AccessDeniedException` and `AuthenticationException` (403/401 with `ErrorCode.FORBIDDEN`/`UNAUTHORIZED`), so method security added later is not turned into a 500 by the catch-all.
+- Startup index creation can race a first transaction (`WriteConflict ... catalog changes`, labelled `TransientTransactionError`). The `TransactionalOperator` bean in `MongoConfig` retries any transaction failing with that label, up to 3 attempts (backoff 50 ms, then 100 ms), each attempt a new transaction; other errors are not retried.

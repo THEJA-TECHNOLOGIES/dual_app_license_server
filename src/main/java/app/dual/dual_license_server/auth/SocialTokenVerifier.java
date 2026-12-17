@@ -26,7 +26,8 @@ public class SocialTokenVerifier {
 			if (email == null || !isTrue(jwt.getClaims().get("email_verified"))) {
 				return Mono.error(invalidIdToken());
 			}
-			return Mono.just(new SignInIdentity(Provider.GOOGLE, jwt.getSubject(), EmailCodeService.normalize(email), true));
+			return Mono.just(new SignInIdentity(Provider.GOOGLE, jwt.getSubject(), EmailCodeService.normalize(email), true,
+					jwt.getClaimAsString("name")));
 		});
 	}
 
@@ -36,7 +37,7 @@ public class SocialTokenVerifier {
 			String email = jwt.getClaimAsString("email");
 			boolean verified = email != null && isTrue(jwt.getClaims().get("email_verified"));
 			return new SignInIdentity(Provider.APPLE, jwt.getSubject(),
-					verified ? EmailCodeService.normalize(email) : null, verified);
+					verified ? EmailCodeService.normalize(email) : null, verified, null);
 		});
 	}
 

@@ -530,6 +530,42 @@ paths:
       summary: Get the signed-in user
       tags:
       - Me
+    patch:
+      description: "Saves `displayName` (trimmed, 1 to 80 characters) and returns\
+        \ the updated profile."
+      operationId: updateMe
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateMeRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+          description: The updated user.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid name (`about:blank`, with an `errors` entry for `displayName`);\
+            \ nothing changed."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Missing or invalid access token, removed device or disabled\
+            \ account (`about:blank`)."
+      security:
+      - bearer-jwt: []
+      summary: Change the signed-in user's name
+      tags:
+      - Me
 components:
   schemas:
     CompleteRequest:
@@ -582,6 +618,11 @@ components:
           - string
           - "null"
           example: Pixel 9
+        osVersion:
+          type:
+          - string
+          - "null"
+          example: "15"
         platform:
           type: string
           enum:
@@ -614,6 +655,14 @@ components:
           - "null"
           example: Pixel 9
           maxLength: 100
+          minLength: 0
+        osVersion:
+          type:
+          - string
+          - "null"
+          description: Operating system version.
+          example: "15"
+          maxLength: 32
           minLength: 0
         platform:
           type: string
@@ -686,6 +735,13 @@ components:
           pattern: "\\d{6}"
         device:
           $ref: "#/components/schemas/DeviceInfo"
+        displayName:
+          type:
+          - string
+          - "null"
+          description: "Required when the code was requested with `SIGN_UP` (trimmed,\
+            \ 1 to 80 characters); ignored for `SIGN_IN`."
+          example: Asha Rao
         email:
           type: string
           format: email
@@ -713,6 +769,13 @@ components:
       properties:
         device:
           $ref: "#/components/schemas/DeviceInfo"
+        displayName:
+          type:
+          - string
+          - "null"
+          description: "`SIGN_UP` only (trimmed, 1 to 80 characters). Defaults to\
+            \ the provider's name (Google); Apple sends none, so the app sends it."
+          example: Asha Rao
         idToken:
           type: string
           description: The provider's ID token (JWT) as returned to the app.
@@ -735,6 +798,22 @@ components:
       type: object
       description: The signed-in user's profile.
       properties:
+        displayName:
+          type:
+          - string
+          - "null"
+          description: Null only for accounts created before names were required.
+          example: Asha Rao
+        edition:
+          type:
+          - string
+          - "null"
+          description: '`PERSONAL` or `BUSINESS`. Null only for accounts created before
+            editions existed.'
+          enum:
+          - PERSONAL
+          - BUSINESS
+          example: PERSONAL
         email:
           type:
           - string
@@ -857,6 +936,12 @@ components:
     SignInUser:
       type: object
       properties:
+        displayName:
+          type:
+          - string
+          - "null"
+          description: Null only for accounts created before names were required.
+          example: Asha Rao
         email:
           type:
           - string
@@ -877,6 +962,13 @@ components:
       properties:
         device:
           $ref: "#/components/schemas/DeviceInfo"
+        displayName:
+          type:
+          - string
+          - "null"
+          description: "Trimmed, 1 to 80 characters. Defaults to the provider's name\
+            \ kept with the token (Google)."
+          example: Asha Rao
         signUpToken:
           type: string
           description: "`signUpToken` from the 404 response (single use, 10 minutes)."
@@ -886,6 +978,14 @@ components:
       required:
       - device
       - signUpToken
+    UpdateMeRequest:
+      type: object
+      description: Profile fields to change.
+      properties:
+        displayName:
+          type: string
+          description: "Trimmed, 1 to 80 characters."
+          example: Asha Rao
   securitySchemes:
     bearer-jwt:
       bearerFormat: JWT

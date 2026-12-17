@@ -76,9 +76,10 @@ class EmailSignInTests {
 		return com.jayway.jsonpath.JsonPath.read(body, "$.user.id");
 	}
 
+	/** Sends a display name too; it is only used when the code is for sign-up. */
 	WebTestClient.ResponseSpec verify(String email, String code, String installId, String ip) {
 		return this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", ip)
-			.bodyValue(Map.of("email", email, "code", code, "device", device(installId))).exchange();
+			.bodyValue(Map.of("email", email, "code", code, "device", device(installId), "displayName", "Test User")).exchange();
 	}
 
 	@Test
@@ -328,6 +329,55 @@ class EmailSignInTests {
 
 		StepVerifier.create(this.codes.findById(app.dual.dual_license_server.common.Hashes.sha256(email))).verifyComplete();
 		assertThat(((CapturingEmailSender) this.emailSender).sentCount(email)).isZero();
+	}
+
+	@Test
+	void signUpWithoutANameIs400AndKeepsTheCode() {
+		String email = randomEmail();
+		String ip = randomIp();
+		start(email, ip).expectStatus().isAccepted();
+		String code = sender().lastCode(email);
+
+		for (Map<String, Object> body : java.util.List.<Map<String, Object>>of(
+				Map.of("email", email, "code", code, "device", device("install-1")),
+				Map.of("email", email, "code", code, "device", device("install-1"), "displayName", "   "))) {
+			this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", ip).bodyValue(body).exchange()
+				.expectStatus().isBadRequest()
+				.expectBody()
+				.jsonPath("$.type").isEqualTo("about:blank")
+				.jsonPath("$.errors[0].field").isEqualTo("displayName");
+		}
+		StepVerifier.create(this.codes.findById(Hashes.sha256(email)).map(OtpCode::attempts)).expectNext(0).verifyComplete();
+		StepVerifier.create(this.users.findByEmail(email)).verifyComplete();
+
+		verify(email, code, "install-1", ip).expectStatus().isOk();
+	}
+
+	@Test
+	void signUpSavesTheNameTrimmed() {
+		String email = randomEmail();
+		String ip = randomIp();
+		start(email, ip).expectStatus().isAccepted();
+		this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", ip)
+			.bodyValue(Map.of("email", email, "code", sender().lastCode(email), "device", device("install-1"),
+					"displayName", "  Asha Rao  "))
+			.exchange()
+			.expectStatus().isOk()
+			.expectBody().jsonPath("$.user.displayName").isEqualTo("Asha Rao");
+		StepVerifier.create(this.users.findByEmail(email).map(user -> user.displayName())).expectNext("Asha Rao").verifyComplete();
+	}
+
+	@Test
+	void signInIgnoresTheName() {
+		String email = randomEmail();
+		signUp(email);
+		String ip = randomIp();
+		start(email, "SIGN_IN", ip).expectStatus().isAccepted();
+		this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", ip)
+			.bodyValue(Map.of("email", email, "code", sender().lastCode(email), "device", device("install-1")))
+			.exchange()
+			.expectStatus().isOk()
+			.expectBody().jsonPath("$.user.displayName").isEqualTo("Test User");
 	}
 
 }

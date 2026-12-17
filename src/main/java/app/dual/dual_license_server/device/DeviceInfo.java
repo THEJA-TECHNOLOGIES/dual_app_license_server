@@ -13,5 +13,6 @@ public record DeviceInfo(
 		@Schema(description = "Random id the app generates once per install and keeps.", example = "5f0c2a7e-91d4-4b8a-a3e2-7c6d1b9f0e45") @NotBlank @Size(max = 64) String installId,
 		@Schema(example = "ANDROID") @NotNull Platform platform,
 		@Schema(example = "Pixel 9", nullable = true) @Size(max = 100) String model,
-		@Schema(example = "3.0.0", nullable = true) @Size(max = 32) String appVersion) {
+		@Schema(example = "3.0.0", nullable = true) @Size(max = 32) String appVersion,
+		@Schema(description = "Operating system version.", example = "15", nullable = true) @Size(max = 32) String osVersion) {
 }

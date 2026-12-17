@@ -72,7 +72,7 @@ app:
   cors:
     allowed-origins:
       - http://localhost:3000
-    allowed-methods: [GET, POST, DELETE, OPTIONS]
+    allowed-methods: [GET, POST, PATCH, DELETE, OPTIONS]
     allowed-headers: [Authorization, Content-Type]
     allow-credentials: false
     max-age: 1h

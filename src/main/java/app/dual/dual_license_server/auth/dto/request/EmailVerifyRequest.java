@@ -13,7 +13,8 @@ import app.dual.dual_license_server.device.DeviceInfo;
 @Schema(description = "The emailed code plus the device signing in.")
 public record EmailVerifyRequest(@Schema(example = "asha@example.com") @NotBlank @Email @Size(max = 254) String email,
 		@Schema(description = "The 6-digit code from the email.", example = "482913") @NotBlank @Pattern(regexp = "\\d{6}") String code,
-		@NotNull @Valid DeviceInfo device) {
+		@NotNull @Valid DeviceInfo device,
+		@Schema(description = "Required when the code was requested with `SIGN_UP` (trimmed, 1 to 80 characters); ignored for `SIGN_IN`.", example = "Asha Rao", nullable = true) String displayName) {
 
 	@Override
 	public String toString() {

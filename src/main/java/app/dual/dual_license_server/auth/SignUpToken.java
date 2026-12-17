@@ -15,12 +15,12 @@ import app.dual.dual_license_server.user.SignInIdentity;
  * the value given to the app; it works once, for 10 minutes (TTL index on {@code expiresAt}).
  */
 @Document("sign_up_tokens")
-public record SignUpToken(@Id String id, Provider provider, String subject, String email,
+public record SignUpToken(@Id String id, Provider provider, String subject, String email, String name,
 		@Indexed(name = "expiresAt_ttl", expireAfter = "0s") Instant expiresAt) {
 
 	/** Only issued for a verified email, so the identity it restores is verified too. */
 	public SignInIdentity identity() {
-		return new SignInIdentity(this.provider, this.subject, this.email, true);
+		return new SignInIdentity(this.provider, this.subject, this.email, true, this.name);
 	}
 
 }

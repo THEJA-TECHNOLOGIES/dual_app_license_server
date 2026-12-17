@@ -152,7 +152,7 @@ class PendingSignInTests {
 	void expiredPendingSignInIs401() {
 		String value = Hashes.randomToken();
 		this.pendingSignIns.insert(new PendingSignIn(Hashes.sha256(value), Ids.newId(),
-				new DeviceInfo("install-x", Platform.IOS, null, null), Instant.now().minusSeconds(1))).block();
+				new DeviceInfo("install-x", Platform.IOS, null, null, null), Instant.now().minusSeconds(1))).block();
 
 		complete(value, Ids.newId()).expectStatus().isUnauthorized()
 			.expectBody().jsonPath("$.type").isEqualTo("/problems/invalid-pending-sign-in");

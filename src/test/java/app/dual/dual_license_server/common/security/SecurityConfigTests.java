@@ -31,6 +31,7 @@ import app.dual.dual_license_server.device.Device;
 import app.dual.dual_license_server.device.Device.Platform;
 import app.dual.dual_license_server.device.DeviceRepository;
 import app.dual.dual_license_server.user.User;
+import app.dual.dual_license_server.user.User.Edition;
 import app.dual.dual_license_server.user.UserRepository;
 
 /**
@@ -75,9 +76,9 @@ class SecurityConfigTests {
 	Device activeDevice(String userId) {
 		Instant now = Instant.now();
 		this.users.findById(userId)
-			.switchIfEmpty(this.users.insert(new User(userId, null, User.Status.ACTIVE, "free", now, null)))
+			.switchIfEmpty(this.users.insert(new User(userId, null, User.Status.ACTIVE, "free", now, null, null, null)))
 			.block();
-		return this.devices.insert(new Device(Ids.newId(), userId, Ids.newId(), Platform.ANDROID, "Pixel", "3.0", now, now, null))
+		return this.devices.insert(new Device(Ids.newId(), userId, Ids.newId(), Platform.ANDROID, "Pixel", "3.0", now, now, null, null))
 			.block();
 	}
 
@@ -93,7 +94,7 @@ class SecurityConfigTests {
 	void validTokenForActiveDeviceIs200WithThePrincipal() {
 		String userId = Ids.newId();
 		Device device = activeDevice(userId);
-		String token = this.tokens.issueAccessToken(userId, device.id(), "pro").value();
+		String token = this.tokens.issueAccessToken(userId, device.id(), "pro", Edition.PERSONAL).value();
 
 		this.client.get().uri("/v1/test/principal").headers(h -> h.setBearerAuth(token)).exchange()
 			.expectStatus().isOk()
@@ -107,7 +108,7 @@ class SecurityConfigTests {
 	void tokenIsRejectedAfterTheDeviceIsRemoved() {
 		String userId = Ids.newId();
 		Device device = activeDevice(userId);
-		String token = this.tokens.issueAccessToken(userId, device.id(), "free").value();
+		String token = this.tokens.issueAccessToken(userId, device.id(), "free", Edition.PERSONAL).value();
 		this.devices.save(device.withRevokedAt(Instant.now())).block();
 
 		this.client.get().uri("/v1/test/principal").headers(h -> h.setBearerAuth(token)).exchange()
@@ -119,9 +120,9 @@ class SecurityConfigTests {
 	void tokenOfADisabledUserIsRejected() {
 		String userId = Ids.newId();
 		Device device = activeDevice(userId);
-		String token = this.tokens.issueAccessToken(userId, device.id(), "free").value();
+		String token = this.tokens.issueAccessToken(userId, device.id(), "free", Edition.PERSONAL).value();
 		User user = this.users.findById(userId).block();
-		this.users.save(new User(user.id(), user.email(), User.Status.DISABLED, user.planCode(), user.createdAt(), null)).block();
+		this.users.save(new User(user.id(), user.email(), User.Status.DISABLED, user.planCode(), user.createdAt(), null, null, null)).block();
 
 		this.client.get().uri("/v1/test/principal").headers(h -> h.setBearerAuth(token)).exchange()
 			.expectStatus().isUnauthorized();
@@ -130,7 +131,7 @@ class SecurityConfigTests {
 	@Test
 	void tokenForSomeoneElsesDeviceIsRejected() {
 		Device device = activeDevice(Ids.newId());
-		String token = this.tokens.issueAccessToken(Ids.newId(), device.id(), "free").value();
+		String token = this.tokens.issueAccessToken(Ids.newId(), device.id(), "free", Edition.PERSONAL).value();
 
 		this.client.get().uri("/v1/test/principal").headers(h -> h.setBearerAuth(token)).exchange()
 			.expectStatus().isUnauthorized();

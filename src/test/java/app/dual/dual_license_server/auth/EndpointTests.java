@@ -187,7 +187,45 @@ class EndpointTests {
 			.expectBody()
 			.jsonPath("$.id").isEqualTo(s.userId())
 			.jsonPath("$.email").isEqualTo(s.email())
-			.jsonPath("$.planCode").isEqualTo("free");
+			.jsonPath("$.planCode").isEqualTo("free")
+			.jsonPath("$.displayName").isEqualTo(AuthTestSupport.GOOGLE_NAME)
+			.jsonPath("$.edition").isEqualTo("PERSONAL");
+	}
+
+	@Test
+	void signUpAccessTokenHasEditionPersonal() throws Exception {
+		Session s = signIn();
+		assertThat(com.nimbusds.jwt.SignedJWT.parse(s.access()).getJWTClaimsSet().getStringClaim("ed")).isEqualTo("PERSONAL");
+	}
+
+	WebTestClient.ResponseSpec patchMe(String access, Object body) {
+		return this.client.patch().uri("/v1/me").headers(h -> h.setBearerAuth(access)).bodyValue(body).exchange();
+	}
+
+	@Test
+	void patchMeSavesTheTrimmedName() {
+		Session s = signIn();
+		patchMe(s.access(), Map.of("displayName", "  New Name ")).expectStatus().isOk()
+			.expectBody().jsonPath("$.displayName").isEqualTo("New Name").jsonPath("$.id").isEqualTo(s.userId());
+		get("/v1/me", s.access()).expectStatus().isOk().expectBody().jsonPath("$.displayName").isEqualTo("New Name");
+	}
+
+	@Test
+	void patchMeRejectsBadNamesAndChangesNothing() {
+		Session s = signIn();
+		for (Object body : java.util.List.of(Map.of("displayName", "  "), Map.of(), Map.of("displayName", "x".repeat(81)))) {
+			patchMe(s.access(), body).expectStatus().isBadRequest()
+				.expectBody()
+				.jsonPath("$.type").isEqualTo("about:blank")
+				.jsonPath("$.errors[0].field").isEqualTo("displayName");
+		}
+		patchMe(s.access(), Map.of("displayName", "x".repeat(80))).expectStatus().isOk();
+		get("/v1/me", s.access()).expectBody().jsonPath("$.displayName").isEqualTo("x".repeat(80));
+	}
+
+	@Test
+	void patchMeNeedsAToken() {
+		this.client.patch().uri("/v1/me").bodyValue(Map.of("displayName", "Name")).exchange().expectStatus().isUnauthorized();
 	}
 
 	@Test
@@ -210,6 +248,7 @@ class EndpointTests {
 			.jsonPath("$.length()").isEqualTo(2)
 			.jsonPath("$[0].id").isEqualTo(a.deviceId())
 			.jsonPath("$[0].current").isEqualTo(false)
+			.jsonPath("$[0].osVersion").isEqualTo("15")
 			.jsonPath("$[1].id").isEqualTo(b.deviceId())
 			.jsonPath("$[1].current").isEqualTo(true)
 			.jsonPath("$[0].platform").isEqualTo("ANDROID");
@@ -256,7 +295,7 @@ class EndpointTests {
 			.bodyValue(Map.of("email", email, "code", wrong, "device", device("i"))).exchange()
 			.expectStatus().isUnauthorized().expectBody(String.class).returnResult().getResponseBody();
 		Session s = Session.of(this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", ip)
-			.bodyValue(Map.of("email", email, "code", code, "device", device("i"))).exchange()
+			.bodyValue(Map.of("email", email, "code", code, "device", device("i"), "displayName", "Test User")).exchange()
 			.expectStatus().isOk().expectBody(String.class).returnResult().getResponseBody());
 		refresh(s.refresh()).expectStatus().isOk();
 		String reuseBody = refresh(s.refresh()).expectStatus().isUnauthorized()

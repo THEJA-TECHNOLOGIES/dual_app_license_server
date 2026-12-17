@@ -35,7 +35,7 @@ End every task with a short list of the files changed and why. A file that chang
 - Secrets (Mongo URI, signing key, data key, RevenueCat and Razorpay keys, webhook secrets) come from environment/secret manager. Never commit them; never put them in `application.yaml`.
 - Webhooks (RevenueCat, Razorpay): verify signature on the raw body first, store the event by its provider ID (idempotent), then process.
 - Plans: free = 2 accounts, plus = 4 (₹50), pro = unlimited (₹149). Devices: free 1, plus and pro unlimited (`max-devices: -1`). Plan codes `free`, `plus`, `pro` match RevenueCat entitlement IDs.
-- Sign-in never creates a user: only an explicit `SIGN_UP` (email code, Google, Apple, or `/v1/auth/oauth/sign-up` with a `signUpToken`) does, and every user has an email.
+- Sign-in never creates a user: only an explicit `SIGN_UP` (email code, Google, Apple, or `/v1/auth/oauth/sign-up` with a `signUpToken`) does, and every user has an email and a `displayName` (trimmed, 1 to 80 characters; edit with `PATCH /v1/me`).
 
 ## Build phases (see docs/design.md)
 1. Skeleton: Mongo config, Docker image, GitHub Actions CI, health checks.

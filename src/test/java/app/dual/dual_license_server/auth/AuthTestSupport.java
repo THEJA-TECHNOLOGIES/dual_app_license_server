@@ -49,8 +49,11 @@ public final class AuthTestSupport {
 		return new IdTokenDecoders(google, apple);
 	}
 
+	/** Name a Google token carries in tests (real Google tokens have it with the profile scope). */
+	public static final String GOOGLE_NAME = "Google Name";
+
 	public static String googleToken(String sub, String email, boolean emailVerified) {
-		return token("https://accounts.google.com", GOOGLE_CLIENT_ID, sub, email, emailVerified, 600);
+		return token("https://accounts.google.com", GOOGLE_CLIENT_ID, sub, email, emailVerified, 600, GOOGLE_NAME);
 	}
 
 	public static String appleToken(String sub, String email) {
@@ -58,6 +61,11 @@ public final class AuthTestSupport {
 	}
 
 	public static String token(String issuer, String audience, String sub, String email, boolean emailVerified, long ttlSeconds) {
+		return token(issuer, audience, sub, email, emailVerified, ttlSeconds, null);
+	}
+
+	public static String token(String issuer, String audience, String sub, String email, boolean emailVerified, long ttlSeconds,
+			String name) {
 		try {
 			Instant now = Instant.now();
 			JWTClaimsSet.Builder claims = new JWTClaimsSet.Builder().issuer(issuer).audience(audience).subject(sub)
@@ -65,6 +73,9 @@ public final class AuthTestSupport {
 				.expirationTime(java.util.Date.from(now.plusSeconds(ttlSeconds)));
 			if (email != null) {
 				claims.claim("email", email).claim("email_verified", emailVerified);
+			}
+			if (name != null) {
+				claims.claim("name", name);
 			}
 			SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("provider").build(), claims.build());
 			jwt.sign(new RSASSASigner(PROVIDER_KEY.getPrivate()));
@@ -76,7 +87,7 @@ public final class AuthTestSupport {
 	}
 
 	public static Map<String, Object> device(String installId) {
-		return Map.of("installId", installId, "platform", "ANDROID", "model", "Pixel 9", "appVersion", "3.0.0");
+		return Map.of("installId", installId, "platform", "ANDROID", "model", "Pixel 9", "appVersion", "3.0.0", "osVersion", "15");
 	}
 
 	public static String randomIp() {

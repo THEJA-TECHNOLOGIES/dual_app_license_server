@@ -18,7 +18,7 @@ import org.springframework.data.mongodb.core.mapping.Document;
 @Document("devices")
 @CompoundIndex(name = "userId_installId_unique", def = "{ 'userId': 1, 'installId': 1 }", unique = true)
 public record Device(@Id String id, String userId, String installId, Platform platform, String model,
-		String appVersion, Instant createdAt, Instant lastSeenAt, Instant revokedAt) {
+		String appVersion, Instant createdAt, Instant lastSeenAt, Instant revokedAt, String osVersion) {
 
 	public enum Platform {
 		ANDROID, IOS, MACOS, WINDOWS
@@ -32,6 +32,7 @@ public record Device(@Id String id, String userId, String installId, Platform pl
 	public Device seenAgain(DeviceInfo info, Instant at) {
 		return withPlatform(info.platform()).withModel(info.model())
 			.withAppVersion(info.appVersion())
+			.withOsVersion(info.osVersion())
 			.withLastSeenAt(at)
 			.withRevokedAt(null);
 	}

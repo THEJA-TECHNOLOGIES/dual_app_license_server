@@ -11,7 +11,8 @@ import app.dual.dual_license_server.device.DeviceInfo;
 @Schema(description = "Creates the account offered by a 404 `/problems/account-not-found` from a Google or Apple `SIGN_IN`.")
 public record SocialSignUpRequest(
 		@Schema(description = "`signUpToken` from the 404 response (single use, 10 minutes).", example = "Zk8pQ2v1c2lnbnVw...") @NotBlank @Size(max = 128) String signUpToken,
-		@NotNull @Valid DeviceInfo device) {
+		@NotNull @Valid DeviceInfo device,
+		@Schema(description = "Trimmed, 1 to 80 characters. Defaults to the provider's name kept with the token (Google).", example = "Asha Rao", nullable = true) String displayName) {
 
 	@Override
 	public String toString() {

@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -115,9 +116,10 @@ public class EmailCodeService {
 	 * Checks {@code code} for {@code email}. On success the code is deleted and the normalized
 	 * email is returned with the intent the code was requested with. Errors: 401 {@code /problems/invalid-code} (wrong, unknown or already
 	 * used), 401 {@code /problems/code-expired}, 429 {@code /problems/too-many-attempts} (the
-	 * code is deleted after 5 wrong attempts).
+	 * code is deleted after 5 wrong attempts). {@code beforeUse} gets the intent of a matching code
+	 * before it is deleted; if it throws, that is the error and the code stays usable.
 	 */
-	public Mono<VerifiedEmail> verify(String email, String code) {
+	public Mono<VerifiedEmail> verify(String email, String code, Consumer<SignInIntent> beforeUse) {
 		String normalized = normalize(email);
 		String emailKey = Hashes.sha256(normalized);
 		Instant now = this.clock.instant();
@@ -131,6 +133,7 @@ public class EmailCodeService {
 			String presented = hmac(normalized, code);
 			if (MessageDigest.isEqual(presented.getBytes(StandardCharsets.US_ASCII),
 					otp.codeHash().getBytes(StandardCharsets.US_ASCII))) {
+				beforeUse.accept(otp.intentOrSignIn());
 				// Delete only this exact code: if two requests race, only one signs in.
 				Query exact = Query.query(Criteria.where("_id").is(emailKey).and("codeHash").is(otp.codeHash()));
 				return this.mongo.findAndRemove(exact, OtpCode.class)

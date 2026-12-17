@@ -78,7 +78,8 @@ class SocialSignInTests {
 
 	WebTestClient.ResponseSpec apple(String idToken, String installId, String intent) {
 		return this.client.post().uri("/v1/auth/oauth/apple").header("X-Forwarded-For", randomIp())
-			.bodyValue(Map.of("idToken", idToken, "device", device(installId), "intent", intent)).exchange();
+			.bodyValue(Map.of("idToken", idToken, "device", device(installId), "intent", intent, "displayName", "Apple User"))
+			.exchange();
 	}
 
 	WebTestClient.ResponseSpec socialSignUp(String signUpToken, String installId) {
@@ -167,7 +168,7 @@ class SocialSignInTests {
 
 		String value = "expired-" + Ids.newId();
 		this.signUpTokens.insert(new SignUpToken(Hashes.sha256(value), app.dual.dual_license_server.user.Identity.Provider.GOOGLE,
-				"g-" + Ids.newId(), randomEmail(), java.time.Instant.now().minusSeconds(1))).block();
+				"g-" + Ids.newId(), randomEmail(), null, java.time.Instant.now().minusSeconds(1))).block();
 		socialSignUp(value, "install-1").expectStatus().isUnauthorized();
 	}
 
@@ -249,7 +250,7 @@ class SocialSignInTests {
 			.exchange().expectStatus().isAccepted();
 		String code = ((CapturingEmailSender) this.emailSender).lastCode(email);
 		String emailUser = userId(this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", ip)
-			.bodyValue(Map.of("email", email, "code", code, "device", device("install-1"))).exchange());
+			.bodyValue(Map.of("email", email, "code", code, "device", device("install-1"), "displayName", "Test User")).exchange());
 
 		String googleUser = userId(google(googleToken("g-" + Ids.newId(), email, true), "install-1", "SIGN_IN"));
 
@@ -302,11 +303,56 @@ class SocialSignInTests {
 			.bodyValue(Map.of("idToken", googleToken("g-" + Ids.newId(), randomEmail(), true), "device", device("i-1"), "intent", "SIGN_UP"))
 			.exchange().expectStatus().isOk();
 		this.client.post().uri("/v1/auth/oauth/apple").header("X-Forwarded-For", ip)
-			.bodyValue(Map.of("idToken", appleToken("a-" + Ids.newId(), randomEmail()), "device", device("i-1"), "intent", "SIGN_UP"))
+			.bodyValue(Map.of("idToken", appleToken("a-" + Ids.newId(), randomEmail()), "device", device("i-1"), "intent", "SIGN_UP",
+					"displayName", "Apple User"))
 			.exchange().expectStatus().isOk();
 		this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", ip)
 			.bodyValue(Map.of("email", randomEmail(), "code", "123456", "device", device("i-1")))
 			.exchange().expectStatus().isUnauthorized(); // reached the code check, not 429
+	}
+
+	WebTestClient.ResponseSpec googleWithName(String idToken, String displayName) {
+		return this.client.post().uri("/v1/auth/oauth/google").header("X-Forwarded-For", randomIp())
+			.bodyValue(Map.of("idToken", idToken, "device", device("install-1"), "intent", "SIGN_UP", "displayName", displayName))
+			.exchange();
+	}
+
+	static String googleTokenWithoutName(String sub, String email) {
+		return AuthTestSupport.token("https://accounts.google.com", AuthTestSupport.GOOGLE_CLIENT_ID, sub, email, true, 600);
+	}
+
+	@Test
+	void socialSignUpUsesTheRequestNameThenGooglesName() {
+		googleWithName(googleToken("g-" + Ids.newId(), randomEmail(), true), " Picked Name ").expectStatus().isOk()
+			.expectBody().jsonPath("$.user.displayName").isEqualTo("Picked Name");
+		google(googleToken("g-" + Ids.newId(), randomEmail(), true), "install-1", "SIGN_UP").expectStatus().isOk()
+			.expectBody().jsonPath("$.user.displayName").isEqualTo(AuthTestSupport.GOOGLE_NAME);
+	}
+
+	@Test
+	void socialSignUpWithoutAnyNameIs400AndCreatesNothing() {
+		String email = randomEmail();
+		google(googleTokenWithoutName("g-" + Ids.newId(), email), "install-1", "SIGN_UP").expectStatus().isBadRequest()
+			.expectBody().jsonPath("$.errors[0].field").isEqualTo("displayName");
+		assertThat(usersWithEmail(email)).isZero();
+	}
+
+	@Test
+	void signUpTokenKeepsGooglesNameAndA400LeavesTheTokenUsable() {
+		String body = google(googleToken("g-" + Ids.newId(), randomEmail(), true), "install-1", "SIGN_IN")
+			.expectStatus().isNotFound().expectBody(String.class).returnResult().getResponseBody();
+		socialSignUp(JsonPath.read(body, "$.signUpToken"), "install-1").expectStatus().isOk()
+			.expectBody().jsonPath("$.user.displayName").isEqualTo(AuthTestSupport.GOOGLE_NAME);
+
+		String noName = google(googleTokenWithoutName("g-" + Ids.newId(), randomEmail()), "install-1", "SIGN_IN")
+			.expectStatus().isNotFound().expectBody(String.class).returnResult().getResponseBody();
+		String token = JsonPath.read(noName, "$.signUpToken");
+		socialSignUp(token, "install-1").expectStatus().isBadRequest()
+			.expectBody().jsonPath("$.errors[0].field").isEqualTo("displayName");
+		this.client.post().uri("/v1/auth/oauth/sign-up").header("X-Forwarded-For", randomIp())
+			.bodyValue(Map.of("signUpToken", token, "device", device("install-1"), "displayName", "Late Name")).exchange()
+			.expectStatus().isOk()
+			.expectBody().jsonPath("$.user.displayName").isEqualTo("Late Name");
 	}
 
 }

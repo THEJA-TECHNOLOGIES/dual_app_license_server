@@ -3,11 +3,15 @@ package app.dual.dual_license_server.auth;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 
@@ -16,6 +20,7 @@ import app.dual.dual_license_server.auth.dto.request.RefreshRequest;
 import app.dual.dual_license_server.auth.dto.response.SignInResponse;
 import app.dual.dual_license_server.auth.mapper.AuthMapper;
 import app.dual.dual_license_server.common.Hashes;
+import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.ratelimit.RateLimiter;
@@ -26,12 +31,14 @@ import app.dual.dual_license_server.device.Device;
 import app.dual.dual_license_server.device.DeviceInfo;
 import app.dual.dual_license_server.device.DeviceService;
 import app.dual.dual_license_server.user.User;
+import app.dual.dual_license_server.user.UserActivityDay;
 import app.dual.dual_license_server.user.UserService;
 
 /**
  * Sessions of a known user: register the device under the plan limit and issue tokens, finish a
  * sign-in that stopped at the device limit, refresh, and log out.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class SessionService {
@@ -64,6 +71,7 @@ public class SessionService {
 					error -> createPendingSignIn(user, info)
 						.flatMap(value -> Mono.error(((ApiException) error).with("pendingSignIn", value))))
 			.flatMap(device -> issueTokens(user, device))
+			.doOnNext(this::recordActivityDay)
 			.map(this.mapper::toResponse);
 	}
 
@@ -111,8 +119,9 @@ public class SessionService {
 					.then(Mono.error(new ApiException(ErrorCode.ACCOUNT_DISABLED))))
 				.flatMap(user -> this.devices.touch(rotation.deviceId())
 					.map(device -> new SignInResult(user, device,
-							this.tokens.issueAccessToken(user.id(), device.id(), user.planCode()),
+							this.tokens.issueAccessToken(user.id(), device.id(), user.planCode(), user.edition()),
 							rotation.refreshToken()))))
+			.doOnNext(this::recordActivityDay)
 			.map(this.mapper::toResponse);
 	}
 
@@ -126,11 +135,28 @@ public class SessionService {
 
 	/** One refresh-token family per device: a new sign-in ends the device's earlier session. */
 	private Mono<SignInResult> issueTokens(User user, Device device) {
-		AccessToken access = this.tokens.issueAccessToken(user.id(), device.id(), user.planCode());
+		AccessToken access = this.tokens.issueAccessToken(user.id(), device.id(), user.planCode(), user.edition());
 		return this.tokens.revokeDevice(device.id())
 			.then(this.tokens.startFamily(user.id(), device.id()))
 			.flatMap(refresh -> this.users.recordSignIn(user)
 				.map(saved -> new SignInResult(saved, device, access, refresh)));
+	}
+
+	/**
+	 * Makes sure a {@code user_activity_days} row exists for the user and today (UTC): inserted if
+	 * missing, never updated. Fire-and-forget, so it never fails or delays the sign-in; errors
+	 * (including a duplicate-key race between two upserts) are only logged.
+	 */
+	private void recordActivityDay(SignInResult result) {
+		Instant now = this.clock.instant();
+		Query today = Query.query(Criteria.where("userId").is(result.user().id())
+			.and("day").is(LocalDate.ofInstant(now, ZoneOffset.UTC).toString()));
+		Update insertOnly = new Update().setOnInsert("_id", Ids.newId())
+			.setOnInsert("platform", result.device().platform())
+			.setOnInsert("appVersion", result.device().appVersion())
+			.setOnInsert("firstSeenAt", now);
+		Mono.defer(() -> this.mongo.upsert(today, insertOnly, UserActivityDay.class))
+			.subscribe(null, error -> log.warn("Could not record activity day: {}", error.toString()));
 	}
 
 	private Mono<String> createPendingSignIn(User user, DeviceInfo info) {

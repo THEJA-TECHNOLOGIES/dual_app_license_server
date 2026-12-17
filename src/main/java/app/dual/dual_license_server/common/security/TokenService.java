@@ -22,6 +22,7 @@ import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.Ids;
+import app.dual.dual_license_server.user.User.Edition;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 
@@ -59,13 +60,14 @@ public class TokenService {
 	}
 
 	/** Access token: claims {@code iss sub did plan iat exp jti}, header {@code kid}, 15 minutes. */
-	public AccessToken issueAccessToken(String userId, String deviceId, String planCode) {
+	public AccessToken issueAccessToken(String userId, String deviceId, String planCode, Edition edition) {
 		Instant now = this.clock.instant();
 		Instant expiresAt = now.plus(ACCESS_TOKEN_TTL);
 		JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(this.properties.issuer())
 			.subject(userId)
 			.claim("did", deviceId)
 			.claim("plan", planCode)
+			.claim("ed", (edition != null) ? edition.name() : null)
 			.issueTime(Date.from(now))
 			.expirationTime(Date.from(expiresAt))
 			.jwtID(Ids.newId())

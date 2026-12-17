@@ -26,6 +26,7 @@
 - [x] 5.1 Remove `common/migration` and its tests; indexes on documents; `auto-index-creation: true`; index test
 - [x] 5.2 `SecurityProperties` from `app.security`
 - [x] 5.3 `CorsConfig` from `app.cors` (prod: none unless set)
+- [x] 5.5 Retry transactions failing with `TransientTransactionError` (3 attempts, 50/100 ms) in the `TransactionalOperator` bean; test
 - [x] 5.4 Plans: Plus and Pro unlimited (`-1`); tests
 
 ## 6. Docs and checks

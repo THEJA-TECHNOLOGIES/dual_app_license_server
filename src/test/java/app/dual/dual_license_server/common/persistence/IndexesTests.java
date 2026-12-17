@@ -29,6 +29,7 @@ class IndexesTests {
 		assertIndex("identities", "provider_subject_unique", true, null);
 		assertIndex("devices", "userId_installId_unique", true, null);
 		assertIndex("refresh_tokens", "tokenHash_unique", true, null);
+		assertIndex("user_activity_days", "userId_day_unique", true, null);
 	}
 
 	@Test
@@ -43,6 +44,7 @@ class IndexesTests {
 				"sign_up_tokens")) {
 			assertIndex(collection, "expiresAt_ttl", false, 0L);
 		}
+		assertIndex("user_activity_days", "firstSeenAt_ttl", false, 400L * 24 * 60 * 60);
 	}
 
 	@Test

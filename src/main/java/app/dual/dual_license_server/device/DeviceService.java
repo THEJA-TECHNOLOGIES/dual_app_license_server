@@ -105,6 +105,7 @@ public class DeviceService {
 			.platform(info.platform())
 			.model(info.model())
 			.appVersion(info.appVersion())
+			.osVersion(info.osVersion())
 			.createdAt(now)
 			.lastSeenAt(now)
 			.build();

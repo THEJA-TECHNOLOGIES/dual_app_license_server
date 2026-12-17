@@ -2,6 +2,8 @@ package app.dual.dual_license_server.user;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Map;
+import java.util.List;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
@@ -22,6 +24,8 @@ import app.dual.dual_license_server.user.mapper.UserMapper;
 @RequiredArgsConstructor
 public class UserService {
 
+	static final int MAX_DISPLAY_NAME = 80;
+
 	private final UserRepository users;
 
 	private final IdentityRepository identities;
@@ -37,6 +41,13 @@ public class UserService {
 	/** {@code GET /v1/me}: the access-token check already confirmed the user exists and is active. */
 	public Mono<MeResponse> me(String userId) {
 		return this.users.findById(userId).map(this.mapper::toMe);
+	}
+
+	/** {@code PATCH /v1/me}: saves the trimmed display name, or 400 if it breaks the name rules. */
+	public Mono<MeResponse> updateDisplayName(String userId, String displayName) {
+		return Mono.fromCallable(() -> requireDisplayName(displayName))
+			.flatMap(name -> this.users.findById(userId).flatMap(user -> this.users.save(user.withDisplayName(name))))
+			.map(this.mapper::toMe);
 	}
 
 	public Mono<User> findById(String userId) {
@@ -70,12 +81,26 @@ public class UserService {
 	}
 
 	/**
+	 * The trimmed display name if it has 1 to 80 characters; otherwise 400 with a
+	 * {@code displayName} field error, the same shape as other validation errors.
+	 */
+	public static String requireDisplayName(String raw) {
+		String name = (raw == null) ? "" : raw.trim();
+		if (name.isEmpty() || name.length() > MAX_DISPLAY_NAME) {
+			String message = name.isEmpty() ? "must not be blank" : "size must be between 1 and " + MAX_DISPLAY_NAME;
+			throw new ApiException(ErrorCode.BAD_REQUEST, "Invalid request content.")
+				.with("errors", List.of(Map.of("field", "displayName", "message", message)));
+		}
+		return name;
+	}
+
+	/**
 	 * Creates a user with this identity (explicit sign-up only). A verified email is required
 	 * (422 {@code /problems/email-required}), so no user is created without one. Publishes
 	 * {@link UserSignedUpEvent} in the same transaction; listeners see it only after commit. If a
 	 * concurrent request created the same identity or email first, that user is returned (linked).
 	 */
-	public Mono<User> create(SignInIdentity identity) {
+	public Mono<User> create(SignInIdentity identity, String displayName) {
 		String email = identity.verifiedEmail();
 		if (email == null) {
 			return Mono.error(new ApiException(ErrorCode.EMAIL_REQUIRED));
@@ -87,6 +112,8 @@ public class UserService {
 				.email(email)
 				.status(User.Status.ACTIVE)
 				.planCode(User.DEFAULT_PLAN)
+				.displayName(displayName)
+				.edition(User.Edition.PERSONAL)
 				.createdAt(now)
 				.build();
 			return this.users.insert(user)
