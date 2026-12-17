@@ -1,0 +1,119 @@
+package app.dual.dual_license_server.user;
+
+import java.time.Clock;
+import java.time.Instant;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.reactive.TransactionalEventPublisher;
+import org.springframework.transaction.reactive.TransactionalOperator;
+import reactor.core.publisher.Mono;
+
+import app.dual.dual_license_server.common.Ids;
+import app.dual.dual_license_server.common.exception.ApiException;
+import app.dual.dual_license_server.common.exception.ErrorCode;
+import app.dual.dual_license_server.user.dto.response.MeResponse;
+import app.dual.dual_license_server.user.event.UserSignedUpEvent;
+import app.dual.dual_license_server.user.mapper.UserMapper;
+
+/** Users and their sign-in identities: lookup, linking a new identity, explicit creation, profile. */
+@Service
+@RequiredArgsConstructor
+public class UserService {
+
+	private final UserRepository users;
+
+	private final IdentityRepository identities;
+
+	private final TransactionalOperator transactional;
+
+	private final TransactionalEventPublisher events;
+
+	private final UserMapper mapper;
+
+	private final Clock clock;
+
+	/** {@code GET /v1/me}: the access-token check already confirmed the user exists and is active. */
+	public Mono<MeResponse> me(String userId) {
+		return this.users.findById(userId).map(this.mapper::toMe);
+	}
+
+	public Mono<User> findById(String userId) {
+		return this.users.findById(userId);
+	}
+
+	public Mono<Boolean> emailExists(String email) {
+		return this.users.findByEmail(email).hasElement();
+	}
+
+	/**
+	 * The existing user for this identity: by the identity itself, else by its verified email, in
+	 * which case the identity is linked to that user (e.g. Google added to an email-code user).
+	 * Empty if there is no such user; never creates one.
+	 */
+	public Mono<User> findAndLink(SignInIdentity identity) {
+		Mono<User> byIdentity = findByIdentity(identity);
+		String email = identity.verifiedEmail();
+		Mono<User> byEmail = (email == null) ? Mono.empty()
+				: this.users.findByEmail(email).flatMap(user -> this.identities.insert(newIdentity(user, identity)).thenReturn(user));
+		return this.transactional.transactional(byIdentity.switchIfEmpty(Mono.defer(() -> byEmail)))
+			// Two requests linking the same identity at once: the other one linked it.
+			.onErrorResume(DuplicateKeyException.class, _ -> byIdentity);
+	}
+
+	/** True if this identity, or a user with its verified email, already exists. */
+	public Mono<Boolean> exists(SignInIdentity identity) {
+		String email = identity.verifiedEmail();
+		return findByIdentity(identity).hasElement()
+			.flatMap(found -> found || email == null ? Mono.just(found) : emailExists(email));
+	}
+
+	/**
+	 * Creates a user with this identity (explicit sign-up only). A verified email is required
+	 * (422 {@code /problems/email-required}), so no user is created without one. Publishes
+	 * {@link UserSignedUpEvent} in the same transaction; listeners see it only after commit. If a
+	 * concurrent request created the same identity or email first, that user is returned (linked).
+	 */
+	public Mono<User> create(SignInIdentity identity) {
+		String email = identity.verifiedEmail();
+		if (email == null) {
+			return Mono.error(new ApiException(ErrorCode.EMAIL_REQUIRED));
+		}
+		Mono<User> create = Mono.defer(() -> {
+			Instant now = this.clock.instant();
+			User user = User.builder()
+				.id(Ids.newId())
+				.email(email)
+				.status(User.Status.ACTIVE)
+				.planCode(User.DEFAULT_PLAN)
+				.createdAt(now)
+				.build();
+			return this.users.insert(user)
+				.flatMap(saved -> this.identities.insert(newIdentity(saved, identity)).thenReturn(saved))
+				.flatMap(saved -> this.events.publishEvent(new UserSignedUpEvent(saved.id(), saved.email())).thenReturn(saved));
+		});
+		return this.transactional.transactional(create)
+			.onErrorResume(DuplicateKeyException.class, _ -> findAndLink(identity))
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.ACCOUNT_EXISTS)));
+	}
+
+	public Mono<User> recordSignIn(User user) {
+		return this.users.save(user.withLastSignInAt(this.clock.instant()));
+	}
+
+	/** Errors with 403 {@code /problems/account-disabled} unless the user is active. */
+	public static Mono<User> requireActive(User user) {
+		return user.isActive() ? Mono.just(user) : Mono.error(new ApiException(ErrorCode.ACCOUNT_DISABLED));
+	}
+
+	private Mono<User> findByIdentity(SignInIdentity identity) {
+		return this.identities.findByProviderAndSubject(identity.provider(), identity.subject())
+			.flatMap(found -> this.users.findById(found.userId()));
+	}
+
+	private Identity newIdentity(User user, SignInIdentity identity) {
+		return new Identity(Ids.newId(), user.id(), identity.provider(), identity.subject(), this.clock.instant());
+	}
+
+}

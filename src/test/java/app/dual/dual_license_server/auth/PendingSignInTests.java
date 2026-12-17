@@ -23,7 +23,8 @@ import reactor.test.StepVerifier;
 import app.dual.dual_license_server.TestcontainersConfiguration;
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.Ids;
-import app.dual.dual_license_server.common.security.TokenReusedException;
+import app.dual.dual_license_server.common.exception.ApiException;
+import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.security.TokenService;
 import app.dual.dual_license_server.device.Device.Platform;
 import app.dual.dual_license_server.device.DeviceInfo;
@@ -68,11 +69,11 @@ class PendingSignInTests {
 		String sub = "g-" + Ids.newId();
 		String email = randomEmail();
 		String first = this.client.post().uri("/v1/auth/oauth/google").header("X-Forwarded-For", randomIp())
-			.bodyValue(Map.of("idToken", googleToken(sub, email, true), "device", device("install-a")))
+			.bodyValue(Map.of("idToken", googleToken(sub, email, true), "device", device("install-a"), "intent", "SIGN_UP"))
 			.exchange().expectStatus().isOk().expectBody(String.class).returnResult().getResponseBody();
 
 		String refused = this.client.post().uri("/v1/auth/oauth/google").header("X-Forwarded-For", randomIp())
-			.bodyValue(Map.of("idToken", googleToken(sub, email, true), "device", device("install-b")))
+			.bodyValue(Map.of("idToken", googleToken(sub, email, true), "device", device("install-b"), "intent", "SIGN_IN"))
 			.exchange().expectStatus().isEqualTo(409).expectBody(String.class).returnResult().getResponseBody();
 
 		return new AtLimit(sub, JsonPath.read(first, "$.device.id"), JsonPath.read(first, "$.refreshToken"),
@@ -89,12 +90,12 @@ class PendingSignInTests {
 		String sub = "g-" + Ids.newId();
 		String email = randomEmail();
 		String first = this.client.post().uri("/v1/auth/oauth/google").header("X-Forwarded-For", randomIp())
-			.bodyValue(Map.of("idToken", googleToken(sub, email, true), "device", device("install-a")))
+			.bodyValue(Map.of("idToken", googleToken(sub, email, true), "device", device("install-a"), "intent", "SIGN_UP"))
 			.exchange().expectStatus().isOk().expectBody(String.class).returnResult().getResponseBody();
 		String deviceA = JsonPath.read(first, "$.device.id");
 
 		this.client.post().uri("/v1/auth/oauth/google").header("X-Forwarded-For", randomIp())
-			.bodyValue(Map.of("idToken", googleToken(sub, email, true), "device", device("install-b")))
+			.bodyValue(Map.of("idToken", googleToken(sub, email, true), "device", device("install-b"), "intent", "SIGN_IN"))
 			.exchange().expectStatus().isEqualTo(409)
 			.expectBody()
 			.jsonPath("$.type").isEqualTo("/problems/device-limit")
@@ -133,7 +134,9 @@ class PendingSignInTests {
 			.assertNext(device -> assertThat(device.installId()).isEqualTo("install-b"))
 			.verifyComplete();
 		// Device A's refresh tokens no longer work.
-		StepVerifier.create(this.tokens.rotate(limit.refreshA())).expectError(TokenReusedException.class).verify();
+		StepVerifier.create(this.tokens.rotate(limit.refreshA()))
+			.expectErrorMatches(error -> ApiException.is(error, ErrorCode.TOKEN_REUSED))
+			.verify();
 	}
 
 	@Test
@@ -179,8 +182,7 @@ class PendingSignInTests {
 	void disabledUserCannotCompleteAndNoDeviceIsRemoved() {
 		AtLimit limit = freeUserAtTheLimit();
 		User user = this.users.findById(limit.userId()).block();
-		this.users.save(new User(user.id(), user.email(), User.Status.DISABLED, user.planCode(), user.createdAt(),
-				user.lastSignInAt())).block();
+		this.users.save(user.withStatus(User.Status.DISABLED)).block();
 
 		complete(limit.pendingSignIn(), limit.deviceA()).expectStatus().isForbidden()
 			.expectBody()

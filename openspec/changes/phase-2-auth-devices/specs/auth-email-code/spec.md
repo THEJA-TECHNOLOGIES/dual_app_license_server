@@ -18,7 +18,7 @@
 - **THEN** the response is 429 with `Retry-After`
 
 ### Requirement: Verify a sign-in code
-`POST /v1/auth/email/verify` with email, code and device info SHALL sign the user in when the code matches and is unexpired, creating the user on first sign-in. A code SHALL allow at most 5 wrong attempts and SHALL be single-use.
+`POST /v1/auth/email/verify` with email, code and device info SHALL sign the user in when the code matches and is unexpired; the user is created only when the code was requested for sign-up (see `email-sign-up-intent`). A code SHALL allow at most 5 wrong attempts and SHALL be single-use.
 
 #### Scenario: Correct code, new email
 - **WHEN** the code matches for an email with no user

@@ -8,11 +8,14 @@ spring:
       uuid: standard
   data:
     mongodb:
-      # Indexes are created by versioned migrations, not as a side effect of annotations.
-      auto-index-creation: false
+      # Indexes are declared on the documents (@Indexed, @CompoundIndex, TTL, partial) and created
+      # at startup. Nothing is deployed yet; once there is live data, schema or data changes go
+      # through versioned migrations again (see CLAUDE.md).
+      auto-index-creation: true
   webflux:
     problemdetails:
-      enabled: true
+      # Off: common.exception.GlobalExceptionHandler renders every error as problem details.
+      enabled: false
   lifecycle:
     timeout-per-shutdown-phase: 20s
 
@@ -40,13 +43,39 @@ management:
           include: readinessState,mongo
 
 app:
+  # Device limit per plan; -1 means unlimited.
   plans:
     free:
       max-devices: 1
     plus:
-      max-devices: 2
+      max-devices: -1
     pro:
-      max-devices: 3
+      max-devices: -1
+  # Paths SecurityConfig opens. Health is always open; everything not listed needs a token.
+  security:
+    public-paths:
+      - /v1/auth/**
+    # Need a token even though they match a public pattern.
+    authenticated-paths:
+      - method: POST
+        pattern: /v1/auth/logout
+    # Open only while springdoc is enabled (it is off under profile prod).
+    docs-paths:
+      - /v3/api-docs
+      - /v3/api-docs/**
+      - /v3/api-docs.yaml
+      - /swagger-ui.html
+      - /swagger-ui/**
+      - /webjars/swagger-ui/**
+  # Browser clients only (mobile and desktop apps don't use CORS). Production origins come from
+  # APP_CORS_ALLOWED_ORIGINS; application-prod.yaml allows none by default.
+  cors:
+    allowed-origins:
+      - http://localhost:3000
+    allowed-methods: [GET, POST, DELETE, OPTIONS]
+    allowed-headers: [Authorization, Content-Type]
+    allow-credentials: false
+    max-age: 1h
 
 # API docs (springdoc): served locally, off under profile prod (application-prod.yaml).
 # Sorted keys keep docs/openapi.yaml stable between runs.

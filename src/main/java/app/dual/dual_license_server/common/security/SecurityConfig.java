@@ -1,12 +1,13 @@
 package app.dual.dual_license_server.common.security;
 
+import java.util.Objects;
+
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
 import org.springframework.boot.security.autoconfigure.actuate.web.reactive.EndpointRequest;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.HttpMethod;
-import org.springframework.http.HttpStatus;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
 import org.springframework.security.config.web.server.ServerHttpSecurity;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
@@ -20,47 +21,47 @@ import org.springframework.security.web.server.authorization.ServerAccessDeniedH
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.device.DeviceRepository;
 import app.dual.dual_license_server.user.User;
 import app.dual.dual_license_server.user.UserRepository;
 
-import java.util.Objects;
-
 /**
- * {@code /v1/auth/**} (except logout), health and (when enabled) the API docs are public; every other request needs a valid ES256 access
- * token (our key, our issuer, unexpired) whose device is still active. Refusals are RFC 9457
- * problem details. Stateless: no sessions, Basic, form login or CSRF.
+ * Paths come from {@link SecurityProperties}: health and the public paths are open, docs paths
+ * too while springdoc is enabled, and every other request needs a valid ES256 access token (our
+ * key, our issuer, unexpired) whose device is still active and whose user is not disabled.
+ * Refusals are RFC 9457 problem details. Stateless: no sessions, Basic, form login or CSRF.
+ * CORS comes from {@link CorsConfig}.
  */
 @Configuration(proxyBeanMethods = false)
 @EnableWebFluxSecurity
 public class SecurityConfig {
 
-	static final String[] DOCS_PATHS = { "/v3/api-docs", "/v3/api-docs/**", "/v3/api-docs.yaml", "/swagger-ui.html",
-			"/swagger-ui/**", "/webjars/swagger-ui/**" };
-
 	@Bean
 	SecurityWebFilterChain securityWebFilterChain(ServerHttpSecurity http, ReactiveJwtDecoder accessTokenDecoder,
-			@Value("${springdoc.api-docs.enabled:true}") boolean docsEnabled) {
+			SecurityProperties paths, @Value("${springdoc.api-docs.enabled:true}") boolean docsEnabled) {
 		ServerAuthenticationEntryPoint unauthorized = (exchange, _) -> ProblemResponses.write(exchange.getResponse(),
-				HttpStatus.UNAUTHORIZED, "Authentication is required.");
+				ErrorCode.UNAUTHORIZED);
 		ServerAccessDeniedHandler forbidden = (exchange, _) -> ProblemResponses.write(exchange.getResponse(),
-				HttpStatus.FORBIDDEN, "Access is denied.");
+				ErrorCode.FORBIDDEN);
 		return http.csrf(ServerHttpSecurity.CsrfSpec::disable)
+			.cors(Customizer.withDefaults())
 			.httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)
 			.formLogin(ServerHttpSecurity.FormLoginSpec::disable)
 			.logout(ServerHttpSecurity.LogoutSpec::disable)
 			.authorizeExchange(exchanges -> {
 				exchanges.matchers(EndpointRequest.to(HealthEndpoint.class)).permitAll();
-				if (docsEnabled) {
+				if (docsEnabled && !paths.docsPaths().isEmpty()) {
 					// Only when springdoc serves them: under prod these paths stay protected (401).
-					exchanges.pathMatchers(DOCS_PATHS).permitAll();
+					exchanges.pathMatchers(paths.docsPaths().toArray(String[]::new)).permitAll();
 				}
-				exchanges.pathMatchers(HttpMethod.POST, "/v1/auth/logout")
-					.authenticated()
-					.pathMatchers("/v1/auth/**")
-					.permitAll()
-					.anyExchange()
-					.authenticated();
+				// Specific authenticated paths first, so they win over a broader public pattern.
+				paths.authenticatedPaths()
+					.forEach(path -> exchanges.pathMatchers(path.httpMethod(), path.pattern()).authenticated());
+				if (!paths.publicPaths().isEmpty()) {
+					exchanges.pathMatchers(paths.publicPaths().toArray(String[]::new)).permitAll();
+				}
+				exchanges.anyExchange().authenticated();
 			})
 			.oauth2ResourceServer(oauth2 -> oauth2
 				.jwt(jwt -> jwt.jwtDecoder(accessTokenDecoder)

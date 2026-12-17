@@ -23,6 +23,8 @@ import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
 import app.dual.dual_license_server.TestcontainersConfiguration;
+import app.dual.dual_license_server.notification.CapturingEmailSender;
+import app.dual.dual_license_server.notification.EmailSender;
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.common.security.RefreshTokenRepository;
@@ -49,7 +51,7 @@ class EndpointTests {
 	EmailSender emailSender;
 
 	static EmailSender emailSender() {
-		return new AuthTestSupport.CapturingEmailSender();
+		return new CapturingEmailSender();
 	}
 
 	@Autowired
@@ -72,9 +74,13 @@ class EndpointTests {
 
 	}
 
+	/** Google subjects already signed up in this test: the first sign-in of a subject signs up. */
+	final java.util.Set<String> signedUp = new java.util.HashSet<>();
+
 	Session signIn(String sub, String email, String installId) {
+		String intent = this.signedUp.add(sub) ? "SIGN_UP" : "SIGN_IN";
 		return Session.of(this.client.post().uri("/v1/auth/oauth/google").header("X-Forwarded-For", randomIp())
-			.bodyValue(Map.of("idToken", googleToken(sub, email, true), "device", device(installId)))
+			.bodyValue(Map.of("idToken", googleToken(sub, email, true), "device", device(installId), "intent", intent))
 			.exchange().expectStatus().isOk().expectBody(String.class).returnResult().getResponseBody());
 	}
 
@@ -153,7 +159,7 @@ class EndpointTests {
 		Session a = signIn(sub, email, "install-a");
 		Session b = signIn(sub, email, "install-b");
 		this.client.post().uri("/v1/auth/oauth/google").header("X-Forwarded-For", randomIp())
-			.bodyValue(Map.of("idToken", googleToken(sub, email, true), "device", device("install-c")))
+			.bodyValue(Map.of("idToken", googleToken(sub, email, true), "device", device("install-c"), "intent", "SIGN_IN"))
 			.exchange().expectStatus().isEqualTo(409);
 
 		logout(a.access()).expectStatus().isNoContent();
@@ -244,7 +250,7 @@ class EndpointTests {
 		String ip = randomIp();
 		this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", ip).bodyValue(Map.of("email", email, "intent", "SIGN_UP"))
 			.exchange().expectStatus().isAccepted();
-		String code = ((AuthTestSupport.CapturingEmailSender) this.emailSender).lastCode(email);
+		String code = ((CapturingEmailSender) this.emailSender).lastCode(email);
 		String wrong = code.equals("000000") ? "111111" : "000000";
 		String wrongBody = this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", ip)
 			.bodyValue(Map.of("email", email, "code", wrong, "device", device("i"))).exchange()
@@ -257,7 +263,7 @@ class EndpointTests {
 			.expectBody(String.class).returnResult().getResponseBody();
 		String badToken = googleToken("g-x", email, false);
 		String badIdBody = this.client.post().uri("/v1/auth/oauth/google").header("X-Forwarded-For", ip)
-			.bodyValue(Map.of("idToken", badToken, "device", device("i"))).exchange()
+			.bodyValue(Map.of("idToken", badToken, "device", device("i"), "intent", "SIGN_IN")).exchange()
 			.expectStatus().isUnauthorized().expectBody(String.class).returnResult().getResponseBody();
 
 		assertThat(wrongBody).doesNotContain(wrong);
@@ -268,8 +274,7 @@ class EndpointTests {
 
 	void disable(String userId) {
 		User user = this.users.findById(userId).block();
-		this.users.save(new User(user.id(), user.email(), User.Status.DISABLED, user.planCode(), user.createdAt(),
-				user.lastSignInAt())).block();
+		this.users.save(user.withStatus(User.Status.DISABLED)).block();
 	}
 
 }

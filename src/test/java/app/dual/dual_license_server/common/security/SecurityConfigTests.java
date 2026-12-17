@@ -108,7 +108,7 @@ class SecurityConfigTests {
 		String userId = Ids.newId();
 		Device device = activeDevice(userId);
 		String token = this.tokens.issueAccessToken(userId, device.id(), "free").value();
-		this.devices.save(device.revoked(Instant.now())).block();
+		this.devices.save(device.withRevokedAt(Instant.now())).block();
 
 		this.client.get().uri("/v1/test/principal").headers(h -> h.setBearerAuth(token)).exchange()
 			.expectStatus().isUnauthorized()

@@ -2,7 +2,9 @@ package app.dual.dual_license_server.common.security;
 
 import java.time.Instant;
 
+import lombok.Builder;
 import org.springframework.data.annotation.Id;
+import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 /**
@@ -10,7 +12,10 @@ import org.springframework.data.mongodb.core.mapping.Document;
  * device's sign-in share a {@code familyId}; reusing a retired token revokes the whole family.
  * MongoDB deletes the document after {@code expiresAt} (TTL index).
  */
+@Builder
 @Document("refresh_tokens")
-public record RefreshToken(@Id String id, String userId, String deviceId, String familyId, String tokenHash,
-		Instant createdAt, Instant expiresAt, Instant usedAt, Instant revokedAt) {
+public record RefreshToken(@Id String id, String userId, String deviceId,
+		@Indexed(name = "familyId") String familyId,
+		@Indexed(name = "tokenHash_unique", unique = true) String tokenHash, Instant createdAt,
+		@Indexed(name = "expiresAt_ttl", expireAfter = "0s") Instant expiresAt, Instant usedAt, Instant revokedAt) {
 }

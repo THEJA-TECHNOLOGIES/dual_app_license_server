@@ -1,24 +1,23 @@
 package app.dual.dual_license_server.auth;
 
-import org.springframework.http.HttpStatus;
+import lombok.RequiredArgsConstructor;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
-import app.dual.dual_license_server.common.ApiProblem;
+import app.dual.dual_license_server.common.exception.ApiException;
+import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.user.Identity.Provider;
+import app.dual.dual_license_server.user.SignInIdentity;
 
 /** Turns a Google or Apple ID token into a verified sign-in identity. */
 @Component
+@RequiredArgsConstructor
 public class SocialTokenVerifier {
 
 	private final IdTokenDecoders decoders;
-
-	public SocialTokenVerifier(IdTokenDecoders decoders) {
-		this.decoders = decoders;
-	}
 
 	/** Google tokens must also carry {@code email_verified: true}. */
 	public Mono<SignInIdentity> verifyGoogle(String idToken) {
@@ -53,9 +52,8 @@ public class SocialTokenVerifier {
 		return Boolean.TRUE.equals(claim) || "true".equals(claim);
 	}
 
-	static RuntimeException invalidIdToken() {
-		return ApiProblem.of(HttpStatus.UNAUTHORIZED, "/problems/invalid-id-token", "Invalid ID token",
-				"The sign-in token could not be verified.");
+	static ApiException invalidIdToken() {
+		return new ApiException(ErrorCode.INVALID_ID_TOKEN);
 	}
 
 }

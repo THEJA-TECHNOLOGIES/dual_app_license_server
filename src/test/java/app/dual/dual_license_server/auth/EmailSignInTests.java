@@ -20,6 +20,8 @@ import org.springframework.test.web.reactive.server.WebTestClient;
 import reactor.test.StepVerifier;
 
 import app.dual.dual_license_server.TestcontainersConfiguration;
+import app.dual.dual_license_server.notification.CapturingEmailSender;
+import app.dual.dual_license_server.notification.EmailSender;
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.user.Identity.Provider;
 import app.dual.dual_license_server.user.IdentityRepository;
@@ -36,7 +38,7 @@ class EmailSignInTests {
 	EmailSender emailSender;
 
 	static EmailSender emailSender() {
-		return new AuthTestSupport.CapturingEmailSender();
+		return new CapturingEmailSender();
 	}
 
 	@Autowired
@@ -51,8 +53,8 @@ class EmailSignInTests {
 	@Autowired
 	IdentityRepository identities;
 
-	AuthTestSupport.CapturingEmailSender sender() {
-		return (AuthTestSupport.CapturingEmailSender) this.emailSender;
+	CapturingEmailSender sender() {
+		return (CapturingEmailSender) this.emailSender;
 	}
 
 	/** Sign-up start: these tests mostly use fresh emails. */
@@ -137,7 +139,7 @@ class EmailSignInTests {
 	}
 
 	@Test
-	void correctCodeForNewEmailCreatesUserAndEmailIdentityAndReturnsTokens() {
+	void correctSignUpCodeForNewEmailCreatesUserAndEmailIdentityAndReturnsTokens() {
 		String email = randomEmail();
 		String ip = randomIp();
 		start(email, ip).expectStatus().isAccepted();
@@ -265,7 +267,7 @@ class EmailSignInTests {
 		String ip = randomIp();
 		start(email, "SIGN_UP", ip).expectStatus().isAccepted();
 		StepVerifier.create(this.codes.findById(Hashes.sha256(email)).map(OtpCode::intent))
-			.expectNext(EmailIntent.SIGN_UP)
+			.expectNext(SignInIntent.SIGN_UP)
 			.verifyComplete();
 		StepVerifier.create(this.users.findByEmail(email)).verifyComplete();
 
@@ -280,7 +282,7 @@ class EmailSignInTests {
 		String ip = randomIp();
 		start(email, "SIGN_IN", ip).expectStatus().isAccepted();
 		StepVerifier.create(this.codes.findById(Hashes.sha256(email)).map(OtpCode::intent))
-			.expectNext(EmailIntent.SIGN_IN)
+			.expectNext(SignInIntent.SIGN_IN)
 			.verifyComplete();
 		// The account disappears between start and verify.
 		this.identities.findAll().filter(identity -> identity.userId().equals(userId))
@@ -310,6 +312,22 @@ class EmailSignInTests {
 		this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", randomIp())
 			.bodyValue(Map.of("email", randomEmail())).exchange().expectStatus().isBadRequest();
 		start(randomEmail(), "REGISTER", randomIp()).expectStatus().isBadRequest();
+	}
+
+	@Test
+	void failedCodeEmailIs503AndStoresNoCode() {
+		String email = randomEmail();
+		((CapturingEmailSender) this.emailSender).failFor(email);
+
+		this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", randomIp())
+			.bodyValue(Map.of("email", email, "intent", "SIGN_UP")).exchange()
+			.expectStatus().isEqualTo(503)
+			.expectBody()
+			.jsonPath("$.type").isEqualTo("/problems/email-unavailable")
+			.jsonPath("$.detail").value(detail -> assertThat(detail.toString()).doesNotContain(email));
+
+		StepVerifier.create(this.codes.findById(app.dual.dual_license_server.common.Hashes.sha256(email))).verifyComplete();
+		assertThat(((CapturingEmailSender) this.emailSender).sentCount(email)).isZero();
 	}
 
 }

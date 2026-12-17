@@ -1,0 +1,21 @@
+package app.dual.dual_license_server.auth.dto.request;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+
+import app.dual.dual_license_server.device.DeviceInfo;
+
+@Schema(description = "Creates the account offered by a 404 `/problems/account-not-found` from a Google or Apple `SIGN_IN`.")
+public record SocialSignUpRequest(
+		@Schema(description = "`signUpToken` from the 404 response (single use, 10 minutes).", example = "Zk8pQ2v1c2lnbnVw...") @NotBlank @Size(max = 128) String signUpToken,
+		@NotNull @Valid DeviceInfo device) {
+
+	@Override
+	public String toString() {
+		return "SocialSignUpRequest[device=" + this.device + "]";
+	}
+
+}

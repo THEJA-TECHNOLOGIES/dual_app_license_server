@@ -101,7 +101,7 @@ class RepositoriesTests {
 			.verifyComplete();
 
 		OtpCode code = new OtpCode("email-hash-" + Ids.newId(), "code-hash", 0, NOW.plus(10, ChronoUnit.MINUTES),
-				app.dual.dual_license_server.auth.EmailIntent.SIGN_UP);
+				app.dual.dual_license_server.auth.SignInIntent.SIGN_UP);
 		StepVerifier.create(this.otpCodes.save(code).then(this.otpCodes.findById(code.id())))
 			.assertNext(found -> assertThat(found).isEqualTo(code))
 			.verifyComplete();

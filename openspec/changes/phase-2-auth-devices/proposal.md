@@ -6,7 +6,7 @@ Phase 1 left every route refused. The design makes sign-in mandatory for every u
 
 ## What Changes
 
-- Passwordless sign-in: emailed 6-digit code, Sign in with Google, Sign in with Apple. The first successful sign-in creates the user (no separate sign-up).
+- Passwordless sign-in: emailed 6-digit code, Sign in with Google, Sign in with Apple. A user is created only by an explicit sign-up (`SIGN_UP` intent, added by `email-sign-up-intent` and `social-sign-up-intent`); signing in never creates one.
 - Device registration in the same call as sign-in, with a per-plan device limit (Free 1, Plus 2, Pro 3 for now, from configuration).
 - Session tokens: ES256 access token (15 min) + opaque rotating refresh token (60 days, stored as SHA-256 hash, one family per device, reuse revokes the family).
 - Security: replace the phase-1 deny-all rule with JWT resource-server authentication; `/v1/auth/**` public, everything else needs a valid access token for a non-revoked device.

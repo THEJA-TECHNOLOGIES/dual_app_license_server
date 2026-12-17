@@ -17,6 +17,8 @@ import reactor.test.StepVerifier;
 import app.dual.dual_license_server.TestcontainersConfiguration;
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.Ids;
+import app.dual.dual_license_server.common.exception.ApiException;
+import app.dual.dual_license_server.common.exception.ErrorCode;
 
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
@@ -73,7 +75,7 @@ class TokenServiceTests {
 		assertThat(rotation.refreshToken().value()).isNotEqualTo(first.value());
 		assertThat(rotation.refreshToken().familyId()).isEqualTo(first.familyId());
 
-		StepVerifier.create(this.tokens.rotate(first.value())).expectError(TokenReusedException.class).verify();
+		StepVerifier.create(this.tokens.rotate(first.value())).expectErrorMatches(ex -> ApiException.is(ex, ErrorCode.TOKEN_REUSED)).verify();
 	}
 
 	@Test
@@ -81,8 +83,8 @@ class TokenServiceTests {
 		IssuedRefreshToken first = this.tokens.startFamily(Ids.newId(), Ids.newId()).block();
 		IssuedRefreshToken newest = this.tokens.rotate(first.value()).block().refreshToken();
 
-		StepVerifier.create(this.tokens.rotate(first.value())).expectError(TokenReusedException.class).verify();
-		StepVerifier.create(this.tokens.rotate(newest.value())).expectError(TokenReusedException.class).verify();
+		StepVerifier.create(this.tokens.rotate(first.value())).expectErrorMatches(ex -> ApiException.is(ex, ErrorCode.TOKEN_REUSED)).verify();
+		StepVerifier.create(this.tokens.rotate(newest.value())).expectErrorMatches(ex -> ApiException.is(ex, ErrorCode.TOKEN_REUSED)).verify();
 		StepVerifier.create(this.refreshTokens.findByTokenHash(Hashes.sha256(newest.value())))
 			.assertNext(token -> assertThat(token.revokedAt()).isNotNull())
 			.verifyComplete();
@@ -90,7 +92,7 @@ class TokenServiceTests {
 
 	@Test
 	void unknownTokenIsInvalid() {
-		StepVerifier.create(this.tokens.rotate("not-a-real-token")).expectError(InvalidRefreshTokenException.class).verify();
+		StepVerifier.create(this.tokens.rotate("not-a-real-token")).expectErrorMatches(ex -> ApiException.is(ex, ErrorCode.INVALID_REFRESH_TOKEN)).verify();
 	}
 
 	@Test
@@ -100,7 +102,7 @@ class TokenServiceTests {
 		this.refreshTokens.insert(new RefreshToken(Ids.newId(), Ids.newId(), Ids.newId(), Ids.newId(), Hashes.sha256(value),
 				past, past.plus(Duration.ofDays(60)), null, null)).block();
 
-		StepVerifier.create(this.tokens.rotate(value)).expectError(InvalidRefreshTokenException.class).verify();
+		StepVerifier.create(this.tokens.rotate(value)).expectErrorMatches(ex -> ApiException.is(ex, ErrorCode.INVALID_REFRESH_TOKEN)).verify();
 	}
 
 	@Test
@@ -109,7 +111,7 @@ class TokenServiceTests {
 		IssuedRefreshToken issued = this.tokens.startFamily(Ids.newId(), deviceId).block();
 
 		this.tokens.revokeDevice(deviceId).block();
-		StepVerifier.create(this.tokens.rotate(issued.value())).expectError(TokenReusedException.class).verify();
+		StepVerifier.create(this.tokens.rotate(issued.value())).expectErrorMatches(ex -> ApiException.is(ex, ErrorCode.TOKEN_REUSED)).verify();
 	}
 
 }

@@ -25,7 +25,8 @@ Spring Boot 4.2.0 (released 19 Nov 2026) with WebFlux and reactive MongoDB keeps
 | Security | Spring Security reactive + OAuth2 Resource Server (JWT) | Validates our access tokens on every request |
 | Database | MongoDB 8 (Atlas or self-hosted replica set) via Spring Data MongoDB Reactive | Reactive driver; a replica set allows multi-document transactions |
 | Short-lived data | MongoDB TTL indexes | Sign-in codes and rate-limit counters expire by themselves, so no Redis is needed |
-| Schema changes | Mongock, if its Spring Boot 4 support is confirmed at build time; else a small versioned migration runner | Indexes and data changes tracked in code |
+| Schema changes | Indexes declared on the documents (`@Indexed`, `@CompoundIndex`, TTL, partial) and created at startup while there is no live data; versioned migrations again once live | Indexes tracked in code next to the data they serve |
+| Code style | Lombok (constructors, loggers, builders on records) and MapStruct (entity → response mappers) | Less boilerplate; documents and DTOs stay records |
 | Signing keys | ES256 key pair from a secret store (see Security) | Signs access and license tokens |
 | Outbound calls | WebClient | RevenueCat, Razorpay, Google, Apple, email |
 | Build | Maven | As you chose |
@@ -101,8 +102,10 @@ The same layers apply on Android, iOS, macOS and Windows. Screens never call the
 
 Sign-in is passwordless: an emailed 6-digit code, Sign in with Google, or Sign in with Apple. No passwords means no password storage, resets or breach risk. Apple requires Sign in with Apple on iOS whenever Google sign-in is offered.
 
-1. **Start:** the app calls `POST /v1/auth/email/start` with the email and an intent, `SIGN_IN` or `SIGN_UP` (separate screens in the app). After the rate limits (5 sends per hour per email, 100 per IP), `SIGN_IN` for an email with no account returns 404 `/problems/account-not-found` and `SIGN_UP` for an email that has one returns 409 `/problems/account-exists`, without sending a code. Otherwise the server stores a hashed code with the intent in MongoDB with a 10-minute TTL and emails it. Verifying creates an account only for a `SIGN_UP` code. (Change `email-sign-up-intent`.)
-2. **Verify:** `POST /v1/auth/email/verify` with the code (5 tries), or `POST /v1/auth/oauth/{google|apple}` with the provider's ID token, which the server checks against the provider's published keys.
+1. **Start:** the app calls `POST /v1/auth/email/start` with the email and an intent, `SIGN_IN` or `SIGN_UP` (separate screens in the app). After the rate limits (5 sends per hour per email, 100 per IP), `SIGN_IN` for an email with no account returns 404 `/problems/account-not-found` and `SIGN_UP` for an email that has one returns 409 `/problems/account-exists`, without sending a code. Otherwise the server stores a hashed code with the intent in MongoDB with a 10-minute TTL and emails it before answering; if the email cannot be sent the code is deleted and the answer is 503 `/problems/email-unavailable`. Verifying creates an account only for a `SIGN_UP` code. (Change `email-sign-up-intent`.)
+2. **Verify:** `POST /v1/auth/email/verify` with the code (5 tries), or `POST /v1/auth/oauth/{google|apple}` with the provider's ID token (checked against the provider's published keys) and the same intent. A user is created only by `SIGN_UP`; signing in never creates one.
+   - Google/Apple `SIGN_IN` finds the user by provider identity, else links to the user with the same verified email. With no user it returns 404 `/problems/account-not-found`, writes nothing, and includes a `signUpToken` (random, stored hashed with provider, subject and email, 10 minutes, single use) when the token carried a verified email; `POST /v1/auth/oauth/sign-up {signUpToken, device}` then creates the account and signs in.
+   - Google/Apple `SIGN_UP` for an existing user (same identity or verified email) returns 409 `/problems/account-exists`. A first Apple sign-up without an email returns 422 `/problems/email-required`: every user has an email.
 3. **Register the device** in the same call: a device ID made on first install and kept in Keychain or Android Keystore, plus platform, model and app version.
 4. **Tokens back:** an access token (JWT, ES256, 15 minutes) and a refresh token (random 256-bit, stored only as a SHA-256 hash, 60 days, tied to that device).
 5. **Refresh:** `POST /v1/auth/refresh` returns a new pair and retires the old refresh token. If a retired token is used again, the whole token family for that device is revoked and the user must sign in again (theft signal).
@@ -132,8 +135,8 @@ The app unlocks features from a signed license token, not from a live server cal
 | Plan | Price (India) | max\_accounts | sync | desktop | max\_devices |
 | --- | --- | --- | --- | --- | --- |
 | Free | ₹0 | 2 | yes | open question | 1 |
-| Plus | ₹50 per month (period to confirm) | 4 | yes | open question | 2 (to confirm) |
-| Pro | ₹149 per month (period to confirm) | unlimited | yes | yes | 3 (to confirm) |
+| Plus | ₹50 per month (period to confirm) | 4 | yes | open question | unlimited |
+| Pro | ₹149 per month (period to confirm) | unlimited | yes | yes | unlimited |
 | Lifetime (later) | to decide | unlimited | yes | yes | 3 |
 
 The same plan codes (`free`, `plus`, `pro`) are the entitlement IDs in RevenueCat and the plan codes for Razorpay, so a purchase from any store maps to one plan.
@@ -208,7 +211,7 @@ Ten MongoDB collections hold everything the server knows. IDs are UUIDv7 strings
 
 | Collection | Key fields | Indexes and notes |
 | --- | --- | --- |
-| users | \_id, email, status, planCode, createdAt, deletedAt | Unique on email (lower-case) |
+| users | \_id, email, status, planCode, createdAt, deletedAt | Unique on email (lower-case) where present |
 | identities | \_id, userId, provider (email, google, apple), providerSubject | Unique on provider + providerSubject |
 | devices | \_id, userId, installId, platform, model, appVersion, lastSeenAt, revokedAt | Counts toward max\_devices when not revoked |
 | refresh\_tokens | \_id, deviceId, familyId, tokenHash, expiresAt, usedAt, revokedAt | TTL index on expiresAt |
@@ -217,17 +220,18 @@ Ten MongoDB collections hold everything the server knows. IDs are UUIDv7 strings
 | subscriptions | \_id, userId, source (revenuecat, razorpay), externalId, planCode, status, currentPeriodEnd, autoRenew | One per purchase chain |
 | billing\_events | \_id (provider event ID), source, type, payload, receivedAt, processedAt | Unique \_id makes webhooks idempotent |
 | licenses | \_id (jti), userId, deviceId, planCode, issuedAt, expiresAt, revokedAt | Audit and revocation |
-| otp\_codes, rate\_limits | key, hash or count, expiresAt | TTL index, replaces Redis |
+| otp\_codes, rate\_limits, pending\_sign\_ins, sign\_up\_tokens | key, hash or count, expiresAt | TTL index, replaces Redis |
 
 ## API endpoints
 
-All routes are versioned under `/v1`, JSON over HTTPS, errors as RFC 9457 problem details.
+All routes are versioned under `/v1`, JSON over HTTPS, errors as RFC 9457 problem details. Each error case is one `ErrorCode` (status, type, title, default detail) thrown as an `ApiException` and rendered by one global handler; validation errors are 400 with an `errors` list of fields, unexpected errors 500 without internal messages. Which paths are public, authenticated or docs-only is configuration (`app.security`); browser origins are `app.cors`.
 
 | Method and path | Auth | Purpose |
 | --- | --- | --- |
 | POST /v1/auth/email/start | none, rate-limited | Send a 6-digit code for `SIGN_IN` (account must exist) or `SIGN_UP` (must not) |
 | POST /v1/auth/email/verify | none, rate-limited | Code + device info → tokens |
-| POST /v1/auth/oauth/google, /apple | none | Provider ID token + device info → tokens |
+| POST /v1/auth/oauth/google, /apple | none, rate-limited | Provider ID token + device info + intent → tokens |
+| POST /v1/auth/oauth/sign-up | none, rate-limited | `signUpToken` from a social `SIGN_IN` 404 + device info → creates the account, tokens |
 | POST /v1/auth/refresh | refresh token | Rotate tokens |
 | POST /v1/auth/logout | access token | Revoke this device's tokens |
 | GET /v1/me | access token | Profile, plan, entitlements |
@@ -308,8 +312,10 @@ dual-license-server/
     license/     plans, entitlements, token signing, JWKS
     billing/     RevenueCat and Razorpay clients and webhooks
     user/        profile, deletion
-    common/      errors, security config, key loading, rate limits
-  src/main/java/.../migrations/   versioned Mongo index and data changes
+    notification/  emails sent from application events (after commit)
+    common/      errors (ErrorCode, ApiException, handler), security and CORS config, key loading, rate limits
+  Each area: controller (path, validation, docs, one service call) -> service -> repository;
+  dto/request, dto/response records and a MapStruct mapper per area.
   src/test/java/...               Testcontainers (MongoDB) tests
   CLAUDE.md                       rules for Claude Code
   docs/design.md                  this document
@@ -328,7 +334,7 @@ dual-license-server/
 
 - [ ] Plus and Pro billing period: monthly, yearly, or both (₹50 and ₹149 assumed monthly)
 - [ ] Does Free or Plus include the desktop app?
-- [ ] Device limit per plan (doc assumes Free 1, Plus 2, Pro 3)
+- [x] Device limit per plan: Free 1, Plus and Pro unlimited (`max-devices: -1`)
 - [ ] Existing users after the update: sign in at the next launch, or allow a few days' grace first?
 - [ ] Hosting for the server and MongoDB (MongoDB Atlas in Mumbai region, or a VPS)
 - [ ] Email sender for sign-in codes (Amazon SES, Resend, Postmark)

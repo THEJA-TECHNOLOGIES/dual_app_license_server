@@ -1,0 +1,147 @@
+package app.dual.dual_license_server.auth;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.stereotype.Service;
+import reactor.core.publisher.Mono;
+
+import app.dual.dual_license_server.auth.dto.request.CompleteRequest;
+import app.dual.dual_license_server.auth.dto.request.RefreshRequest;
+import app.dual.dual_license_server.auth.dto.response.SignInResponse;
+import app.dual.dual_license_server.auth.mapper.AuthMapper;
+import app.dual.dual_license_server.common.Hashes;
+import app.dual.dual_license_server.common.exception.ApiException;
+import app.dual.dual_license_server.common.exception.ErrorCode;
+import app.dual.dual_license_server.common.ratelimit.RateLimiter;
+import app.dual.dual_license_server.common.security.AccessToken;
+import app.dual.dual_license_server.common.security.CurrentPrincipal;
+import app.dual.dual_license_server.common.security.TokenService;
+import app.dual.dual_license_server.device.Device;
+import app.dual.dual_license_server.device.DeviceInfo;
+import app.dual.dual_license_server.device.DeviceService;
+import app.dual.dual_license_server.user.User;
+import app.dual.dual_license_server.user.UserService;
+
+/**
+ * Sessions of a known user: register the device under the plan limit and issue tokens, finish a
+ * sign-in that stopped at the device limit, refresh, and log out.
+ */
+@Service
+@RequiredArgsConstructor
+public class SessionService {
+
+	static final Duration PENDING_SIGN_IN_TTL = Duration.ofMinutes(5);
+
+	private final UserService users;
+
+	private final DeviceService devices;
+
+	private final TokenService tokens;
+
+	private final PendingSignInRepository pendingSignIns;
+
+	private final RateLimiter rateLimiter;
+
+	private final ReactiveMongoTemplate mongo;
+
+	private final AuthMapper mapper;
+
+	private final Clock clock;
+
+	/**
+	 * Registers the device and issues tokens for an active user. At the device limit this errors
+	 * with 409 {@code /problems/device-limit} carrying a {@code pendingSignIn} for {@link #complete}.
+	 */
+	public Mono<SignInResponse> signIn(User user, DeviceInfo info) {
+		return this.devices.registerOrReuse(user.id(), user.planCode(), info)
+			.onErrorResume(error -> ApiException.is(error, ErrorCode.DEVICE_LIMIT),
+					error -> createPendingSignIn(user, info)
+						.flatMap(value -> Mono.error(((ApiException) error).with("pendingSignIn", value))))
+			.flatMap(device -> issueTokens(user, device))
+			.map(this.mapper::toResponse);
+	}
+
+	/**
+	 * {@code POST /v1/auth/complete}: removes {@code removeDeviceId} (with its refresh tokens),
+	 * registers the waiting device, and issues tokens. The pending value works once; a device that
+	 * is not the user's gives 404 and leaves the pending value usable.
+	 */
+	public Mono<SignInResponse> complete(CompleteRequest request, String clientIp) {
+		String id = Hashes.sha256(request.pendingSignIn());
+		Instant now = this.clock.instant();
+		Query live = Query.query(Criteria.where("_id").is(id).and("expiresAt").gt(now));
+		return limit(SignInBudget.COMPLETE, clientIp).then(this.mongo.findOne(live, PendingSignIn.class))
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_PENDING_SIGN_IN)))
+			// Check the account before claiming or removing anything.
+			.flatMap(pending -> this.users.findById(pending.userId())
+				.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_PENDING_SIGN_IN)))
+				.flatMap(UserService::requireActive)
+				.flatMap(user -> this.devices.isActiveDeviceOf(user.id(), request.removeDeviceId())
+					.flatMap(owned -> owned ? Mono.just(user) : Mono.error(new ApiException(ErrorCode.DEVICE_NOT_FOUND))))
+				// Claim the pending sign-in atomically, so it works only once.
+				.flatMap(user -> this.mongo.findAndRemove(live, PendingSignIn.class)
+					.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_PENDING_SIGN_IN)))
+					.flatMap(_ -> this.devices.remove(user.id(), request.removeDeviceId()))
+					.then(Mono.defer(() -> signIn(user, pending.device())))));
+	}
+
+	/**
+	 * {@code POST /v1/auth/refresh}: rotates the refresh token and returns a new pair with the
+	 * user's current plan. Errors as {@link TokenService#rotate} does, and with 403
+	 * {@code /problems/account-disabled} for a disabled user. The status is checked before
+	 * rotation, so a disabled user's token is neither used up nor replaced; the check after
+	 * rotation only covers a user disabled in between.
+	 */
+	public Mono<SignInResponse> refresh(RefreshRequest request) {
+		String refreshToken = request.refreshToken();
+		Mono<Void> notDisabled = this.tokens.ownerOf(refreshToken)
+			.flatMap(this.users::findById)
+			.filter(user -> !user.isActive())
+			.flatMap(_ -> Mono.error(new ApiException(ErrorCode.ACCOUNT_DISABLED)));
+		return notDisabled.then(this.tokens.rotate(refreshToken))
+			.flatMap(rotation -> this.users.findById(rotation.userId())
+				.filter(User::isActive)
+				.switchIfEmpty(this.tokens.revokeFamily(rotation.refreshToken().familyId())
+					.then(Mono.error(new ApiException(ErrorCode.ACCOUNT_DISABLED))))
+				.flatMap(user -> this.devices.touch(rotation.deviceId())
+					.map(device -> new SignInResult(user, device,
+							this.tokens.issueAccessToken(user.id(), device.id(), user.planCode()),
+							rotation.refreshToken()))))
+			.map(this.mapper::toResponse);
+	}
+
+	/**
+	 * {@code POST /v1/auth/logout}: revokes the calling device and its refresh tokens (as
+	 * {@code DELETE /v1/devices/{id}} does), which frees its slot and makes its access token fail.
+	 */
+	public Mono<Void> logout(CurrentPrincipal principal) {
+		return this.devices.remove(principal.userId(), principal.deviceId());
+	}
+
+	/** One refresh-token family per device: a new sign-in ends the device's earlier session. */
+	private Mono<SignInResult> issueTokens(User user, Device device) {
+		AccessToken access = this.tokens.issueAccessToken(user.id(), device.id(), user.planCode());
+		return this.tokens.revokeDevice(device.id())
+			.then(this.tokens.startFamily(user.id(), device.id()))
+			.flatMap(refresh -> this.users.recordSignIn(user)
+				.map(saved -> new SignInResult(saved, device, access, refresh)));
+	}
+
+	private Mono<String> createPendingSignIn(User user, DeviceInfo info) {
+		String value = Hashes.randomToken();
+		PendingSignIn pending = new PendingSignIn(Hashes.sha256(value), user.id(), info,
+				this.clock.instant().plus(PENDING_SIGN_IN_TTL));
+		return this.pendingSignIns.insert(pending).thenReturn(value);
+	}
+
+	private Mono<Void> limit(SignInBudget budget, String clientIp) {
+		return this.rateLimiter.check(budget.keyPrefix + clientIp, budget.perHour, SignInBudget.WINDOW);
+	}
+
+}

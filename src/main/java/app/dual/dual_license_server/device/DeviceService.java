@@ -3,19 +3,25 @@ package app.dual.dual_license_server.device;
 import java.time.Clock;
 import java.time.Instant;
 
+import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
-import app.dual.dual_license_server.common.ApiProblem;
 import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.common.PlanProperties;
+import app.dual.dual_license_server.common.exception.ApiException;
+import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.security.TokenService;
+import app.dual.dual_license_server.device.dto.response.DeviceResponse;
+import app.dual.dual_license_server.device.event.DeviceAddedEvent;
+import app.dual.dual_license_server.device.mapper.DeviceMapper;
 
 /** Registers devices at sign-in and enforces the plan's device limit on the server. */
 @Service
+@RequiredArgsConstructor
 public class DeviceService {
 
 	private final DeviceRepository devices;
@@ -24,13 +30,16 @@ public class DeviceService {
 
 	private final TokenService tokens;
 
+	private final DeviceMapper mapper;
+
+	private final ApplicationEventPublisher events;
+
 	private final Clock clock;
 
-	public DeviceService(DeviceRepository devices, PlanProperties plans, TokenService tokens, Clock clock) {
-		this.devices = devices;
-		this.plans = plans;
-		this.tokens = tokens;
-		this.clock = clock;
+	/** {@code GET /v1/devices}: the user's active devices, oldest first, the caller's marked current. */
+	public Flux<DeviceResponse> list(String userId, String currentDeviceId) {
+		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
+			.map(device -> this.mapper.toResponse(device, currentDeviceId));
 	}
 
 	/**
@@ -41,22 +50,14 @@ public class DeviceService {
 	public Mono<Void> remove(String userId, String deviceId) {
 		return this.devices.findByIdAndUserId(deviceId, userId)
 			.filter(Device::isActive)
-			.switchIfEmpty(Mono.error(() -> ApiProblem.of(HttpStatus.NOT_FOUND, "/problems/device-not-found",
-					"Device not found", "No such device on your account.")))
-			.flatMap(device -> this.devices.save(device.revoked(this.clock.instant())))
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.DEVICE_NOT_FOUND)))
+			.flatMap(device -> this.devices.save(device.withRevokedAt(this.clock.instant())))
 			.then(this.tokens.revokeDevice(deviceId));
 	}
 
-	/** The user's active devices, oldest first. */
-	public Flux<Device> listActive(String userId) {
-		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId);
-	}
-
-	/** Records that the device was just used (on refresh). */
-	public Mono<Void> touch(String deviceId) {
-		return this.devices.findById(deviceId)
-			.flatMap(device -> this.devices.save(device.seenAt(this.clock.instant())))
-			.then();
+	/** Records that the device was just used (on refresh) and returns it. */
+	public Mono<Device> touch(String deviceId) {
+		return this.devices.findById(deviceId).flatMap(device -> this.devices.save(device.withLastSeenAt(this.clock.instant())));
 	}
 
 	/** True when {@code deviceId} is an active device of {@code userId}. */
@@ -67,8 +68,8 @@ public class DeviceService {
 	/**
 	 * Returns the user's device for this install, creating it if needed. Signing in again from
 	 * an active install reuses its record. A new install, or a removed one coming back, needs a
-	 * free slot: if the user already has as many active devices as the plan allows, this
-	 * errors with {@link DeviceLimitException}.
+	 * free slot: if the user already has as many active devices as the plan allows, this errors
+	 * with 409 {@code /problems/device-limit} listing them. Unlimited plans skip the count.
 	 * <p>
 	 * Two new installs signing in at the same instant could both pass the count; acceptable
 	 * for now (the limit is enforced again on the next sign-in).
@@ -83,16 +84,33 @@ public class DeviceService {
 	}
 
 	private Mono<Void> withinLimit(String userId, String planCode) {
+		if (this.plans.hasUnlimitedDevices(planCode)) {
+			return Mono.empty();
+		}
 		int max = this.plans.maxDevices(planCode);
 		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
 			.collectList()
-			.flatMap(active -> active.size() >= max ? Mono.error(new DeviceLimitException(max, active)) : Mono.empty());
+			.flatMap(active -> active.size() < max ? Mono.empty()
+					: Mono.error(new ApiException(ErrorCode.DEVICE_LIMIT,
+							"Your plan allows " + max + " device(s). Remove one to sign in here.")
+						.with("maxDevices", max)
+						.with("devices", this.mapper.toSummaries(active))));
 	}
 
 	private Mono<Device> insertNew(String userId, DeviceInfo info, Instant now) {
-		Device device = new Device(Ids.newId(), userId, info.installId(), info.platform(), info.model(),
-				info.appVersion(), now, now, null);
+		Device device = Device.builder()
+			.id(Ids.newId())
+			.userId(userId)
+			.installId(info.installId())
+			.platform(info.platform())
+			.model(info.model())
+			.appVersion(info.appVersion())
+			.createdAt(now)
+			.lastSeenAt(now)
+			.build();
 		return this.devices.insert(device)
+			.doOnNext(saved -> this.events
+				.publishEvent(new DeviceAddedEvent(userId, saved.id(), saved.platform(), saved.model())))
 			// The same install signed in twice at once: the other request created it; reuse it.
 			.onErrorResume(DuplicateKeyException.class,
 					_ -> this.devices.findByUserIdAndInstallId(userId, info.installId()));

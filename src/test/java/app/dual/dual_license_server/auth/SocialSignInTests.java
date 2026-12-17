@@ -18,15 +18,19 @@ import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTest
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.reactive.server.WebTestClient;
+import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import reactor.test.StepVerifier;
 
 import app.dual.dual_license_server.TestcontainersConfiguration;
+import app.dual.dual_license_server.notification.CapturingEmailSender;
+import app.dual.dual_license_server.notification.EmailSender;
 import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.user.IdentityRepository;
+import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.user.User;
 import app.dual.dual_license_server.user.UserRepository;
 
-/** The auth-social scenarios, with ID tokens signed by a local key that stands in for Google's and Apple's. */
+/** The auth-social scenarios (both intents and the sign-up token), with ID tokens signed by a local key that stands in for Google's and Apple's. */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = { "app.trust-proxy=true",
 		"app.auth.google.client-ids=test-client.apps.googleusercontent.com", "app.auth.apple.audiences=app.dual.test" })
 @AutoConfigureWebTestClient
@@ -44,7 +48,7 @@ class SocialSignInTests {
 	EmailSender emailSender;
 
 	static EmailSender emailSender() {
-		return new AuthTestSupport.CapturingEmailSender();
+		return new CapturingEmailSender();
 	}
 
 	@Autowired
@@ -56,20 +60,30 @@ class SocialSignInTests {
 	@Autowired
 	UserRepository users;
 
+	@Autowired
+	SignUpTokenRepository signUpTokens;
+
+	@Autowired
+	ReactiveMongoTemplate mongo;
+
 	void disable(String userId) {
 		User user = this.users.findById(userId).block();
-		this.users.save(new User(user.id(), user.email(), User.Status.DISABLED, user.planCode(), user.createdAt(),
-				user.lastSignInAt())).block();
+		this.users.save(user.withStatus(User.Status.DISABLED)).block();
 	}
 
-	WebTestClient.ResponseSpec google(String idToken, String installId) {
+	WebTestClient.ResponseSpec google(String idToken, String installId, String intent) {
 		return this.client.post().uri("/v1/auth/oauth/google").header("X-Forwarded-For", randomIp())
-			.bodyValue(Map.of("idToken", idToken, "device", device(installId))).exchange();
+			.bodyValue(Map.of("idToken", idToken, "device", device(installId), "intent", intent)).exchange();
 	}
 
-	WebTestClient.ResponseSpec apple(String idToken, String installId) {
+	WebTestClient.ResponseSpec apple(String idToken, String installId, String intent) {
 		return this.client.post().uri("/v1/auth/oauth/apple").header("X-Forwarded-For", randomIp())
-			.bodyValue(Map.of("idToken", idToken, "device", device(installId))).exchange();
+			.bodyValue(Map.of("idToken", idToken, "device", device(installId), "intent", intent)).exchange();
+	}
+
+	WebTestClient.ResponseSpec socialSignUp(String signUpToken, String installId) {
+		return this.client.post().uri("/v1/auth/oauth/sign-up").header("X-Forwarded-For", randomIp())
+			.bodyValue(Map.of("signUpToken", signUpToken, "device", device(installId))).exchange();
 	}
 
 	static String userId(WebTestClient.ResponseSpec response) {
@@ -77,26 +91,128 @@ class SocialSignInTests {
 		return JsonPath.read(body, "$.user.id");
 	}
 
+	long usersWithEmail(String email) {
+		return this.users.findAll().filter(user -> email.equals(user.email())).count().block();
+	}
+
 	@Test
-	void validGoogleTokenSignsIn() {
+	void googleSignUpCreatesTheAccountAndSignsIn() {
 		String email = randomEmail();
-		google(googleToken("g-" + Ids.newId(), email, true), "install-1").expectStatus().isOk()
+		google(googleToken("g-" + Ids.newId(), email, true), "install-1", "SIGN_UP").expectStatus().isOk()
 			.expectBody()
 			.jsonPath("$.accessToken").isNotEmpty()
 			.jsonPath("$.user.email").isEqualTo(email);
 	}
 
 	@Test
+	void googleSignInAfterSignUpIsTheSameUser() {
+		String sub = "g-" + Ids.newId();
+		String email = randomEmail();
+		String created = userId(google(googleToken(sub, email, true), "install-1", "SIGN_UP"));
+		assertThat(userId(google(googleToken(sub, email, true), "install-1", "SIGN_IN"))).isEqualTo(created);
+	}
+
+	@Test
+	void missingIntentIs400() {
+		this.client.post().uri("/v1/auth/oauth/google").header("X-Forwarded-For", randomIp())
+			.bodyValue(Map.of("idToken", googleToken("g-" + Ids.newId(), randomEmail(), true), "device", device("i")))
+			.exchange()
+			.expectStatus().isBadRequest()
+			.expectBody().jsonPath("$.errors[0].field").isEqualTo("intent");
+	}
+
+	@Test
+	void signInWithoutAnAccountIs404WithASignUpTokenAndWritesNoUser() {
+		String sub = "g-" + Ids.newId();
+		String email = randomEmail();
+		String body = google(googleToken(sub, email, true), "install-1", "SIGN_IN").expectStatus().isNotFound()
+			.expectBody(String.class).returnResult().getResponseBody();
+
+		assertThat((String) JsonPath.read(body, "$.type")).isEqualTo("/problems/account-not-found");
+		String token = JsonPath.read(body, "$.signUpToken");
+		assertThat(token).isNotBlank();
+		assertThat(usersWithEmail(email)).isZero();
+		StepVerifier.create(this.identities.findByProviderAndSubject(app.dual.dual_license_server.user.Identity.Provider.GOOGLE, sub))
+			.verifyComplete();
+		// Stored hashed only.
+		StepVerifier.create(this.signUpTokens.findById(Hashes.sha256(token)))
+			.assertNext(stored -> {
+				assertThat(stored.subject()).isEqualTo(sub);
+				assertThat(stored.email()).isEqualTo(email);
+			})
+			.verifyComplete();
+		StepVerifier.create(this.signUpTokens.findById(token)).verifyComplete();
+	}
+
+	@Test
+	void signUpTokenCreatesTheAccountOnceThen401() {
+		String sub = "g-" + Ids.newId();
+		String email = randomEmail();
+		String body = google(googleToken(sub, email, true), "install-1", "SIGN_IN").expectStatus().isNotFound()
+			.expectBody(String.class).returnResult().getResponseBody();
+		String token = JsonPath.read(body, "$.signUpToken");
+
+		String created = userId(socialSignUp(token, "install-1"));
+		assertThat(userId(google(googleToken(sub, email, true), "install-1", "SIGN_IN"))).isEqualTo(created);
+
+		socialSignUp(token, "install-1").expectStatus().isUnauthorized()
+			.expectBody().jsonPath("$.type").isEqualTo("/problems/invalid-sign-up-token");
+		assertThat(usersWithEmail(email)).isEqualTo(1);
+	}
+
+	@Test
+	void unknownOrExpiredSignUpTokenIs401() {
+		socialSignUp("not-a-token", "install-1").expectStatus().isUnauthorized()
+			.expectBody().jsonPath("$.type").isEqualTo("/problems/invalid-sign-up-token");
+
+		String value = "expired-" + Ids.newId();
+		this.signUpTokens.insert(new SignUpToken(Hashes.sha256(value), app.dual.dual_license_server.user.Identity.Provider.GOOGLE,
+				"g-" + Ids.newId(), randomEmail(), java.time.Instant.now().minusSeconds(1))).block();
+		socialSignUp(value, "install-1").expectStatus().isUnauthorized();
+	}
+
+	@Test
+	void signUpForAnExistingAccountIs409() {
+		String sub = "g-" + Ids.newId();
+		String email = randomEmail();
+		google(googleToken(sub, email, true), "install-1", "SIGN_UP").expectStatus().isOk();
+
+		google(googleToken(sub, email, true), "install-1", "SIGN_UP").expectStatus().isEqualTo(409)
+			.expectBody()
+			.jsonPath("$.type").isEqualTo("/problems/account-exists")
+			.jsonPath("$.accessToken").doesNotExist();
+		// Another provider with the same verified email is the same account too.
+		apple(appleToken("a-" + Ids.newId(), email), "install-1", "SIGN_UP").expectStatus().isEqualTo(409);
+	}
+
+	@Test
+	void firstAppleSignUpWithoutEmailIs422AndCreatesNothing() {
+		String sub = "a-" + Ids.newId();
+		apple(appleToken(sub, null), "install-1", "SIGN_UP").expectStatus().isEqualTo(422)
+			.expectBody().jsonPath("$.type").isEqualTo("/problems/email-required");
+		StepVerifier.create(this.identities.findByProviderAndSubject(app.dual.dual_license_server.user.Identity.Provider.APPLE, sub))
+			.verifyComplete();
+	}
+
+	@Test
+	void appleSignInWithoutEmailAndNoAccountIs404WithoutASignUpToken() {
+		apple(appleToken("a-" + Ids.newId(), null), "install-1", "SIGN_IN").expectStatus().isNotFound()
+			.expectBody()
+			.jsonPath("$.type").isEqualTo("/problems/account-not-found")
+			.jsonPath("$.signUpToken").doesNotExist();
+	}
+
+	@Test
 	void wrongAudienceIs401InvalidIdToken() {
 		String token = AuthTestSupport.token("https://accounts.google.com", "someone-elses-client", "g-" + Ids.newId(),
 				randomEmail(), true, 600);
-		google(token, "install-1").expectStatus().isUnauthorized()
+		google(token, "install-1", "SIGN_IN").expectStatus().isUnauthorized()
 			.expectBody().jsonPath("$.type").isEqualTo("/problems/invalid-id-token");
 	}
 
 	@Test
 	void unverifiedGoogleEmailIsRefused() {
-		google(googleToken("g-" + Ids.newId(), randomEmail(), false), "install-1").expectStatus().isUnauthorized()
+		google(googleToken("g-" + Ids.newId(), randomEmail(), false), "install-1", "SIGN_UP").expectStatus().isUnauthorized()
 			.expectBody().jsonPath("$.type").isEqualTo("/problems/invalid-id-token");
 	}
 
@@ -104,15 +220,15 @@ class SocialSignInTests {
 	void expiredOrWrongIssuerTokensAreRefused() {
 		String expired = AuthTestSupport.token("https://accounts.google.com", AuthTestSupport.GOOGLE_CLIENT_ID,
 				"g-" + Ids.newId(), randomEmail(), true, -3600);
-		google(expired, "install-1").expectStatus().isUnauthorized();
+		google(expired, "install-1", "SIGN_IN").expectStatus().isUnauthorized();
 		String appleIssuerOnGoogle = AuthTestSupport.token("https://appleid.apple.com", AuthTestSupport.GOOGLE_CLIENT_ID,
 				"g-" + Ids.newId(), randomEmail(), true, 600);
-		google(appleIssuerOnGoogle, "install-1").expectStatus().isUnauthorized();
+		google(appleIssuerOnGoogle, "install-1", "SIGN_IN").expectStatus().isUnauthorized();
 	}
 
 	@Test
 	void garbageTokenIsRefusedWithoutEchoingIt() {
-		String body = google("not.a.jwt", "install-1").expectStatus().isUnauthorized()
+		String body = google("not.a.jwt", "install-1", "SIGN_IN").expectStatus().isUnauthorized()
 			.expectBody(String.class).returnResult().getResponseBody();
 		assertThat(body).doesNotContain("not.a.jwt");
 	}
@@ -120,29 +236,22 @@ class SocialSignInTests {
 	@Test
 	void returningAppleUserWithoutEmailIsTheSameUser() {
 		String sub = "a-" + Ids.newId();
-		String first = userId(apple(appleToken(sub, randomEmail()), "install-1"));
-		String again = userId(apple(appleToken(sub, null), "install-1"));
+		String first = userId(apple(appleToken(sub, randomEmail()), "install-1", "SIGN_UP"));
+		String again = userId(apple(appleToken(sub, null), "install-1", "SIGN_IN"));
 		assertThat(again).isEqualTo(first);
 	}
 
 	@Test
-	void twoAppleUsersWhoHideTheirEmailAreTwoUsers() {
-		String one = userId(apple(appleToken("a-" + Ids.newId(), null), "install-1"));
-		String two = userId(apple(appleToken("a-" + Ids.newId(), null), "install-1"));
-		assertThat(two).isNotEqualTo(one);
-	}
-
-	@Test
-	void emailUserThenGoogleWithTheSameVerifiedEmailIsOneUser() {
+	void emailUserThenGoogleSignInWithTheSameVerifiedEmailIsOneUser() {
 		String email = randomEmail();
 		String ip = randomIp();
 		this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", ip).bodyValue(Map.of("email", email, "intent", "SIGN_UP"))
 			.exchange().expectStatus().isAccepted();
-		String code = ((AuthTestSupport.CapturingEmailSender) this.emailSender).lastCode(email);
+		String code = ((CapturingEmailSender) this.emailSender).lastCode(email);
 		String emailUser = userId(this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", ip)
 			.bodyValue(Map.of("email", email, "code", code, "device", device("install-1"))).exchange());
 
-		String googleUser = userId(google(googleToken("g-" + Ids.newId(), email, true), "install-1"));
+		String googleUser = userId(google(googleToken("g-" + Ids.newId(), email, true), "install-1", "SIGN_IN"));
 
 		assertThat(googleUser).isEqualTo(emailUser);
 		StepVerifier.create(this.identities.findAll().filter(identity -> identity.userId().equals(emailUser)).count())
@@ -154,9 +263,9 @@ class SocialSignInTests {
 	void disabledUserCannotSignInWithGoogleOrAnEmailCode() {
 		String sub = "g-" + Ids.newId();
 		String email = randomEmail();
-		disable(userId(google(googleToken(sub, email, true), "install-1")));
+		disable(userId(google(googleToken(sub, email, true), "install-1", "SIGN_UP")));
 
-		google(googleToken(sub, email, true), "install-1").expectStatus().isForbidden()
+		google(googleToken(sub, email, true), "install-1", "SIGN_IN").expectStatus().isForbidden()
 			.expectBody()
 			.jsonPath("$.type").isEqualTo("/problems/account-disabled")
 			.jsonPath("$.accessToken").doesNotExist();
@@ -164,7 +273,7 @@ class SocialSignInTests {
 		String ip = randomIp();
 		this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", ip).bodyValue(Map.of("email", email, "intent", "SIGN_IN"))
 			.exchange().expectStatus().isAccepted();
-		String code = ((AuthTestSupport.CapturingEmailSender) this.emailSender).lastCode(email);
+		String code = ((CapturingEmailSender) this.emailSender).lastCode(email);
 		this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", ip)
 			.bodyValue(Map.of("email", email, "code", code, "device", device("install-1"))).exchange()
 			.expectStatus().isForbidden()
@@ -174,8 +283,8 @@ class SocialSignInTests {
 	@Test
 	void disabledAppleUserCannotSignIn() {
 		String sub = "a-" + Ids.newId();
-		disable(userId(apple(appleToken(sub, null), "install-1")));
-		apple(appleToken(sub, null), "install-1").expectStatus().isForbidden();
+		disable(userId(apple(appleToken(sub, randomEmail()), "install-1", "SIGN_UP")));
+		apple(appleToken(sub, null), "install-1", "SIGN_IN").expectStatus().isForbidden();
 	}
 
 	@Test
@@ -190,10 +299,10 @@ class SocialSignInTests {
 
 		// Code sends are used up; the other budgets for the same IP are untouched.
 		this.client.post().uri("/v1/auth/oauth/google").header("X-Forwarded-For", ip)
-			.bodyValue(Map.of("idToken", googleToken("g-" + Ids.newId(), randomEmail(), true), "device", device("i-1")))
+			.bodyValue(Map.of("idToken", googleToken("g-" + Ids.newId(), randomEmail(), true), "device", device("i-1"), "intent", "SIGN_UP"))
 			.exchange().expectStatus().isOk();
 		this.client.post().uri("/v1/auth/oauth/apple").header("X-Forwarded-For", ip)
-			.bodyValue(Map.of("idToken", appleToken("a-" + Ids.newId(), null), "device", device("i-1")))
+			.bodyValue(Map.of("idToken", appleToken("a-" + Ids.newId(), randomEmail()), "device", device("i-1"), "intent", "SIGN_UP"))
 			.exchange().expectStatus().isOk();
 		this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", ip)
 			.bodyValue(Map.of("email", randomEmail(), "code", "123456", "device", device("i-1")))

@@ -1,0 +1,20 @@
+package app.dual.dual_license_server.notification;
+
+import reactor.core.publisher.Mono;
+
+import app.dual.dual_license_server.device.Device.Platform;
+
+/**
+ * Sends user emails. The real provider (SES, Resend, Postmark) is chosen later; under
+ * {@code prod} the app does not start without a bean of this type, because
+ * {@link LoggingEmailSender} is not available there. Implementations must not block.
+ */
+public interface EmailSender {
+
+	Mono<Void> sendSignInCode(String email, String code);
+
+	Mono<Void> sendWelcome(String email);
+
+	Mono<Void> sendNewDeviceAlert(String email, Platform platform, String model);
+
+}

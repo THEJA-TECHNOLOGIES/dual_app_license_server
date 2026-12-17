@@ -7,21 +7,29 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
  * Per-plan limits ({@code app.plans.<code>.*}), keyed by plan code ({@code free},
- * {@code plus}, {@code pro}). Temporary: phase 3 moves plans to the {@code plans} collection.
+ * {@code plus}, {@code pro}). {@value #UNLIMITED} means no limit. Temporary: phase 3 moves plans
+ * to the {@code plans} collection.
  */
 @ConfigurationProperties("app")
 public record PlanProperties(@DefaultValue Map<String, Plan> plans) {
 
+	/** A {@code max-devices} value meaning "no limit". */
+	public static final int UNLIMITED = -1;
+
 	public record Plan(int maxDevices) {
 	}
 
-	/** Device limit for a plan; an unknown plan code gets the {@code free} limit. */
+	/** Device limit for a plan, or {@value #UNLIMITED}; an unknown plan code gets the {@code free} limit. */
 	public int maxDevices(String planCode) {
 		Plan plan = this.plans.getOrDefault(planCode, this.plans.get("free"));
 		if (plan == null) {
 			throw new IllegalStateException("No limits configured for plan '" + planCode + "' or 'free'");
 		}
 		return plan.maxDevices();
+	}
+
+	public boolean hasUnlimitedDevices(String planCode) {
+		return maxDevices(planCode) < 0;
 	}
 
 }

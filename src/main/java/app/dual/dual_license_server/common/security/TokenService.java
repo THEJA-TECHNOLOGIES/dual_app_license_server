@@ -22,6 +22,8 @@ import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.Ids;
+import app.dual.dual_license_server.common.exception.ApiException;
+import app.dual.dual_license_server.common.exception.ErrorCode;
 
 /**
  * Issues ES256 access tokens and manages refresh tokens: create, rotate with reuse
@@ -86,30 +88,30 @@ public class TokenService {
 		return create(userId, deviceId, Ids.newId());
 	}
 
-	/**
-	 * Retires {@code value} and returns a replacement in the same family. An unknown or
-	 * expired token errors with {@link InvalidRefreshTokenException}. A token that was already
-	 * used or revoked revokes its whole family and errors with {@link TokenReusedException}.
-	 */
 	/** The user a refresh token belongs to, without using it; empty if the token is unknown. */
 	public Mono<String> ownerOf(String value) {
 		return this.refreshTokens.findByTokenHash(Hashes.sha256(value)).map(RefreshToken::userId);
 	}
 
+	/**
+	 * Retires {@code value} and returns a replacement in the same family. An unknown or expired
+	 * token errors with {@link ErrorCode#INVALID_REFRESH_TOKEN}. A token that was already used or
+	 * revoked revokes its whole family and errors with {@link ErrorCode#TOKEN_REUSED}.
+	 */
 	public Mono<RefreshRotation> rotate(String value) {
 		Instant now = this.clock.instant();
 		return this.refreshTokens.findByTokenHash(Hashes.sha256(value))
-			.switchIfEmpty(Mono.error(InvalidRefreshTokenException::new))
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_REFRESH_TOKEN)))
 			.flatMap(token -> {
 				if (token.usedAt() != null || token.revokedAt() != null) {
-					return revokeFamily(token.familyId()).then(Mono.error(new TokenReusedException()));
+					return revokeFamily(token.familyId()).then(Mono.error(new ApiException(ErrorCode.TOKEN_REUSED)));
 				}
 				if (!token.expiresAt().isAfter(now)) {
-					return Mono.error(new InvalidRefreshTokenException());
+					return Mono.error(new ApiException(ErrorCode.INVALID_REFRESH_TOKEN));
 				}
 				return markUsed(token, now)
 					// Lost a race with another request presenting the same token: treat as reuse.
-					.switchIfEmpty(revokeFamily(token.familyId()).then(Mono.error(new TokenReusedException())))
+					.switchIfEmpty(revokeFamily(token.familyId()).then(Mono.error(new ApiException(ErrorCode.TOKEN_REUSED))))
 					.flatMap(used -> create(used.userId(), used.deviceId(), used.familyId()))
 					.map(next -> new RefreshRotation(token.userId(), token.deviceId(), next));
 			});
@@ -127,8 +129,15 @@ public class TokenService {
 	private Mono<IssuedRefreshToken> create(String userId, String deviceId, String familyId) {
 		Instant now = this.clock.instant();
 		String value = Hashes.randomToken();
-		RefreshToken token = new RefreshToken(Ids.newId(), userId, deviceId, familyId, Hashes.sha256(value), now,
-				now.plus(REFRESH_TOKEN_TTL), null, null);
+		RefreshToken token = RefreshToken.builder()
+			.id(Ids.newId())
+			.userId(userId)
+			.deviceId(deviceId)
+			.familyId(familyId)
+			.tokenHash(Hashes.sha256(value))
+			.createdAt(now)
+			.expiresAt(now.plus(REFRESH_TOKEN_TTL))
+			.build();
 		return this.refreshTokens.insert(token).map(saved -> new IssuedRefreshToken(value, familyId, saved.expiresAt()));
 	}
 

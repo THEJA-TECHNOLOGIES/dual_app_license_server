@@ -57,7 +57,7 @@ class OpenApiDocTests {
 		secured.forEach((path, method) -> assertThat(security(doc, path, method)).as(method + " " + path)
 			.isEqualTo(List.of(Map.of("bearer-jwt", List.of()))));
 		for (String path : List.of("/v1/auth/email/start", "/v1/auth/email/verify", "/v1/auth/oauth/google",
-				"/v1/auth/oauth/apple", "/v1/auth/complete", "/v1/auth/refresh")) {
+				"/v1/auth/oauth/apple", "/v1/auth/oauth/sign-up", "/v1/auth/complete", "/v1/auth/refresh")) {
 			assertThat(security(doc, path, "post")).as(path).isNull();
 		}
 	}
@@ -65,7 +65,7 @@ class OpenApiDocTests {
 	@Test
 	void everyProblemTypeIsDocumented() {
 		String doc = json();
-		for (String type : List.of("account-disabled", "account-exists", "account-not-found", "code-expired", "device-limit", "device-not-found", "invalid-code",
+		for (String type : List.of("account-disabled", "account-exists", "account-not-found", "email-required", "email-unavailable", "invalid-sign-up-token", "code-expired", "device-limit", "device-not-found", "invalid-code",
 				"invalid-id-token", "invalid-pending-sign-in", "invalid-refresh-token", "rate-limited", "token-reused",
 				"too-many-attempts")) {
 			assertThat(doc).as(type).contains("/problems/" + type);

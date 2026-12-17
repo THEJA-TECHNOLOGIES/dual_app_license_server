@@ -1,6 +1,10 @@
-# Profile prod: no API docs or Swagger UI (SecurityConfig then keeps their paths protected too).
+# Profile prod: no API docs or Swagger UI (SecurityConfig then keeps their paths protected too),
+# and no CORS origin unless APP_CORS_ALLOWED_ORIGINS is set (comma-separated).
 springdoc:
   api-docs:
     enabled: false
   swagger-ui:
     enabled: false
+app:
+  cors:
+    allowed-origins: ""

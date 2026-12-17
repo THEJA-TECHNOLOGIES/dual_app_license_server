@@ -47,10 +47,10 @@ UUIDv7: generate in a small `Ids.newId()` helper (no new dependency).
 Verify the provider ID token locally with `NimbusReactiveJwtDecoder.withJwkSetUri(...)` (keys cached by Nimbus):
 - Google: JWKS `https://www.googleapis.com/oauth2/v3/certs`, issuer `accounts.google.com` or `https://accounts.google.com`, audience in `app.auth.google.client-ids`, `email_verified` true.
 - Apple: JWKS `https://appleid.apple.com/auth/keys`, issuer `https://appleid.apple.com`, audience in `app.auth.apple.audiences` (iOS bundle id, web service id). Apple may hide the email (private relay) and sends it only on first sign-in, so the `sub` is the identity key; email is stored when present.
-- Linking: find identity by (provider, sub) → its user. Else if a user exists with the same verified email → link a new identity to it. Else create user + identity.
+- Linking: find identity by (provider, sub) → its user. Else if a user exists with the same verified email → link a new identity to it. A user + identity is created only on explicit sign-up (`social-sign-up-intent`); a first Apple sign-up needs the email.
 
 ### Complete sign-in (shared by all three methods)
-1. Find or create the user and identity (in a Mongo transaction).
+1. Find (and link) the user, or on sign-up create the user and identity (in a Mongo transaction).
 2. Register device: upsert by (userId, installId); if it is new and the user's active devices >= plan limit → 409 problem with `type` `/problems/device-limit` and the list of active devices (id, platform, model, lastSeenAt) so the app can offer removal. The 409 response also carries `pendingSignIn`: 32 random bytes (base64url), valid 5 minutes, single use, stored only as its SHA-256 in `pending_sign_ins` with the user id, plan and the new device's info.
    - `POST /v1/auth/complete {pendingSignIn, removeDeviceId}` (public, rate-limited like other sign-ins): look up by hash (unexpired) → check `removeDeviceId` is an active device of that user (else 404, pending kept) → atomically delete the pending document (`findAndRemove`; if already gone → 401 `/problems/invalid-pending-sign-in`) → revoke that device and its refresh tokens → register the new device → issue tokens. Same response as a normal sign-in.
 3. Issue tokens (below), update `lastSignInAt`, `lastSeenAt`.
