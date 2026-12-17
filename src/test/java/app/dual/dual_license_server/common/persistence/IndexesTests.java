@@ -36,6 +36,8 @@ class IndexesTests {
 	void lookupIndexes() {
 		assertIndex("identities", "userId", false, null);
 		assertIndex("refresh_tokens", "familyId", false, null);
+		assertIndex("linked_accounts", "userId_updatedAt", false, null);
+		assertIndex("site_failures", "domain_receivedAt", false, null);
 	}
 
 	@Test
@@ -45,6 +47,8 @@ class IndexesTests {
 			assertIndex(collection, "expiresAt_ttl", false, 0L);
 		}
 		assertIndex("user_activity_days", "firstSeenAt_ttl", false, 400L * 24 * 60 * 60);
+		assertIndex("linked_accounts", "deletedAt_ttl", false, 90L * 24 * 60 * 60);
+		assertIndex("site_failures", "receivedAt_ttl", false, 180L * 24 * 60 * 60);
 	}
 
 	@Test

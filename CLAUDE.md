@@ -23,7 +23,7 @@ End every task with a short list of the files changed and why. A file that chang
 
 ## Rules
 - Nothing on a request path may block: no `.block()`, `Thread.sleep`, blocking I/O. Wrap unavoidable blocking work in `Mono.fromCallable(...).subscribeOn(Schedulers.boundedElastic())` and say why in a comment.
-- Base package `app.dual.dual_license_server`; one sub-package per area: `auth`, `device`, `accounts`, `license`, `billing`, `user`, `notification`, `common`.
+- Base package `app.dual.dual_license_server`; one sub-package per area: `auth`, `device`, `linkedaccount`, `report`, `license`, `billing`, `user`, `notification`, `common`.
 - Layers: controllers only declare path, validation and OpenAPI annotations and make one service call; they never touch a repository. Request/response records live in `<area>/dto/request` and `<area>/dto/response`; entity → response mapping is a MapStruct mapper in `<area>/mapper` (no hand-written `new XxxResponse(entity.a(), ...)`).
 - Lombok: `@RequiredArgsConstructor` (with `final` fields) for beans, `@Slf4j` for loggers, `@Builder`/`@With` on records. Documents and DTOs stay records; no `@Data`.
 - Errors: add a value to `common/exception/ErrorCode` and throw `ApiException` (extra fields via `.with(...)`); `GlobalExceptionHandler` renders it. Never return internal exception messages.
@@ -31,11 +31,12 @@ End every task with a short list of the files changed and why. A file that chang
 - Indexes are declared on the documents and created at startup (`auto-index-creation: true`). This holds only while there is no live data: once the service is live with real users, schema and data changes go through versioned migrations again.
 - API under `/v1`, JSON, errors as RFC 9457 `ProblemDetail`.
 - Every user must sign in (Free included). Enforce plan limits (`max_accounts`, `max_devices`) on the server, never only in the app.
-- Never store or log passwords, OTP values, refresh tokens (store SHA-256 hashes only), cookies, chats or vault data. Encrypt account identifiers (phone number/username) with AES-256-GCM before saving.
+- Never store or log passwords, OTP values, refresh tokens (store SHA-256 hashes only), cookies, chats or vault data. Encrypt account identifiers (phone number/username) with AES-256-GCM before saving (`common/security/DataCipher`, key `app.data-key`).
 - Secrets (Mongo URI, signing key, data key, RevenueCat and Razorpay keys, webhook secrets) come from environment/secret manager. Never commit them; never put them in `application.yaml`.
 - Webhooks (RevenueCat, Razorpay): verify signature on the raw body first, store the event by its provider ID (idempotent), then process.
 - Plans: free = 2 accounts, plus = 4 (₹50), pro = unlimited (₹149). Devices: free 1, plus and pro unlimited (`max-devices: -1`). Limits live in `app.plans.<code>` (`max-devices`, `max-linked-accounts`, `desktop`, `sync`, `login-sync`; -1 = unlimited) until a `plans` collection exists. Plan codes `free`, `plus`, `pro` match RevenueCat entitlement IDs.
 - Licenses (`license` package): `POST /v1/licenses` signs an ES256 JWT with the access-token key and `kid`, header `typ: license+jwt` (the access-token decoder refuses that type), claims `iss sub did ed plan lim iat exp grace jti`; `app.license.valid-for` (7d) and `app.license.grace` (14d). `GET /.well-known/jwks.json` is public and serves only the public key.
+- Linked accounts (`linkedaccount` package, collection `linked_accounts`): `GET/PUT/DELETE /v1/linked-accounts`; create checks `max-linked-accounts` (409 `/problems/plan-limit` with `limit`), updates apply only with a higher `version`, deletes win (tombstones kept 90 days), another user's id is 404. Account deletion, when built, must also delete them.
 - Sign-in never creates a user: only an explicit `SIGN_UP` (email code, Google, Apple, or `/v1/auth/oauth/sign-up` with a `signUpToken`) does, and every user has an email and a `displayName` (trimmed, 1 to 80 characters; edit with `PATCH /v1/me`).
 
 ## Build phases (see docs/design.md)
@@ -56,6 +57,7 @@ Each secret lives in GitHub secrets (environment `production`). The Maven build 
 | `AUTH_CODE_PEPPER` | not needed | `APP_AUTH_CODE_PEPPER` | Random secret for hashing sign-in codes (e.g. `openssl rand -base64 32`) |
 | `AUTH_GOOGLE_CLIENT_IDS` | not needed | `APP_AUTH_GOOGLE_CLIENT_IDS` | Comma-separated Google OAuth client ids |
 | `AUTH_APPLE_AUDIENCES` | not needed | `APP_AUTH_APPLE_AUDIENCES` | Comma-separated Apple audiences (bundle id, service id) |
+| `DATA_KEY` | not needed | `APP_DATA_KEY` | AES-256 key for encrypting identifiers, base64 of 32 bytes (`openssl rand -base64 32`); random with a warning outside `prod` |
 | `CORS_ALLOWED_ORIGINS` | not needed | `APP_CORS_ALLOWED_ORIGINS` | Comma-separated browser origins allowed to call the API (optional; none under `prod` when unset; not a secret) |
 
 Generate a signing key (prints one line of JSON; pick a new `kid` per key, e.g. by date):

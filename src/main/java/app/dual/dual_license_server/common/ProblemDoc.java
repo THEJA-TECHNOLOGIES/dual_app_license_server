@@ -19,6 +19,7 @@ public record ProblemDoc(
 		@Schema(description = "Human-readable explanation of this occurrence.", example = "Your plan allows 1 device(s). Remove one to sign in here.") String detail,
 		@Schema(description = "Request path.", example = "/v1/auth/oauth/google") String instance,
 		@Schema(description = "`/problems/device-limit` only: devices the plan allows.", example = "1", nullable = true) Integer maxDevices,
+		@Schema(description = "`/problems/plan-limit` only: linked accounts the plan allows.", example = "2", nullable = true) Integer limit,
 		@Schema(description = "`/problems/device-limit` only: the user's active devices, to pick one to remove.", nullable = true) List<DeviceSummaryResponse> devices,
 		@Schema(description = "`/problems/device-limit` only: single-use value (5 minutes) for `POST /v1/auth/complete`.", example = "q3V1c2Vyc2lnbmlu...", nullable = true) String pendingSignIn,
 		@Schema(description = "`/problems/account-not-found` from a Google/Apple `SIGN_IN` only: single-use value (10 minutes) for `POST /v1/auth/oauth/sign-up`.", example = "Zk8pQ2v1c2lnbnVw...", nullable = true) String signUpToken,

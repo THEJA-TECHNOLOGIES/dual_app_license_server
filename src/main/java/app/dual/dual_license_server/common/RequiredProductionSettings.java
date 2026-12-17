@@ -25,7 +25,8 @@ public class RequiredProductionSettings implements EnvironmentPostProcessor, Ord
 			new Setting("app.jwt.signing-key", "APP_JWT_SIGNING_KEY"),
 			new Setting("app.auth.code-pepper", "APP_AUTH_CODE_PEPPER"),
 			new Setting("app.auth.google.client-ids", "APP_AUTH_GOOGLE_CLIENT_IDS"),
-			new Setting("app.auth.apple.audiences", "APP_AUTH_APPLE_AUDIENCES"));
+			new Setting("app.auth.apple.audiences", "APP_AUTH_APPLE_AUDIENCES"),
+			new Setting("app.data-key", "APP_DATA_KEY"));
 
 	@Override
 	public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {

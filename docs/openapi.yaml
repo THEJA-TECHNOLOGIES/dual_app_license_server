@@ -16,6 +16,13 @@ tags:
   name: Devices
 - description: The signed-in user.
   name: Me
+- description: "Reports from the apps, such as websites that fail to load in Dual\
+    \ App."
+  name: Reports
+- description: "The user's synced list of logins inside Dual App (label, type, identifier,\
+    \ domain, color, order). Never passwords, cookies or chats. Writes: 600 per hour\
+    \ per user."
+  name: Linked accounts
 - description: "Sign-in and sign-up (email code, Google, Apple), finishing a sign-in\
     \ at the device limit, refresh and logout. Every sign-in returns the same token\
     \ pair; a 409 `/problems/device-limit` means: pick a device to remove and call\
@@ -558,6 +565,218 @@ paths:
       summary: Issue a license for this device
       tags:
       - Licenses
+  /v1/linked-accounts:
+    delete:
+      description: "Removes every linked account of the user from the server, for\
+        \ when sync is turned off in the app. Local copies are untouched."
+      operationId: deleteAllLinkedAccounts
+      responses:
+        "204":
+          description: Deleted.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Missing or invalid access token, removed device or disabled\
+            \ account (`about:blank`)."
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      security:
+      - bearer-jwt: []
+      summary: Delete all linked accounts
+      tags:
+      - Linked accounts
+    get:
+      description: "Without `since`: the live list by `order`, `full: true`. With\
+        \ `since` (the last `serverTime`): everything changed since then, deleted\
+        \ items as tombstones, `full: false`; if `since` is older than 90 days, the\
+        \ live list with `full: true`."
+      operationId: listLinkedAccounts
+      parameters:
+      - description: The `serverTime` of the last sync.
+        example: 2026-12-17T10:00:00Z
+        in: query
+        name: since
+        required: false
+        schema:
+          type: string
+          format: date-time
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkedAccountList"
+          description: Items and the `serverTime` for the next sync.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`since` is not an ISO-8601 instant (`about:blank`).'
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Missing or invalid access token, removed device or disabled\
+            \ account (`about:blank`)."
+      security:
+      - bearer-jwt: []
+      summary: List or sync linked accounts
+      tags:
+      - Linked accounts
+  /v1/linked-accounts/order:
+    put:
+      description: Sets `order` of the user's own items and raises `version` on each
+        one whose order changed; unknown ids are ignored.
+      operationId: reorderLinkedAccounts
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/LinkedAccountOrder"
+        required: true
+      responses:
+        "204":
+          description: Saved.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Invalid body (`about:blank`).
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Missing or invalid access token, removed device or disabled\
+            \ account (`about:blank`)."
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      security:
+      - bearer-jwt: []
+      summary: Set the order
+      tags:
+      - Linked accounts
+  /v1/linked-accounts/{id}:
+    delete:
+      description: Marks it deleted (other devices see a tombstone for 90 days). Deleting
+        again is a no-op.
+      operationId: deleteLinkedAccount
+      parameters:
+      - description: The item's id.
+        example: 0f8b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: Deleted.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Missing or invalid access token, removed device or disabled\
+            \ account (`about:blank`)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/linked-account-not-found`: not an item of this\
+            \ user."
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      security:
+      - bearer-jwt: []
+      summary: Delete a linked account
+      tags:
+      - Linked accounts
+    put:
+      description: "New id: created unless the plan's limit is reached (409). Existing\
+        \ id: updated only if `version` is greater than the stored one; otherwise\
+        \ the stored item is returned unchanged for the app to adopt. A deleted item\
+        \ is returned as its tombstone and stays deleted."
+      operationId: putLinkedAccount
+      parameters:
+      - description: The app's UUID for this item.
+        example: 0f8b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LinkedAccountWrite"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkedAccount"
+          description: The item as stored now.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid body or id, with field errors (`about:blank`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Missing or invalid access token, removed device or disabled\
+            \ account (`about:blank`)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/linked-account-not-found`: the id belongs to another\
+            \ user."
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/plan-limit` (with `limit`): the plan's linked-account\
+            \ limit is reached."
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      security:
+      - bearer-jwt: []
+      summary: Create or update a linked account
+      tags:
+      - Linked accounts
   /v1/me:
     get:
       description: "Returns the user's id, email and plan code."
@@ -617,6 +836,45 @@ paths:
       summary: Change the signed-in user's name
       tags:
       - Me
+  /v1/reports/site-failures:
+    post:
+      description: "1 to 50 reports per call; domains are bare lower-case hosts. Limit:\
+        \ 100 calls per hour per device."
+      operationId: reportSiteFailures
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SiteFailures"
+        required: true
+      responses:
+        "202":
+          description: Accepted.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid body, with field errors such as `reports[0].domain`\
+            \ (`about:blank`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Missing or invalid access token, removed device or disabled\
+            \ account (`about:blank`)."
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      security:
+      - bearer-jwt: []
+      summary: Report sites that failed to load
+      tags:
+      - Reports
 components:
   schemas:
     CompleteRequest:
@@ -899,6 +1157,169 @@ components:
         sync:
           type: boolean
           example: true
+    LinkedAccount:
+      type: object
+      description: "A linked account. A deleted one (tombstone) has only `id`, `version`\
+        \ and `deletedAt`; its other fields are null."
+      properties:
+        color:
+          type:
+          - string
+          - "null"
+          example: "#25D366"
+        createdAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+          example: 2026-12-17T10:00:00Z
+        deletedAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+          description: Set when deleted.
+          example: 2026-12-18T09:00:00Z
+        domain:
+          type:
+          - string
+          - "null"
+          example: mail.example.com
+        id:
+          type: string
+          example: 0f8b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d
+        identifier:
+          type:
+          - string
+          - "null"
+          description: "Phone number or username, decrypted for its owner."
+          example: "+919876543210"
+        label:
+          type:
+          - string
+          - "null"
+          example: Work WhatsApp
+        order:
+          type:
+          - integer
+          - "null"
+          format: int32
+          example: 0
+        type:
+          type:
+          - string
+          - "null"
+          enum:
+          - WHATSAPP
+          - INSTAGRAM
+          - FACEBOOK
+          - TELEGRAM
+          - CUSTOM
+          example: WHATSAPP
+        updatedAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+          example: 2026-12-17T10:00:00Z
+        version:
+          type: integer
+          format: int64
+          example: 3
+    LinkedAccountList:
+      type: object
+      description: "The full live list, or the changes since `since` (tombstones included)."
+      properties:
+        full:
+          type: boolean
+          description: "True when `items` is the whole live list (no `since`, or `since`\
+            \ older than 90 days): replace the local list. False: apply `items` as\
+            \ changes."
+          example: false
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/LinkedAccount"
+        serverTime:
+          type: string
+          format: date-time
+          description: Send as `since` on the next sync.
+          example: 2026-12-17T10:00:00Z
+    LinkedAccountOrder:
+      type: object
+      description: One item's position in the list.
+      properties:
+        id:
+          type: string
+          example: 0f8b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d
+          minLength: 1
+        order:
+          type: integer
+          format: int32
+          example: 0
+      required:
+      - id
+      - order
+    LinkedAccountWrite:
+      type: object
+      description: A linked account as the app has it. Applied only when `version`
+        is greater than the server's.
+      properties:
+        color:
+          type:
+          - string
+          - "null"
+          description: '`#RRGGBB`.'
+          example: "#25D366"
+          pattern: "^#[0-9A-Fa-f]{6}$"
+        domain:
+          type:
+          - string
+          - "null"
+          description: "`CUSTOM` only, and required there: lower-case host, no scheme\
+            \ or path."
+          example: mail.example.com
+          maxLength: 253
+          minLength: 0
+          pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+        identifier:
+          type:
+          - string
+          - "null"
+          description: Phone number or username; stored encrypted.
+          example: "+919876543210"
+          maxLength: 100
+          minLength: 0
+        label:
+          type: string
+          description: "Trimmed, 1 to 60 characters."
+          example: Work WhatsApp
+          maxLength: 200
+          minLength: 0
+        order:
+          type: integer
+          format: int32
+          example: 0
+        type:
+          type: string
+          enum:
+          - WHATSAPP
+          - INSTAGRAM
+          - FACEBOOK
+          - TELEGRAM
+          - CUSTOM
+          example: WHATSAPP
+        version:
+          type: integer
+          format: int64
+          description: The app's version of this item; raise it on every change.
+          example: 3
+          minimum: 0
+      required:
+      - label
+      - order
+      - type
+      - version
     Me:
       type: object
       description: The signed-in user's profile.
@@ -964,6 +1385,13 @@ components:
           type: string
           description: Request path.
           example: /v1/auth/oauth/google
+        limit:
+          type:
+          - integer
+          - "null"
+          format: int32
+          description: "`/problems/plan-limit` only: linked accounts the plan allows."
+          example: 2
         maxDevices:
           type:
           - integer
@@ -1063,6 +1491,96 @@ components:
           type: string
           description: "`free`, `plus` or `pro`."
           example: free
+    SiteFailureReport:
+      type: object
+      description: "One website that failed to load. Only the host is sent, never\
+        \ a path, query or page content."
+      properties:
+        appVersion:
+          type: string
+          example: 3.0.0
+          maxLength: 32
+          minLength: 0
+        domain:
+          type: string
+          description: Lower-case host only.
+          example: mail.example.com
+          maxLength: 253
+          minLength: 0
+          pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+        engineVersion:
+          type:
+          - string
+          - "null"
+          description: Web engine version.
+          example: 131.0.6778.39
+          maxLength: 64
+          minLength: 0
+        errorCode:
+          type:
+          - string
+          - "null"
+          description: "Engine or HTTP error code, if any."
+          example: ERR_CONNECTION_RESET
+          maxLength: 64
+          minLength: 0
+        kind:
+          type: string
+          enum:
+          - RENDER_CRASH
+          - LOAD_ERROR
+          - BLANK_PAGE
+          - SCRIPT_ERRORS
+          - UNSUPPORTED_BROWSER
+          - RELOAD_LOOP
+          example: BLANK_PAGE
+        occurredAt:
+          type: string
+          format: date-time
+          example: 2026-12-17T09:58:00Z
+        osVersion:
+          type: string
+          example: "15"
+          maxLength: 32
+          minLength: 0
+        platform:
+          type: string
+          enum:
+          - ANDROID
+          - IOS
+          - MACOS
+          - WINDOWS
+          example: ANDROID
+        type:
+          type: string
+          enum:
+          - WHATSAPP
+          - INSTAGRAM
+          - FACEBOOK
+          - TELEGRAM
+          - CUSTOM
+          example: CUSTOM
+      required:
+      - appVersion
+      - domain
+      - kind
+      - occurredAt
+      - osVersion
+      - platform
+      - type
+    SiteFailures:
+      type: object
+      description: A batch of site failure reports.
+      properties:
+        reports:
+          type: array
+          description: 1 to 50 reports.
+          items:
+            $ref: "#/components/schemas/SiteFailureReport"
+          maxItems: 50
+          minItems: 1
+      required:
+      - reports
     SocialSignUpRequest:
       type: object
       description: Creates the account offered by a 404 `/problems/account-not-found`

@@ -133,7 +133,7 @@ The app unlocks features from a signed license token, not from a live server cal
 
 **Plans and entitlements.** A plan is a named bundle of entitlements. The app checks entitlements, never plan names or prices, so plans can change without an app update. Prices below are India launch prices and may change; the Play Store and App Store set local prices in other countries, not our server.
 
-| Plan | Price (India) | max\_accounts | sync | desktop | login sync | max\_devices |
+| Plan | Price (India) | maxLinkedAccounts | sync | desktop | login sync | max\_devices |
 | --- | --- | --- | --- | --- | --- | --- |
 | Free | ₹0 | 2 | yes | yes | no | 1 |
 | Plus | ₹50 per month (period to confirm) | 4 | yes | yes | yes | unlimited |
@@ -188,31 +188,31 @@ When a signed-in user adds an account, the app saves it locally and sends a smal
 
 | Field | Example | Notes |
 | --- | --- | --- |
-| accountId | UUID made by the app | Same ID on every device |
-| label | "Work WhatsApp" | The name the user typed |
-| identifier | +91 98xxxxxx10, or a username | Encrypted on the server (below) |
-| type | whatsapp, instagram, facebook, telegram, custom | From the Add account picker |
-| domain | example.com | Only for custom type |
-| color, order | #064734, 2 | So the list looks the same everywhere |
+| id | UUID made by the app | Same ID on every device |
+| label | "Work WhatsApp" | The name the user typed (trimmed, 1 to 60 characters) |
+| identifier | +91 98xxxxxx10, or a username | Optional; encrypted on the server (below) |
+| type | WHATSAPP, INSTAGRAM, FACEBOOK, TELEGRAM, CUSTOM | From the Add account picker |
+| domain | example.com | Required for CUSTOM, refused for other types; lower-case host only (max 253) |
+| color, order | #064734, 2 | So the list looks the same everywhere; color optional, `#RRGGBB` |
 | createdAt, updatedAt, version | timestamps, number | Conflict handling |
-| deletedAt | timestamp or empty | Soft delete so removals reach other devices |
+| deletedAt | timestamp or empty | Soft delete so removals reach other devices; the tombstone is removed 90 days later |
 
 **Not saved, ever:** passwords, OTPs, cookies, web-view sessions, chats, contacts, vault media.
 
 **Flow**
 
-1. Add account on device A → saved locally at once → `PUT /v1/accounts/{accountId}` in the background (retried when back online).
-2. The server checks the plan's `max_accounts` before saving; over the limit returns `403` with the limit, and the app shows the upgrade sheet.
-3. Sign in on device B → `GET /v1/accounts` → the list appears with each account marked "Log in needed".
-4. On each app open (and when returning to the app) the app calls `GET /v1/accounts?since=<last sync time>` to pick up changes from other devices.
-5. Conflicts: the higher `version` wins; equal versions use the later `updatedAt`. Deletes win over edits.
-6. Downgrade (Pro to Plus): nothing is deleted. The first 4 accounts by order stay usable; the rest show as locked until the user upgrades or removes some.
+1. Add account on device A → saved locally at once → `PUT /v1/linked-accounts/{id}` in the background (retried when back online).
+2. Creating a new id checks the plan's `max-linked-accounts` against the user's live items; over the limit returns `409` `/problems/plan-limit` with `limit`, and the app shows the upgrade sheet. The limit applies only to creating.
+3. Sign in on device B → `GET /v1/linked-accounts` → the live list by `order` (`full: true`) appears with each account marked "Log in needed".
+4. On each app open (and when returning to the app) the app calls `GET /v1/linked-accounts?since=<serverTime of the last sync>` to pick up changes from other devices, deleted items included as `{id, version, deletedAt}` (`full: false`). A `since` older than 90 days (tombstones may be gone) returns the full live list with `full: true`.
+5. Conflicts: an update applies only if its `version` is greater than the stored one; otherwise the server returns its stored copy unchanged and the app adopts it. Deletes win: a deleted item is returned as its tombstone and never comes back. `DELETE /v1/linked-accounts/{id}` sets `deletedAt` and raises `version`; `PUT /v1/linked-accounts/order` sets positions. Another user's id is always `404`. Writes: 600 per hour per user.
+6. Downgrade (Pro to Plus): nothing is deleted and existing items can still be updated. The first 4 accounts by order stay usable; the rest show as locked until the user upgrades or removes some.
 
-**Privacy of phone numbers.** The identifier is encrypted with AES-256-GCM in the server before it reaches MongoDB (MongoDB's Queryable Encryption is an alternative). A settings switch, "Sync account list", is on by default for signed-in users and can be turned off, which deletes the server copy.
+**Privacy of phone numbers.** The identifier is encrypted with AES-256-GCM in the server before it reaches MongoDB, with a random 12-byte IV per value, stored as `v1:` + base64(iv + ciphertext + tag) so the key can be rotated later; the API returns it decrypted only to its owner. The key is `app.data-key` (env `APP_DATA_KEY`, base64 of 32 bytes); under `prod` a missing key stops startup. A settings switch, "Sync linked accounts", is on by default for signed-in users and can be turned off, which deletes the server copy (`DELETE /v1/linked-accounts`). Account deletion (not built yet) must also delete the user's linked accounts.
 
 ## Data model
 
-The MongoDB collections below hold everything the server knows: users and their sign-in identities, devices, refresh tokens, synced accounts, plans, subscriptions, billing events, licenses, daily activity, and short-lived sign-in data (codes, rate limits, pending sign-ins, sign-up tokens). IDs are UUIDv7 strings (time-ordered), times are UTC.
+The MongoDB collections below hold everything the server knows: users and their sign-in identities, devices, refresh tokens, synced linked accounts, site failure reports, plans, subscriptions, billing events, licenses, daily activity, and short-lived sign-in data (codes, rate limits, pending sign-ins, sign-up tokens). IDs are UUIDv7 strings (time-ordered), times are UTC.
 
 | Collection | Key fields | Indexes and notes |
 | --- | --- | --- |
@@ -220,7 +220,8 @@ The MongoDB collections below hold everything the server knows: users and their 
 | identities | \_id, userId, provider (email, google, apple), providerSubject | Unique on provider + providerSubject |
 | devices | \_id, userId, installId, platform, model, appVersion, osVersion, lastSeenAt, revokedAt | Counts toward max\_devices when not revoked |
 | refresh\_tokens | \_id, deviceId, familyId, tokenHash, expiresAt, usedAt, revokedAt | TTL index on expiresAt |
-| accounts | \_id (accountId), userId, label, identifierEnc, type, domain, color, order, version, updatedAt, deletedAt | Index on userId + updatedAt for `since` queries |
+| linked\_accounts | \_id (the app's UUID), userId, label, type, identifierEnc, domain, color, order, version, createdAt, updatedAt, deletedAt | Index on userId + updatedAt for `since` queries; TTL 90 days on deletedAt (tombstones only) |
+| site\_failures | \_id, userId, deviceId, type, domain, kind, errorCode, platform, osVersion, appVersion, engineVersion, occurredAt, receivedAt | Index on domain + receivedAt; TTL 180 days on receivedAt |
 | plans | \_id (free, plus, pro), name, entitlements, active | Edited without an app release |
 | subscriptions | \_id, userId, source (revenuecat, razorpay), externalId, planCode, status, currentPeriodEnd, autoRenew | One per purchase chain |
 | billing\_events | \_id (provider event ID), source, type, payload, receivedAt, processedAt | Unique \_id makes webhooks idempotent |
@@ -245,10 +246,12 @@ All routes are versioned under `/v1`, JSON over HTTPS, errors as RFC 9457 proble
 | DELETE /v1/me | access token | Delete account and all synced data |
 | GET /v1/devices | access token | List devices |
 | DELETE /v1/devices/{id} | access token | Remove a device, free a slot |
-| GET /v1/accounts?since= | access token | Synced account list, or changes since a time |
-| PUT /v1/accounts/{accountId} | access token | Add or update one account (checks max\_accounts) |
-| DELETE /v1/accounts/{accountId} | access token | Remove one account (soft delete) |
-| PUT /v1/accounts/order | access token | Save the list order |
+| GET /v1/linked-accounts?since= | access token | Live linked-account list, or changes (with tombstones) since a time |
+| PUT /v1/linked-accounts/{id} | access token | Add (checks max-linked-accounts) or update one linked account |
+| DELETE /v1/linked-accounts/{id} | access token | Remove one linked account (soft delete) |
+| PUT /v1/linked-accounts/order | access token | Save the list order |
+| DELETE /v1/linked-accounts | access token | Delete the server copy (sync turned off) |
+| POST /v1/reports/site-failures | access token, 100/h per device | Report websites that fail to load in Dual App (1 to 50 per call) |
 | POST /v1/licenses | access token, 60/h per device | Issue (or renew) the license for this device |
 | POST /v1/billing/sync | access token | Ask the server to re-check RevenueCat after a purchase or restore |
 | POST /v1/billing/razorpay/subscriptions | access token | Create a Razorpay subscription for desktop/web checkout |
@@ -298,7 +301,7 @@ A licensing check that runs on the user's device can always be cracked by a dete
 - **Server-side limits:** account counts and device counts are enforced on the server, not only in the app.
 - **Genuine app:** Play Integrity and App Attest at sign-in and activation (see How the apps trust tokens and users).
 - **Abuse limits:** TTL-based counters on code sends, sign-in attempts and activations per user and IP.
-- **Data protection:** phone numbers and usernames in the account list are encrypted (AES-256-GCM) before storage; the data key comes from the same secret manager.
+- **Data protection:** phone numbers and usernames in the linked-account list are encrypted (AES-256-GCM) before storage; the data key (`APP_DATA_KEY`) comes from the same secret manager.
 - **Privacy law:** account deletion removes all personal data within 30 days (store policy and India's DPDP Act).
 - **Transport:** HTTPS only, HSTS, certificate pinning in the apps for the API host.
 
@@ -314,7 +317,8 @@ dual-license-server/
   src/main/java/app/dual/dual_license_server/
     auth/        email codes, Google/Apple sign-in, tokens
     device/      device registration and limits
-    accounts/    synced account list, encryption of identifiers
+    linkedaccount/  synced linked-account list (identifiers encrypted by common/security/DataCipher)
+    report/      site failure reports from the apps
     license/     plans, entitlements, token signing, JWKS
     billing/     RevenueCat and Razorpay clients and webhooks
     user/        profile, deletion
@@ -332,7 +336,7 @@ dual-license-server/
 1. **Skeleton:** Maven project on Boot 4.2, MongoDB, Docker image, GitHub Actions CI, health checks.
 2. **Auth and devices:** email code, Google and Apple sign-in, refresh rotation, device list.
 3. **Licenses:** plan limits, token signing, `POST /v1/licenses`, JWKS; license check in the apps.
-4. **Account sync:** accounts API with plan limits and encryption; sync in the apps.
+4. **Linked accounts:** linked-accounts API with plan limits and encryption; sync in the apps.
 5. **Billing:** RevenueCat sync and webhooks, then Razorpay checkout and webhooks.
 6. **Launch:** account deletion, monitoring, load test, website copy update.
 

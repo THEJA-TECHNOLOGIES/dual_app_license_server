@@ -43,6 +43,12 @@ public enum ErrorCode {
 			"Your plan's device limit is reached. Remove a device to sign in here."),
 	DEVICE_NOT_FOUND(HttpStatus.NOT_FOUND, "/problems/device-not-found", "Device not found", "No such device on your account."),
 
+	// Linked accounts
+	PLAN_LIMIT(HttpStatus.CONFLICT, "/problems/plan-limit", "Plan limit reached",
+			"Your plan's linked-account limit is reached. Upgrade or remove one to add another."),
+	LINKED_ACCOUNT_NOT_FOUND(HttpStatus.NOT_FOUND, "/problems/linked-account-not-found", "Linked account not found",
+			"No such linked account on your account."),
+
 	// Abuse protection
 	EMAIL_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "/problems/email-unavailable", "Email unavailable",
 			"The code could not be sent. Try again in a moment."),
