@@ -10,8 +10,10 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
 import org.springframework.security.config.web.server.ServerHttpSecurity;
+import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.BadJwtException;
+import org.springframework.security.oauth2.jwt.JwtTypeValidator;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusReactiveJwtDecoder;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
@@ -83,7 +85,9 @@ public class SecurityConfig {
 			.withJwkSource(_ -> Flux.just(keys.publicJwk()))
 			.jwsAlgorithm(SignatureAlgorithm.ES256)
 			.build();
-		signatureAndClaims.setJwtValidator(JwtValidators.createDefaultWithIssuer(properties.issuer()));
+		// typ must be JWT: a license (typ license+jwt) is signed with the same key but is not an access token.
+		signatureAndClaims.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
+				JwtValidators.createDefaultWithIssuer(properties.issuer()), JwtTypeValidator.jwt()));
 		return token -> signatureAndClaims.decode(token)
 			.flatMap(jwt -> devices.findById(String.valueOf(jwt.getClaimAsString("did")))
 				.filter(device -> device.isActive() && device.userId().equals(jwt.getSubject()))

@@ -13,6 +13,7 @@ import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.common.Ids;
+import app.dual.dual_license_server.common.PlanProperties;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.user.dto.response.MeResponse;
@@ -36,18 +37,20 @@ public class UserService {
 
 	private final UserMapper mapper;
 
+	private final PlanProperties plans;
+
 	private final Clock clock;
 
 	/** {@code GET /v1/me}: the access-token check already confirmed the user exists and is active. */
 	public Mono<MeResponse> me(String userId) {
-		return this.users.findById(userId).map(this.mapper::toMe);
+		return this.users.findById(userId).map(this::toMe);
 	}
 
 	/** {@code PATCH /v1/me}: saves the trimmed display name, or 400 if it breaks the name rules. */
 	public Mono<MeResponse> updateDisplayName(String userId, String displayName) {
 		return Mono.fromCallable(() -> requireDisplayName(displayName))
 			.flatMap(name -> this.users.findById(userId).flatMap(user -> this.users.save(user.withDisplayName(name))))
-			.map(this.mapper::toMe);
+			.map(this::toMe);
 	}
 
 	public Mono<User> findById(String userId) {
@@ -132,6 +135,10 @@ public class UserService {
 	/** Errors with 403 {@code /problems/account-disabled} unless the user is active. */
 	public static Mono<User> requireActive(User user) {
 		return user.isActive() ? Mono.just(user) : Mono.error(new ApiException(ErrorCode.ACCOUNT_DISABLED));
+	}
+
+	private MeResponse toMe(User user) {
+		return this.mapper.toMe(user, this.plans.limits(user.planCode()));
 	}
 
 	private Mono<User> findByIdentity(SignInIdentity identity) {

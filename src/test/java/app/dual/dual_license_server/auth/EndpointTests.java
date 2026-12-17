@@ -189,7 +189,24 @@ class EndpointTests {
 			.jsonPath("$.email").isEqualTo(s.email())
 			.jsonPath("$.planCode").isEqualTo("free")
 			.jsonPath("$.displayName").isEqualTo(AuthTestSupport.GOOGLE_NAME)
-			.jsonPath("$.edition").isEqualTo("PERSONAL");
+			.jsonPath("$.edition").isEqualTo("PERSONAL")
+			.jsonPath("$.limits.linkedAccounts").isEqualTo(2)
+			.jsonPath("$.limits.devices").isEqualTo(2) // this class sets app.plans.free.max-devices=2
+			.jsonPath("$.limits.desktop").isEqualTo(true)
+			.jsonPath("$.limits.sync").isEqualTo(true)
+			.jsonPath("$.limits.loginSync").isEqualTo(false);
+	}
+
+	@Test
+	void meWithAnUnknownPlanCodeShowsFreeLimits() {
+		Session s = signIn();
+		this.users.save(this.users.findById(s.userId()).block().withPlanCode("gold")).block();
+		get("/v1/me", s.access()).expectStatus().isOk()
+			.expectBody()
+			.jsonPath("$.planCode").isEqualTo("gold")
+			.jsonPath("$.limits.linkedAccounts").isEqualTo(2)
+			.jsonPath("$.limits.devices").isEqualTo(2) // this class sets app.plans.free.max-devices=2
+			.jsonPath("$.limits.loginSync").isEqualTo(false);
 	}
 
 	@Test

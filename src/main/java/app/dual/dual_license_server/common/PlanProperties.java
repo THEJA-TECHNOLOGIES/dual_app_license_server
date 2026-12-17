@@ -13,19 +13,24 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 @ConfigurationProperties("app")
 public record PlanProperties(@DefaultValue Map<String, Plan> plans) {
 
-	/** A {@code max-devices} value meaning "no limit". */
+	/** A {@code max-devices} or {@code max-linked-accounts} value meaning "no limit". */
 	public static final int UNLIMITED = -1;
 
-	public record Plan(int maxDevices) {
+	public record Plan(int maxDevices, int maxLinkedAccounts, boolean desktop, boolean sync, boolean loginSync) {
 	}
 
-	/** Device limit for a plan, or {@value #UNLIMITED}; an unknown plan code gets the {@code free} limit. */
-	public int maxDevices(String planCode) {
+	/** Limits of a plan; an unknown plan code gets the {@code free} limits. */
+	public Plan limits(String planCode) {
 		Plan plan = this.plans.getOrDefault(planCode, this.plans.get("free"));
 		if (plan == null) {
 			throw new IllegalStateException("No limits configured for plan '" + planCode + "' or 'free'");
 		}
-		return plan.maxDevices();
+		return plan;
+	}
+
+	/** Device limit for a plan, or {@value #UNLIMITED}; an unknown plan code gets the {@code free} limit. */
+	public int maxDevices(String planCode) {
+		return limits(planCode).maxDevices();
 	}
 
 	public boolean hasUnlimitedDevices(String planCode) {

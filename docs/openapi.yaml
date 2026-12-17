@@ -8,6 +8,9 @@ info:
 servers:
 - url: /
 tags:
+- description: "Signed licenses for offline feature checks, and the public key set\
+    \ that verifies them."
+  name: Licenses
 - description: The signed-in user's devices. Each plan allows a number of active devices
     (free 1; plus and pro unlimited).
   name: Devices
@@ -19,6 +22,22 @@ tags:
     \ `/v1/auth/complete`."
   name: Auth
 paths:
+  /.well-known/jwks.json:
+    get:
+      description: "Public JWK of the key that signs licenses and access tokens, chosen\
+        \ by `kid`. No token needed; cacheable for an hour."
+      operationId: jwks
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: "`{\"keys\": [ ... ]}` with public keys only."
+      summary: Public signing keys (JWKS)
+      tags:
+      - Licenses
   /v1/auth/complete:
     post:
       description: "After a 409 `/problems/device-limit`: revokes the chosen device\
@@ -507,6 +526,38 @@ paths:
       summary: Remove a device
       tags:
       - Devices
+  /v1/licenses:
+    post:
+      description: "Signs a license for the calling user and device with the user's\
+        \ current plan and edition (from the server, not the access token). The app\
+        \ calls it after sign-in and then once a day when online. Limit: 60 per hour\
+        \ per device."
+      operationId: issue
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/License"
+          description: The license and its main claims.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Missing or invalid access token, removed device or disabled\
+            \ account (`about:blank`)."
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      security:
+      - bearer-jwt: []
+      summary: Issue a license for this device
+      tags:
+      - Licenses
   /v1/me:
     get:
       description: "Returns the user's id, email and plan code."
@@ -794,6 +845,60 @@ components:
       - device
       - idToken
       - intent
+    License:
+      type: object
+      description: "A signed license for this device, plus its main claims for convenience.\
+        \ The app verifies `license` itself."
+      properties:
+        expiresAt:
+          type: string
+          format: date-time
+          description: The token's `exp`.
+          example: 2026-12-24T10:00:00Z
+        graceUntil:
+          type: string
+          format: date-time
+          description: "The token's `grace`: after `exp` and before this, the plan\
+            \ still applies with a renew banner."
+          example: 2027-01-07T10:00:00Z
+        license:
+          type: string
+          description: "ES256 JWT, header `typ: license+jwt`. Claims: iss, sub, did,\
+            \ ed, plan, lim, iat, exp, grace, jti."
+          example: eyJ0eXAiOiJsaWNlbnNlK2p3dCIsImtpZCI6IjIwMjYtMTIta2EiLCJhbGciOiJFUzI1NiJ9...
+        limits:
+          $ref: "#/components/schemas/Limits"
+        plan:
+          type: string
+          description: "`free`, `plus` or `pro`."
+          example: free
+        serverTime:
+          type: string
+          format: date-time
+          description: "Server time when issued, so the app can notice a clock set\
+            \ backwards."
+          example: 2026-12-17T10:00:00Z
+    Limits:
+      type: object
+      description: What the plan allows. -1 means unlimited.
+      properties:
+        desktop:
+          type: boolean
+          example: true
+        devices:
+          type: integer
+          format: int32
+          example: 1
+        linkedAccounts:
+          type: integer
+          format: int32
+          example: 2
+        loginSync:
+          type: boolean
+          example: false
+        sync:
+          type: boolean
+          example: true
     Me:
       type: object
       description: The signed-in user's profile.
@@ -823,6 +928,9 @@ components:
         id:
           type: string
           example: 01936f39-0c1d-7a2b-8c3d-4e5f60718293
+        limits:
+          $ref: "#/components/schemas/Limits"
+          description: What the plan allows (as in the license's `lim`).
         planCode:
           type: string
           description: "`free`, `plus` or `pro`."

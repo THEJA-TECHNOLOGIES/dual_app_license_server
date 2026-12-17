@@ -133,26 +133,30 @@ The app unlocks features from a signed license token, not from a live server cal
 
 **Plans and entitlements.** A plan is a named bundle of entitlements. The app checks entitlements, never plan names or prices, so plans can change without an app update. Prices below are India launch prices and may change; the Play Store and App Store set local prices in other countries, not our server.
 
-| Plan | Price (India) | max\_accounts | sync | desktop | max\_devices |
-| --- | --- | --- | --- | --- | --- |
-| Free | ₹0 | 2 | yes | open question | 1 |
-| Plus | ₹50 per month (period to confirm) | 4 | yes | open question | unlimited |
-| Pro | ₹149 per month (period to confirm) | unlimited | yes | yes | unlimited |
-| Lifetime (later) | to decide | unlimited | yes | yes | 3 |
+| Plan | Price (India) | max\_accounts | sync | desktop | login sync | max\_devices |
+| --- | --- | --- | --- | --- | --- | --- |
+| Free | ₹0 | 2 | yes | yes | no | 1 |
+| Plus | ₹50 per month (period to confirm) | 4 | yes | yes | yes | unlimited |
+| Pro | ₹149 per month (period to confirm) | unlimited | yes | yes | yes | unlimited |
+| Lifetime (later) | to decide | unlimited | yes | yes | to decide | 3 |
+
+Until plans move to a `plans` collection (with Theja Admin), these limits are configuration: `app.plans.<code>.max-devices`, `max-linked-accounts`, `desktop`, `sync`, `login-sync` (-1 = unlimited; an unknown plan code gets the free limits).
 
 The same plan codes (`free`, `plus`, `pro`) are the entitlement IDs in RevenueCat and the plan codes for Razorpay, so a purchase from any store maps to one plan.
 
 **The license token.** A compact JWT signed with ES256 by the server's private key (see Security). The app ships the public keys (and can refresh them from `/.well-known/jwks.json`) and verifies the signature locally. Claims:
 
-- `sub` user ID, `did` device ID, `plan`, `ent` (entitlements map), `iat`, `exp` = 7 days, `grace` = 14 days after `exp`, `kid` key ID.
+- Header: `alg` ES256, `typ` `license+jwt`, `kid` (the same key and `kid` as access tokens; the API refuses a `license+jwt` token as a bearer token).
+- Claims: `iss`, `sub` user ID, `did` device ID, `ed` edition, `plan`, `lim` (`linkedAccounts`, `devices` as numbers with -1 = unlimited; `desktop`, `sync`, `loginSync`), `iat`, `exp` = `iat` + `app.license.valid-for` (7 days), `grace` = `exp` + `app.license.grace` (14 days, epoch seconds), `jti`.
+- Every issued license is recorded in `licenses` for audit only (removed 90 days after `exp`); the app never asks the server whether a license is valid.
 
 **Lifecycle.**
 
-1. After sign-in or purchase the app calls `POST /v1/licenses/activate`; the server checks the device limit and returns a token.
-2. The app refreshes the token once a day when online (`POST /v1/licenses/refresh`).
+1. After sign-in or purchase the app calls `POST /v1/licenses` (access token, no body; the device limit was already checked at sign-in). The server uses the user's plan and edition from the database and returns `{license, plan, limits, expiresAt, graceUntil, serverTime}`; 60 calls per hour per device.
+2. The app calls the same endpoint once a day when online to renew the token.
 3. Offline, the token stays valid until `exp`, then shows a soft warning until `grace` ends, then falls back to Free features. Nothing is deleted; extra accounts become read-only or hidden until the license returns.
 4. When a subscription lapses or is refunded, the next refresh returns a Free token.
-5. Device limit reached: the server returns `409` with the list of devices so the user can remove one from the app.
+5. The device limit is enforced only at sign-in (409 `/problems/device-limit` there, listing devices to remove); the license call never returns 409.
 
 ## How the apps trust tokens and users
 
@@ -166,7 +170,7 @@ The app handles two tokens differently: it only carries the access token, but it
 2. Device: `did` must equal this install's device ID from secure storage.
 3. Time: `now` before `exp` = full plan; between `exp` and `grace` = plan plus a "connect to renew" banner; after `grace` = Free.
 4. Clock: if the device clock is earlier than the last server time the app saw, treat the token as expired.
-5. Apply entitlements: `max_accounts`, `sync`, `desktop`.
+5. Apply the limits in `lim`: `linkedAccounts`, `devices`, `desktop`, `sync`, `loginSync`.
 
 **Genuine user and genuine app (server side).**
 
@@ -245,13 +249,12 @@ All routes are versioned under `/v1`, JSON over HTTPS, errors as RFC 9457 proble
 | PUT /v1/accounts/{accountId} | access token | Add or update one account (checks max\_accounts) |
 | DELETE /v1/accounts/{accountId} | access token | Remove one account (soft delete) |
 | PUT /v1/accounts/order | access token | Save the list order |
-| POST /v1/licenses/activate | access token | Issue license for this device |
-| POST /v1/licenses/refresh | access token | Renew license token |
+| POST /v1/licenses | access token, 60/h per device | Issue (or renew) the license for this device |
 | POST /v1/billing/sync | access token | Ask the server to re-check RevenueCat after a purchase or restore |
 | POST /v1/billing/razorpay/subscriptions | access token | Create a Razorpay subscription for desktop/web checkout |
 | POST /v1/webhooks/revenuecat | authorization header + HMAC signature | Purchases, renewals, cancellations, refunds from both stores |
 | POST /v1/webhooks/razorpay | X-Razorpay-Signature (HMAC SHA256) | Web subscription events |
-| GET /.well-known/jwks.json | none | Public keys for license and access tokens |
+| GET /.well-known/jwks.json | none | Public keys for license and access tokens (`Cache-Control: public, max-age=3600`) |
 | GET /actuator/health | internal only | Health checks |
 
 ## Payments
@@ -328,7 +331,7 @@ dual-license-server/
 
 1. **Skeleton:** Maven project on Boot 4.2, MongoDB, Docker image, GitHub Actions CI, health checks.
 2. **Auth and devices:** email code, Google and Apple sign-in, refresh rotation, device list.
-3. **Licenses:** plans, token signing, activate and refresh, JWKS; license check in the apps.
+3. **Licenses:** plan limits, token signing, `POST /v1/licenses`, JWKS; license check in the apps.
 4. **Account sync:** accounts API with plan limits and encryption; sync in the apps.
 5. **Billing:** RevenueCat sync and webhooks, then Razorpay checkout and webhooks.
 6. **Launch:** account deletion, monitoring, load test, website copy update.
@@ -336,7 +339,7 @@ dual-license-server/
 **Open questions for you**
 
 - [ ] Plus and Pro billing period: monthly, yearly, or both (₹50 and ₹149 assumed monthly)
-- [ ] Does Free or Plus include the desktop app?
+- [x] Does Free or Plus include the desktop app? Yes: desktop is included in every plan.
 - [x] Device limit per plan: Free 1, Plus and Pro unlimited (`max-devices: -1`)
 - [ ] Existing users after the update: sign in at the next launch, or allow a few days' grace first?
 - [ ] Hosting for the server and MongoDB (MongoDB Atlas in Mumbai region, or a VPS)

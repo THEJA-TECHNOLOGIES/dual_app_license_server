@@ -43,18 +43,35 @@ management:
           include: readinessState,mongo
 
 app:
-  # Device limit per plan; -1 means unlimited.
+  # Limits per plan (also in licenses and /v1/me); -1 means unlimited.
   plans:
     free:
       max-devices: 1
+      max-linked-accounts: 2
+      desktop: true
+      sync: true
+      login-sync: false
     plus:
       max-devices: -1
+      max-linked-accounts: 4
+      desktop: true
+      sync: true
+      login-sync: true
     pro:
       max-devices: -1
+      max-linked-accounts: -1
+      desktop: true
+      sync: true
+      login-sync: true
+  # License token lifetime (exp) and offline grace after it (grace = exp + grace).
+  license:
+    valid-for: 7d
+    grace: 14d
   # Paths SecurityConfig opens. Health is always open; everything not listed needs a token.
   security:
     public-paths:
       - /v1/auth/**
+      - /.well-known/jwks.json
     # Need a token even though they match a public pattern.
     authenticated-paths:
       - method: POST
