@@ -6,6 +6,14 @@ spring:
   mongodb:
     representation:
       uuid: standard
+  mail:
+    subject: Dual App
+    host: webmail.genuinematch.io
+    port: 465
+    properties:
+      mail.smtp.auth: true
+      mail.smtp.starttls.enable: false
+      mail.smtp.ssl.enable: true
   data:
     mongodb:
       # Indexes are declared on the documents (@Indexed, @CompoundIndex, TTL, partial) and created
