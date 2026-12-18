@@ -43,13 +43,11 @@ public class LinkedAccountController {
 
 	private final LinkedAccountService linkedAccounts;
 
-	@Operation(summary = "List or sync linked accounts", description = "Without `since`: the live list by `order`, `full: true`. With `since` (the last `serverTime`): everything changed since then, deleted items as tombstones, `full: false`; if `since` is older than 90 days, the live list with `full: true`.")
+	@Operation(summary = "List or sync linked accounts", description = "Without `since`: the live list by `order`, `full: true`. With `since` (the last `serverTime`): everything changed since then, deleted items as tombstones, `full: false`; if `since` is older than 90 days, the live list with `full: true`. Business members get the linked accounts of the workspaces they can use, each with `workspaceId`, plus `workspaces`; the full list when their workspace access changed after `since`.")
 	@ApiResponse(responseCode = "200", description = "Items and the `serverTime` for the next sync.")
 	@ApiResponse(responseCode = "400", description = "`since` is not an ISO-8601 instant (`about:blank`).",
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token, removed device or disabled account (`about:blank`).",
-			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "403", description = "`/problems/personal-only`: Business users (their linked accounts come with workspaces).",
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@GetMapping
 	Mono<LinkedAccountListResponse> listLinkedAccounts(@AuthenticationPrincipal CurrentPrincipal principal,

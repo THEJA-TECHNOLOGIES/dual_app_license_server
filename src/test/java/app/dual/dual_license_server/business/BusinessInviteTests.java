@@ -60,7 +60,7 @@ class BusinessInviteTests extends BusinessTestBase {
 	@Test
 	void billingCannotInviteAndAdminCannotInviteAdmins() {
 		Session owner = ownerOf("business-pro", 10);
-		Session billing = member(owner, "BILLING");
+		Session billing = billing(owner);
 		Session admin = member(owner, "ADMIN");
 		invite(billing, List.of(randomEmail()), null).expectStatus().isForbidden()
 			.expectBody().jsonPath("$.type").isEqualTo("/problems/business-role-required");

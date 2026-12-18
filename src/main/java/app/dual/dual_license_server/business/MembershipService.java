@@ -2,6 +2,7 @@ package app.dual.dual_license_server.business;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.Set;
 
 import lombok.RequiredArgsConstructor;
@@ -12,6 +13,7 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.reactive.TransactionalOperator;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.business.dto.response.BusinessSummaryResponse;
@@ -39,6 +41,10 @@ public class MembershipService {
 	private final BusinessMemberRepository members;
 
 	private final BusinessInviteRepository invites;
+
+	private final WorkspaceRepository workspaces;
+
+	private final WorkspaceMemberRepository workspaceMembers;
 
 	private final UserRepository users;
 
@@ -90,8 +96,9 @@ public class MembershipService {
 	}
 
 	/**
-	 * Adds the member row, uses up the invite and, for an OWNER invite, records the Owner. Call
-	 * inside the transaction that saved the user.
+	 * Adds the member row and the invite's workspace roles (skipping workspaces archived or gone
+	 * meanwhile), uses up the invite and, for an OWNER invite, records the Owner. Call inside the
+	 * transaction that saved the user.
 	 */
 	public Mono<User> completeJoin(Join join, User user) {
 		Instant now = this.clock.instant();
@@ -105,13 +112,28 @@ public class MembershipService {
 			.status(BusinessMember.Status.ACTIVE)
 			.invitedBy(invite.invitedBy())
 			.joinedAt(now)
+			.accessChangedAt(now)
 			.build();
 		Query unused = Query.query(Criteria.where("_id").is(invite.id()).and("usedAt").isNull());
 		Mono<Void> owner = (invite.businessRole() == BusinessRole.OWNER)
 				? this.mongo.updateFirst(Query.query(Criteria.where("_id").is(invite.businessId())),
 						new Update().set("ownerUserId", user.id()).set("updatedAt", now), Business.class).then()
 				: Mono.empty();
+		Mono<Void> roles = Flux.fromIterable((invite.workspaceRoles() == null) ? List.of() : invite.workspaceRoles())
+			.concatMap(grant -> this.workspaces.findById(grant.workspaceId())
+				.filter(w -> w.businessId().equals(invite.businessId()) && w.archivedAt() == null)
+				.flatMap(w -> this.workspaceMembers.insert(WorkspaceMember.builder()
+					.id(Ids.newId())
+					.workspaceId(w.id())
+					.businessId(w.businessId())
+					.userId(user.id())
+					.role(grant.role())
+					.addedBy(invite.invitedBy())
+					.addedAt(now)
+					.build())))
+			.then();
 		return this.members.insert(member)
+			.then(roles)
 			.then(this.mongo.findAndModify(unused, new Update().set("usedAt", now), FindAndModifyOptions.options().returnNew(true),
 					BusinessInvite.class))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVITE_NOT_FOUND)))
@@ -165,16 +187,62 @@ public class MembershipService {
 	}
 
 	/**
-	 * Console sign-in is for active Owner, Admin and Billing members only: everyone else, unknown
-	 * emails included, gets 403 {@code /problems/not-business-admin}.
+	 * Console sign-in is for active Owner, Admin and Billing members and managers of a
+	 * non-archived workspace: everyone else, unknown emails included, gets 403
+	 * {@code /problems/not-business-admin}.
 	 */
 	public Mono<Void> consoleCheck(String email) {
 		return this.users.findByEmail(email)
 			.filter(User::isActive)
 			.flatMap(user -> this.members.findByUserId(user.id()))
-			.filter(member -> member.businessRole() != null && CONSOLE_ROLES.contains(member.businessRole()))
+			.filterWhen(member -> (member.businessRole() != null && CONSOLE_ROLES.contains(member.businessRole()))
+					? Mono.just(true) : managesLiveWorkspace(member))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.NOT_BUSINESS_ADMIN)))
 			.flatMap(member -> this.businesses.findById(member.businessId()).flatMap(business -> refusal(business, member)));
+	}
+
+	/**
+	 * Console sign-up: the email's newest pending invite must grant console access (see
+	 * {@link #grantsConsole}) and, when {@code inviteToken} is given, be that token's invite; the
+	 * email must have no user, unless it is a re-invited removed member. Everything else is 403
+	 * {@code /problems/not-business-admin}, the same as an unknown email at console sign-in.
+	 */
+	public Mono<Void> consoleJoinCheck(String email, String inviteToken) {
+		Instant now = this.clock.instant();
+		Mono<Boolean> invited = this.invites
+			.findByEmailHashAndUsedAtIsNullAndExpiresAtAfterOrderByCreatedAtDesc(Hashes.sha256(email), now)
+			.next()
+			.filter(invite -> inviteToken == null || invite.tokenHash().equals(Hashes.sha256(inviteToken)))
+			.flatMap(this::grantsConsole)
+			.defaultIfEmpty(false);
+		Mono<Boolean> mayJoin = this.users.findByEmail(email).flatMap(_ -> canRejoin(email)).defaultIfEmpty(true);
+		return invited.zipWith(mayJoin)
+			.filter(both -> both.getT1() && both.getT2())
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.NOT_BUSINESS_ADMIN)))
+			.then();
+	}
+
+	/**
+	 * True when joining with this invite gives console access: role OWNER, ADMIN or BILLING, or
+	 * MANAGER of a non-archived workspace.
+	 */
+	private Mono<Boolean> grantsConsole(BusinessInvite invite) {
+		if (invite.businessRole() != null && CONSOLE_ROLES.contains(invite.businessRole())) {
+			return Mono.just(true);
+		}
+		return Flux.fromIterable((invite.workspaceRoles() == null) ? List.of() : invite.workspaceRoles())
+			.filter(grant -> grant.role() == WorkspaceRole.MANAGER)
+			.concatMap(grant -> this.workspaces.findById(grant.workspaceId()))
+			.filter(w -> w.businessId().equals(invite.businessId()) && w.archivedAt() == null)
+			.hasElements();
+	}
+
+	private Mono<Boolean> managesLiveWorkspace(BusinessMember member) {
+		return this.workspaceMembers.findByUserId(member.userId())
+			.filter(role -> role.role() == WorkspaceRole.MANAGER)
+			.concatMap(role -> this.workspaces.findById(role.workspaceId()))
+			.filter(w -> w.businessId().equals(member.businessId()) && w.archivedAt() == null)
+			.hasElements();
 	}
 
 	/** {@code /v1/me}'s {@code business}; empty for a Personal user. */

@@ -35,6 +35,7 @@ import app.dual.dual_license_server.business.dto.response.InvitePreviewResponse;
 import app.dual.dual_license_server.business.dto.response.InviteResultsResponse;
 import app.dual.dual_license_server.business.dto.response.InviteResultsResponse.Outcome;
 import app.dual.dual_license_server.business.dto.response.MemberResponse;
+import app.dual.dual_license_server.business.dto.response.MemberWorkspaceRoleResponse;
 import app.dual.dual_license_server.business.dto.response.MembersResponse;
 import app.dual.dual_license_server.business.dto.response.OnboardBusinessResponse;
 import app.dual.dual_license_server.business.dto.response.PendingInviteResponse;
@@ -73,6 +74,10 @@ public class BusinessService {
 
 	private final BusinessInviteRepository invites;
 
+	private final WorkspaceMemberRepository workspaceMembers;
+
+	private final WorkspaceRepository workspaces;
+
 	private final UserRepository users;
 
 	private final DeviceService devices;
@@ -92,7 +97,7 @@ public class BusinessService {
 	private final Clock clock;
 
 	/** The caller's membership and Business. */
-	private record Caller(BusinessMember member, Business business) {
+	record Caller(BusinessMember member, Business business) {
 
 		BusinessRole role() {
 			return this.member.businessRole();
@@ -189,7 +194,8 @@ public class BusinessService {
 	 * {@code POST /v1/business/invites}: Owner or Admin; ADMIN and BILLING only by the Owner, OWNER
 	 * never. Personal emails and existing members are refused per email. New invites must fit the
 	 * free seats or nothing is sent (409 {@code /problems/not-enough-seats}); a pending email is
-	 * re-sent with a new token and 7 more days.
+	 * re-sent with a new token and 7 more days. {@code workspaceRoles} (non-archived workspaces of
+	 * this Business, 404 otherwise; never for Billing, 409) are given on join.
 	 */
 	public Mono<InviteResultsResponse> invite(String userId, InviteMembersRequest request) {
 		BusinessRole role = request.businessRole();
@@ -198,22 +204,36 @@ public class BusinessService {
 		}
 		Set<String> emails = new LinkedHashSet<>();
 		request.emails().forEach(email -> emails.add(EmailCodeService.normalize(email)));
+		List<BusinessInvite.WorkspaceGrant> grants = (request.workspaceRoles() == null) ? List.of()
+				: request.workspaceRoles().stream().map(g -> new BusinessInvite.WorkspaceGrant(g.workspaceId(), g.role())).toList();
+		if (grants.stream().map(BusinessInvite.WorkspaceGrant::workspaceId).distinct().count() < grants.size()) {
+			return Mono.error(badField("workspaceRoles", "a workspace may appear only once"));
+		}
 		return caller(userId, BusinessRole.OWNER, BusinessRole.ADMIN).flatMap(caller -> {
 			if (role != null && caller.role() != BusinessRole.OWNER) {
 				return Mono.error(new ApiException(ErrorCode.BUSINESS_ROLE_REQUIRED));
 			}
+			if (role == BusinessRole.BILLING && !grants.isEmpty()) {
+				return Mono.error(new ApiException(ErrorCode.INVALID_WORKSPACE_MEMBER));
+			}
 			Instant now = this.clock.instant();
-			return Flux.fromIterable(emails)
+			return Flux.fromIterable(grants)
+				.concatMap(grant -> this.workspaces.findById(grant.workspaceId())
+					.filter(w -> w.businessId().equals(caller.business().id()) && w.archivedAt() == null)
+					.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.WORKSPACE_NOT_FOUND))))
+				.thenMany(Flux.fromIterable(emails))
 				.concatMap(email -> classify(caller.business(), email, now))
 				.collectList()
 				.flatMap(results -> {
-					long needed = results.stream().filter(r -> r.outcome() == Outcome.INVITED).count();
+					// Billing members use only the console, so their invites take no seat.
+					long needed = (role == BusinessRole.BILLING) ? 0
+							: results.stream().filter(r -> r.outcome() == Outcome.INVITED).count();
 					return seats(caller.business(), now).flatMap(seats -> (needed > seats.free())
 							? Mono.error(new ApiException(ErrorCode.NOT_ENOUGH_SEATS,
 									"Only " + seats.free() + " seat(s) free for " + needed + " invite(s).")
 								.with("freeSeats", seats.free())
 								.with("needed", needed))
-							: send(caller, role, results, now));
+							: send(caller, role, grants, results, now));
 				});
 		});
 	}
@@ -249,14 +269,18 @@ public class BusinessService {
 		return caller(userId, BusinessRole.OWNER, BusinessRole.ADMIN, BusinessRole.BILLING).flatMap(caller -> {
 			boolean billing = caller.role() == BusinessRole.BILLING;
 			String businessId = caller.business().id();
-			Mono<List<MemberResponse>> members = this.members.findByBusinessId(businessId)
+			Mono<Map<String, Workspace>> live = this.workspaces.findByBusinessIdOrderByCreatedAtAsc(businessId)
+				.filter(w -> w.archivedAt() == null)
+				.collectMap(Workspace::id);
+			Mono<List<MemberResponse>> members = live.flatMap(workspaces -> this.members.findByBusinessId(businessId)
 				.concatMap(member -> this.users.findById(member.userId())
 					.flatMap(user -> billing ? Mono.just(this.mapper.toBillingView(member, user))
 							: this.devices.countAppDevices(user.id())
 								.zipWith(lastActiveDay(user.id()).defaultIfEmpty(""))
-								.map(extra -> this.mapper.toMember(member, user, extra.getT1(),
-										extra.getT2().isEmpty() ? null : extra.getT2()))))
-				.collectList();
+								.zipWith(workspaceRoles(user.id(), workspaces))
+								.map(extra -> this.mapper.toMember(member, user, extra.getT1().getT1(),
+										extra.getT1().getT2().isEmpty() ? null : extra.getT1().getT2(), extra.getT2()))))
+				.collectList());
 			return members.zipWith(billing ? Mono.just(List.<PendingInviteResponse>of())
 					: this.invites.findByBusinessIdAndUsedAtIsNullAndExpiresAtAfterOrderByCreatedAtAsc(businessId, this.clock.instant())
 						.map(invite -> this.mapper.toPendingInvite(invite, this.cipher))
@@ -265,9 +289,19 @@ public class BusinessService {
 		});
 	}
 
+	/** The member's roles in the given (non-archived) workspaces. */
+	private Mono<List<MemberWorkspaceRoleResponse>> workspaceRoles(String userId, Map<String, Workspace> workspaces) {
+		return this.workspaceMembers.findByUserId(userId)
+			.filter(role -> workspaces.containsKey(role.workspaceId()))
+			.map(role -> this.mapper.toMemberWorkspaceRole(workspaces.get(role.workspaceId()), role.role()))
+			.collectList();
+	}
+
 	/**
 	 * {@code PATCH /v1/business/members/{userId}}: Owner or Admin. Only the Owner grants or removes
-	 * ADMIN and BILLING; nobody sets OWNER; Admins can't change the Owner or other Admins.
+	 * ADMIN and BILLING; nobody sets OWNER; Admins can't change the Owner or other Admins. To
+	 * BILLING frees the seat, removes workspace roles and revokes app devices; from BILLING needs a
+	 * free seat (409 {@code /problems/not-enough-seats}).
 	 */
 	public Mono<Void> changeRole(String userId, String targetUserId, ChangeRoleRequest request) {
 		BusinessRole role = request.businessRole();
@@ -281,7 +315,16 @@ public class BusinessService {
 				// Admins can neither grant nor remove ADMIN or BILLING.
 				return Mono.error(new ApiException(ErrorCode.BUSINESS_ROLE_REQUIRED));
 			}
-			return this.members.save(target.withBusinessRole(role)).then();
+			BusinessMember changed = target.withBusinessRole(role).withAccessChangedAt(this.clock.instant());
+			if (role == BusinessRole.BILLING && target.businessRole() != BusinessRole.BILLING) {
+				return this.transactional.transactional(this.members.save(changed.withUsesSeat(false))
+					.then(this.workspaceMembers.deleteByUserId(target.userId())))
+					.then(this.devices.revokeAppDevices(target.userId()));
+			}
+			if (target.businessRole() == BusinessRole.BILLING && role != BusinessRole.BILLING) {
+				return needSeat(caller.business()).then(this.members.save(changed.withUsesSeat(true))).then();
+			}
+			return this.members.save(changed).then();
 		});
 	}
 
@@ -304,12 +347,13 @@ public class BusinessService {
 	}
 
 	/**
-	 * Removes a member: deletes the membership and disables the user (one transaction), then
-	 * revokes all their devices. The seat is free; a later re-invite re-activates the same user.
+	 * Removes a member: deletes the membership and workspace roles and disables the user (one
+	 * transaction), then revokes all their devices. The seat is free; a later re-invite re-activates the same user.
 	 */
 	public Mono<Void> remove(String userId, String targetUserId) {
 		return target(userId, targetUserId)
 			.flatMap(found -> this.transactional.transactional(this.members.delete(found.getT2())
+				.then(this.workspaceMembers.deleteByUserId(targetUserId))
 				.then(this.users.findById(targetUserId))
 				.flatMap(user -> this.users.save(user.withStatus(User.Status.DISABLED).withBusinessId(null)))))
 			.then(this.devices.revokeAll(targetUserId));
@@ -330,9 +374,12 @@ public class BusinessService {
 						return Mono.error(new ApiException(ErrorCode.INVALID_TRANSFER_TARGET));
 					}
 					Instant now = this.clock.instant();
-					return this.transactional.transactional(this.members.save(target.withBusinessRole(BusinessRole.OWNER))
-						.then(this.members.save(caller.member().withBusinessRole(BusinessRole.ADMIN)))
-						.then(this.businesses.save(caller.business().withOwnerUserId(targetUserId).withUpdatedAt(now))))
+					// A Billing member becoming Owner starts using Dual App, so takes a seat.
+					Mono<Void> seat = (target.businessRole() == BusinessRole.BILLING) ? needSeat(caller.business()) : Mono.empty();
+					return seat.then(this.transactional.transactional(this.members.save(target.withBusinessRole(BusinessRole.OWNER)
+							.withUsesSeat(true).withAccessChangedAt(now))
+						.then(this.members.save(caller.member().withBusinessRole(BusinessRole.ADMIN).withAccessChangedAt(now)))
+						.then(this.businesses.save(caller.business().withOwnerUserId(targetUserId).withUpdatedAt(now)))))
 						.then();
 				}));
 	}
@@ -357,7 +404,7 @@ public class BusinessService {
 	}
 
 	/** The caller's membership and Business, requiring one of {@code roles} (none: any member). */
-	private Mono<Caller> caller(String userId, BusinessRole... roles) {
+	Mono<Caller> caller(String userId, BusinessRole... roles) {
 		Set<BusinessRole> allowed = Set.of(roles);
 		return this.members.findByUserId(userId)
 			.filter(member -> allowed.isEmpty() || (member.businessRole() != null && allowed.contains(member.businessRole())))
@@ -371,7 +418,7 @@ public class BusinessService {
 	}
 
 	/** The plan's limits with the Business's overrides applied. */
-	private BusinessLimitsResponse limits(Business business) {
+	BusinessLimitsResponse limits(Business business) {
 		BusinessLimitsResponse limits = this.mapper.toLimits(this.plans.limits(business.planCode()));
 		Business.LimitOverrides overrides = business.limitOverrides();
 		if (overrides != null && overrides.maxWorkspaces() != null) {
@@ -401,6 +448,14 @@ public class BusinessService {
 			});
 	}
 
+	/** 409 {@code /problems/not-enough-seats} unless one seat is free. */
+	private Mono<Void> needSeat(Business business) {
+		return seats(business, this.clock.instant()).flatMap(seats -> (seats.free() >= 1) ? Mono.<Void>empty()
+				: Mono.error(new ApiException(ErrorCode.NOT_ENOUGH_SEATS, "No seat is free for this member.")
+					.with("freeSeats", seats.free())
+					.with("needed", 1)));
+	}
+
 	/** INVITED (needs a seat), RESENT (pending in this Business), or a refusal for this email. */
 	private Mono<InviteResultsResponse.Result> classify(Business business, String email, Instant now) {
 		Mono<Outcome> invitable = this.invites.findByBusinessIdAndEmailHash(business.id(), Hashes.sha256(email))
@@ -413,15 +468,16 @@ public class BusinessService {
 			.map(outcome -> new InviteResultsResponse.Result(email, outcome));
 	}
 
-	private Mono<InviteResultsResponse> send(Caller caller, BusinessRole role, List<InviteResultsResponse.Result> results,
-			Instant now) {
+	private Mono<InviteResultsResponse> send(Caller caller, BusinessRole role, List<BusinessInvite.WorkspaceGrant> grants,
+			List<InviteResultsResponse.Result> results, Instant now) {
 		Business business = caller.business();
 		return inviterName(caller.member().userId()).defaultIfEmpty("")
 			.flatMap(inviter -> Flux.fromIterable(results)
 				.filter(r -> r.outcome() == Outcome.INVITED || r.outcome() == Outcome.RESENT)
 				.concatMap(r -> {
 					String token = Hashes.randomToken();
-					BusinessInvite fresh = newInvite(business.id(), r.email(), role, true, caller.member().userId(), token, now);
+					BusinessInvite fresh = newInvite(business.id(), r.email(), role, role != BusinessRole.BILLING,
+							caller.member().userId(), token, now).withWorkspaceRoles(grants);
 					return this.invites.findByBusinessIdAndEmailHash(business.id(), fresh.emailHash())
 						.map(existing -> fresh.withId(existing.id()))
 						.defaultIfEmpty(fresh)
@@ -457,7 +513,7 @@ public class BusinessService {
 		return this.mongo.findOne(latest, UserActivityDay.class).map(UserActivityDay::day);
 	}
 
-	private static String requireText(String value, String field) {
+	static String requireText(String value, String field) {
 		String trimmed = value.trim();
 		if (trimmed.isEmpty()) {
 			throw badField(field, "must not be blank");
@@ -465,7 +521,7 @@ public class BusinessService {
 		return trimmed;
 	}
 
-	private static ApiException badField(String field, String message) {
+	static ApiException badField(String field, String message) {
 		return new ApiException(ErrorCode.BAD_REQUEST, "Invalid request content.")
 			.with("errors", List.of(Map.of("field", field, "message", message)));
 	}

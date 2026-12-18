@@ -2,6 +2,7 @@ package app.dual.dual_license_server.linkedaccount.dto.response;
 
 import java.time.Instant;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import app.dual.dual_license_server.linkedaccount.LinkedAccount.Type;
@@ -18,7 +19,8 @@ public record LinkedAccountResponse(
 		@Schema(example = "3") long version,
 		@Schema(example = "2026-12-17T10:00:00Z", nullable = true) Instant createdAt,
 		@Schema(example = "2026-12-17T10:00:00Z", nullable = true) Instant updatedAt,
-		@Schema(description = "Set when deleted.", example = "2026-12-18T09:00:00Z", nullable = true) Instant deletedAt) {
+		@Schema(description = "Set when deleted.", example = "2026-12-18T09:00:00Z", nullable = true) Instant deletedAt,
+		@Schema(description = "Business members only: the item's workspace (absent for Personal users).", nullable = true) @JsonInclude(JsonInclude.Include.NON_NULL) String workspaceId) {
 
 	@Override
 	public String toString() {

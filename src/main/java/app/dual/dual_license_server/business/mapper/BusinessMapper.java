@@ -1,5 +1,7 @@
 package app.dual.dual_license_server.business.mapper;
 
+import java.util.List;
+
 import org.mapstruct.BeanMapping;
 import org.mapstruct.Context;
 import org.mapstruct.Mapper;
@@ -10,12 +12,19 @@ import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.business.BusinessInvite;
 import app.dual.dual_license_server.business.BusinessMember;
 import app.dual.dual_license_server.business.BusinessRole;
+import app.dual.dual_license_server.business.Workspace;
+import app.dual.dual_license_server.business.WorkspaceRole;
 import app.dual.dual_license_server.business.dto.response.BusinessLimitsResponse;
 import app.dual.dual_license_server.business.dto.response.BusinessResponse;
 import app.dual.dual_license_server.business.dto.response.BusinessSummaryResponse;
 import app.dual.dual_license_server.business.dto.response.MemberResponse;
+import app.dual.dual_license_server.business.dto.response.MemberWorkspaceRoleResponse;
 import app.dual.dual_license_server.business.dto.response.PendingInviteResponse;
 import app.dual.dual_license_server.business.dto.response.SeatsResponse;
+import app.dual.dual_license_server.business.dto.response.UsageResponse;
+import app.dual.dual_license_server.business.dto.response.WorkspaceManagerResponse;
+import app.dual.dual_license_server.business.dto.response.WorkspaceMemberResponse;
+import app.dual.dual_license_server.business.dto.response.WorkspaceResponse;
 import app.dual.dual_license_server.common.PlanProperties.Plan;
 import app.dual.dual_license_server.common.security.DataCipher;
 import app.dual.dual_license_server.user.User;
@@ -44,7 +53,8 @@ public interface BusinessMapper {
 	@Mapping(target = "name", source = "user.displayName")
 	@Mapping(target = "email", source = "user.email")
 	@Mapping(target = "status", source = "member.status")
-	MemberResponse toMember(BusinessMember member, User user, Long deviceCount, String lastActiveDay);
+	MemberResponse toMember(BusinessMember member, User user, Long deviceCount, String lastActiveDay,
+			List<MemberWorkspaceRoleResponse> workspaceRoles);
 
 	@BeanMapping(ignoreByDefault = true)
 	@Mapping(target = "userId", source = "member.userId")
@@ -55,6 +65,25 @@ public interface BusinessMapper {
 	@Mapping(target = "email", source = "emailEnc", qualifiedByName = "decrypt")
 	@Mapping(target = "sentAt", source = "createdAt")
 	PendingInviteResponse toPendingInvite(BusinessInvite invite, @Context DataCipher cipher);
+
+	@Mapping(target = "id", source = "workspace.id")
+	WorkspaceResponse toWorkspace(Workspace workspace, UsageResponse linkedAccounts, long memberCount,
+			List<WorkspaceManagerResponse> managers);
+
+	@Mapping(target = "userId", source = "id")
+	@Mapping(target = "name", source = "displayName")
+	WorkspaceManagerResponse toManager(User user);
+
+	@Mapping(target = "userId", source = "user.id")
+	@Mapping(target = "name", source = "user.displayName")
+	@Mapping(target = "email", source = "user.email")
+	@Mapping(target = "businessRole", source = "member.businessRole")
+	WorkspaceMemberResponse toWorkspaceMember(User user, BusinessMember member, WorkspaceRole role, boolean throughBusinessRole);
+
+	@Mapping(target = "workspaceId", source = "workspace.id")
+	@Mapping(target = "name", source = "workspace.name")
+	@Mapping(target = "role", source = "role")
+	MemberWorkspaceRoleResponse toMemberWorkspaceRole(Workspace workspace, WorkspaceRole role);
 
 	@Named("decrypt")
 	default String decrypt(String value, @Context DataCipher cipher) {

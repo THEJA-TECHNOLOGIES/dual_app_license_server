@@ -34,6 +34,9 @@ class IndexesTests {
 		assertIndex("business_members", "userId_unique", true, null);
 		assertIndex("business_invites", "businessId_emailHash_unique", true, null);
 		assertIndex("business_invites", "tokenHash_unique", true, null);
+		assertIndex("workspaces", "businessId", false, null);
+		assertIndex("workspace_members", "workspaceId_userId_unique", true, null);
+		assertIndex("workspace_members", "userId", false, null);
 	}
 
 	@Test
@@ -41,6 +44,7 @@ class IndexesTests {
 		assertIndex("identities", "userId", false, null);
 		assertIndex("refresh_tokens", "familyId", false, null);
 		assertIndex("linked_accounts", "userId_updatedAt", false, null);
+		assertIndex("linked_accounts", "workspaceId_updatedAt", false, null);
 		assertIndex("site_failures", "domain_receivedAt", false, null);
 	}
 

@@ -12,5 +12,5 @@ import app.dual.dual_license_server.auth.SignInIntent;
 @Schema(description = "Address to send a 6-digit code to (trimmed and lower-cased), and whether the user is signing in or creating an account.")
 public record EmailStartRequest(@Schema(example = "asha@example.com") @NotBlank @Email @Size(max = 254) String email,
 		@Schema(example = "SIGN_IN") @NotNull SignInIntent intent,
-		@Schema(description = "`CONSOLE` for the Business console (`SIGN_IN` only, Owner, Admin and Billing members only); default `APP`.", example = "APP", nullable = true) SignInClient client) {
+		@Schema(description = "`CONSOLE` for the Business console: `SIGN_IN` for Owner, Admin, Billing and workspace-manager members; `SIGN_UP` only with a pending invite that gives console access. Default `APP`.", example = "APP", nullable = true) SignInClient client) {
 }

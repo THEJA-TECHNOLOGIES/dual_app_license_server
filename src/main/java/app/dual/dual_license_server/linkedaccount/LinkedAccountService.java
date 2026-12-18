@@ -5,7 +5,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
@@ -19,18 +22,26 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.util.function.Tuple2;
+import reactor.util.function.Tuples;
 
 import app.dual.dual_license_server.auth.SignInBudget;
+import app.dual.dual_license_server.business.Workspace;
+import app.dual.dual_license_server.business.WorkspaceService;
 import app.dual.dual_license_server.common.PlanProperties;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.ratelimit.RateLimiter;
 import app.dual.dual_license_server.common.security.DataCipher;
 import app.dual.dual_license_server.linkedaccount.LinkedAccount.Type;
+import app.dual.dual_license_server.linkedaccount.dto.request.BusinessLinkedAccountRequest;
 import app.dual.dual_license_server.linkedaccount.dto.request.LinkedAccountOrderRequest;
 import app.dual.dual_license_server.linkedaccount.dto.request.LinkedAccountRequest;
+import app.dual.dual_license_server.linkedaccount.dto.request.UpdateBusinessLinkedAccountRequest;
+import app.dual.dual_license_server.linkedaccount.dto.response.BusinessLinkedAccountResponse;
 import app.dual.dual_license_server.linkedaccount.dto.response.LinkedAccountListResponse;
 import app.dual.dual_license_server.linkedaccount.dto.response.LinkedAccountResponse;
+import app.dual.dual_license_server.linkedaccount.dto.response.SyncWorkspaceResponse;
 import app.dual.dual_license_server.linkedaccount.mapper.LinkedAccountMapper;
 import app.dual.dual_license_server.user.User;
 import app.dual.dual_license_server.user.UserService;
@@ -39,6 +50,8 @@ import app.dual.dual_license_server.user.UserService;
  * The user's synced linked-account list. Writes are last-version-wins per item (the app raises
  * {@code version} on each change), deletes win over updates, and the plan's
  * {@code max-linked-accounts} applies only to creating, so a downgrade never removes anything.
+ * Business members sync the linked accounts of their workspaces instead; those are managed under
+ * {@code /v1/business} by Owners, Admins and the workspaces' MANAGERs.
  */
 @Service
 @RequiredArgsConstructor
@@ -65,19 +78,190 @@ public class LinkedAccountService {
 
 	private final RateLimiter rateLimiter;
 
+	private final WorkspaceService workspaces;
+
 	private final Clock clock;
 
-	/** Live list by {@code order} ({@code full}), or everything changed since {@code since} with tombstones. */
+	/**
+	 * Live list by {@code order} ({@code full}), or everything changed since {@code since} with
+	 * tombstones. A Business member gets their usable workspaces' linked accounts and the
+	 * {@code workspaces} list; the full list when their access changed after {@code since}.
+	 */
 	public Mono<LinkedAccountListResponse> list(String userId, Instant since) {
 		Instant now = this.clock.instant();
 		boolean full = since == null || since.isBefore(now.minus(SYNC_WINDOW));
-		return personalOnly(userId).then(list(userId, since, now, full));
+		return this.users.findById(userId)
+			.filter(user -> user.edition() == User.Edition.BUSINESS)
+			.flatMap(_ -> workspaceList(userId, since, now, full))
+			.switchIfEmpty(Mono.defer(() -> list(userId, since, now, full)));
+	}
+
+	private Mono<LinkedAccountListResponse> workspaceList(String userId, Instant since, Instant now, boolean tooOld) {
+		return this.workspaces.usable(userId).flatMap(access -> {
+			boolean full = tooOld || (access.accessChangedAt() != null && !access.accessChangedAt().isBefore(since));
+			List<String> ids = access.workspaces().stream().map(usable -> usable.workspace().id()).toList();
+			Flux<LinkedAccount> items = full ? this.accounts.findByWorkspaceIdInAndDeletedAtIsNull(ids, Sort.by("order", "createdAt"))
+					: this.accounts.findByWorkspaceIdInAndUpdatedAtGreaterThanEqual(ids, since, Sort.by("updatedAt"));
+			Mono<List<SyncWorkspaceResponse>> workspaces = Flux.fromIterable(access.workspaces())
+				.concatMap(usable -> this.accounts.countByWorkspaceIdAndDeletedAtIsNull(usable.workspace().id())
+					.map(count -> this.mapper.toSyncWorkspace(usable.workspace(), usable.myRole(), count)))
+				.collectList();
+			return items.map(this::toResponse).collectList()
+				.zipWith(workspaces)
+				.map(found -> new LinkedAccountListResponse(found.getT1(), now, full, found.getT2()));
+		});
+	}
+
+	/**
+	 * {@code GET /v1/business/linked-accounts}: live linked accounts of the workspaces the caller
+	 * manages, optionally filtered.
+	 */
+	public Mono<List<BusinessLinkedAccountResponse>> businessList(String userId, String workspaceId, Type type, String addedBy) {
+		Mono<Map<String, Workspace>> managed = (workspaceId == null) ? this.workspaces.manageableWorkspaces(userId)
+				: this.workspaces.manageable(userId, workspaceId).map(found -> Map.of(found.workspace().id(), found.workspace()));
+		return managed.flatMap(byId -> {
+			Criteria criteria = Criteria.where("workspaceId").in(byId.keySet()).and("deletedAt").isNull();
+			if (type != null) {
+				criteria = criteria.and("type").is(type);
+			}
+			if (addedBy != null) {
+				criteria = criteria.and("addedBy").is(addedBy);
+			}
+			Map<String, Mono<String>> names = new ConcurrentHashMap<>();
+			return this.mongo.find(Query.query(criteria).with(Sort.by("createdAt")), LinkedAccount.class)
+				.concatMap(account -> names
+					.computeIfAbsent(account.addedBy(),
+							id -> this.users.findById(id).map(user -> user.displayName()).defaultIfEmpty("").cache())
+					.map(name -> this.mapper.toBusiness(account, byId.get(account.workspaceId()).name(),
+							name.isEmpty() ? null : name, this.cipher)))
+				.collectList();
+		});
+	}
+
+	/**
+	 * {@code POST /v1/business/workspaces/{id}/linked-accounts}: Owner, Admin or its MANAGERs. The
+	 * type must be allowed (409 {@code /problems/type-not-allowed}), the workspace within its limit
+	 * (409 {@code /problems/plan-limit}) and the identifier new in it (409
+	 * {@code /problems/duplicate-identifier}; checked here, a rare race is accepted).
+	 */
+	public Mono<BusinessLinkedAccountResponse> businessCreate(String userId, String workspaceId, BusinessLinkedAccountRequest body) {
+		String id = UUID.randomUUID().toString();
+		LinkedAccountRequest same = new LinkedAccountRequest(body.label(), body.type(), body.identifier(), body.domain(),
+				body.color(), 0, 1L);
+		return businessBudget(userId).then(this.workspaces.manageable(userId, workspaceId)).flatMap(managed -> {
+			Workspace workspace = managed.workspace();
+			String label = validLabel(id, same);
+			if (!workspace.allowedTypes().contains(body.type())) {
+				return Mono.error(new ApiException(ErrorCode.TYPE_NOT_ALLOWED));
+			}
+			String identifierHash = identifierHash(body.identifier());
+			return this.accounts.countByWorkspaceIdAndDeletedAtIsNull(workspace.id())
+				.flatMap(count -> {
+					int limit = managed.linkedAccountLimit();
+					if (limit != PlanProperties.UNLIMITED && count >= limit) {
+						return Mono.error(new ApiException(ErrorCode.PLAN_LIMIT,
+								"This workspace allows " + limit + " linked account(s). Upgrade or remove one to add another.")
+							.with("limit", limit));
+					}
+					Instant now = this.clock.instant();
+					LinkedAccount account = LinkedAccount.builder()
+						.id(id)
+						.businessId(workspace.businessId())
+						.workspaceId(workspace.id())
+						.addedBy(userId)
+						.label(label)
+						.type(body.type())
+						.identifierEnc(encryptIdentifier(same))
+						.identifierHash(identifierHash)
+						.domain(body.domain())
+						.color(body.color())
+						.order(count.intValue())
+						.version(1)
+						.createdAt(now)
+						.updatedAt(now)
+						.build();
+					return notDuplicate(workspace.id(), identifierHash, null).then(this.accounts.insert(account));
+				})
+				.flatMap(saved -> toBusinessResponse(saved, workspace));
+		});
+	}
+
+	/** {@code PATCH /v1/business/linked-accounts/{id}}: label, color, identifier (duplicates re-checked); raises the version. */
+	public Mono<BusinessLinkedAccountResponse> businessUpdate(String userId, String id, UpdateBusinessLinkedAccountRequest body) {
+		return businessBudget(userId).then(businessAccount(userId, id)).flatMap(found -> {
+			LinkedAccount account = found.getT1();
+			Update update = new Update().set("updatedAt", this.clock.instant()).inc("version", 1);
+			Mono<Void> check = Mono.empty();
+			if (body.label() != null) {
+				update.set("label", validLabel(account.id(),
+						new LinkedAccountRequest(body.label(), account.type(), null, account.domain(), null, 0, 1L)));
+			}
+			if (body.color() != null) {
+				update.set("color", body.color());
+			}
+			if (body.identifier() != null) {
+				String identifier = body.identifier().trim();
+				String hash = identifierHash(identifier);
+				update.set("identifierEnc", identifier.isEmpty() ? null : this.cipher.encrypt(identifier)).set("identifierHash", hash);
+				check = notDuplicate(account.workspaceId(), hash, account.id());
+			}
+			Query live = Query.query(Criteria.where("_id").is(id).and("deletedAt").isNull());
+			return check.then(this.mongo.findAndModify(live, update, FindAndModifyOptions.options().returnNew(true), LinkedAccount.class))
+				.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.LINKED_ACCOUNT_NOT_FOUND)))
+				.flatMap(saved -> toBusinessResponse(saved, found.getT2()));
+		});
+	}
+
+	/** {@code DELETE /v1/business/linked-accounts/{id}}: soft delete (tombstone, version raised), like Personal. */
+	public Mono<Void> businessDelete(String userId, String id) {
+		return businessBudget(userId).then(businessAccount(userId, id)).flatMap(_ -> {
+			Instant now = this.clock.instant();
+			return this.mongo.updateFirst(Query.query(Criteria.where("_id").is(id).and("deletedAt").isNull()),
+					new Update().set("deletedAt", now).set("updatedAt", now).inc("version", 1), LinkedAccount.class);
+		}).then();
+	}
+
+	/** A live workspace linked account the caller manages; 404 for unknown, deleted or another Business's. */
+	private Mono<Tuple2<LinkedAccount, Workspace>> businessAccount(String userId, String id) {
+		return this.accounts.findById(id)
+			.filter(account -> account.workspaceId() != null && account.deletedAt() == null)
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.LINKED_ACCOUNT_NOT_FOUND)))
+			.flatMap(account -> this.workspaces.manageable(userId, account.workspaceId())
+				.onErrorMap(error -> ApiException.is(error, ErrorCode.WORKSPACE_NOT_FOUND),
+						_ -> new ApiException(ErrorCode.LINKED_ACCOUNT_NOT_FOUND))
+				.map(managed -> Tuples.of(account, managed.workspace())));
+	}
+
+	private Mono<Void> notDuplicate(String workspaceId, String identifierHash, String exceptId) {
+		if (identifierHash == null) {
+			return Mono.empty();
+		}
+		return this.accounts.findByWorkspaceIdAndIdentifierHashAndDeletedAtIsNull(workspaceId, identifierHash)
+			.filter(other -> !other.id().equals(exceptId))
+			.hasElements()
+			.flatMap(taken -> taken ? Mono.error(new ApiException(ErrorCode.DUPLICATE_IDENTIFIER)) : Mono.empty());
+	}
+
+	/** HMAC of the trimmed, lower-cased identifier; null when there is none. */
+	private String identifierHash(String identifier) {
+		return StringUtils.hasText(identifier) ? this.cipher.hmac(identifier.trim().toLowerCase(Locale.ROOT)) : null;
+	}
+
+	private Mono<BusinessLinkedAccountResponse> toBusinessResponse(LinkedAccount account, Workspace workspace) {
+		return this.users.findById(account.addedBy())
+			.map(user -> this.mapper.toBusiness(account, workspace.name(), user.displayName(), this.cipher))
+			.defaultIfEmpty(this.mapper.toBusiness(account, workspace.name(), null, this.cipher));
+	}
+
+	private Mono<Void> businessBudget(String userId) {
+		SignInBudget budget = SignInBudget.LINKED_ACCOUNT_WRITE;
+		return this.rateLimiter.check(budget.keyPrefix + userId, budget.perHour, SignInBudget.WINDOW);
 	}
 
 	private Mono<LinkedAccountListResponse> list(String userId, Instant since, Instant now, boolean full) {
 		Flux<LinkedAccount> items = full ? this.accounts.findByUserIdAndDeletedAtIsNull(userId, Sort.by("order", "createdAt"))
 				: this.accounts.findByUserIdAndUpdatedAtGreaterThanEqual(userId, since, Sort.by("updatedAt"));
-		return items.map(this::toResponse).collectList().map(list -> new LinkedAccountListResponse(list, now, full));
+		return items.map(this::toResponse).collectList().map(list -> new LinkedAccountListResponse(list, now, full, null));
 	}
 
 	/**

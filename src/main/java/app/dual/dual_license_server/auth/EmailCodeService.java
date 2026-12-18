@@ -8,9 +8,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
-import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.function.Consumer;
 
 import javax.crypto.Mac;
@@ -102,21 +100,21 @@ public class EmailCodeService {
 		String emailKey = Hashes.sha256(normalized);
 		SignInIntent intent = request.intent();
 		boolean console = request.client() == SignInClient.CONSOLE;
-		if (console && intent != SignInIntent.SIGN_IN) {
-			return Mono.error(new ApiException(ErrorCode.BAD_REQUEST, "Invalid request content.")
-				.with("errors", List.of(Map.of("field", "intent", "message", "must be SIGN_IN for the console"))));
-		}
 		Mono<Void> sendCode = Mono.defer(() -> {
 			String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
 			OtpCode otp = new OtpCode(emailKey, hmac(normalized, code), 0, this.clock.instant().plus(CODE_TTL), intent);
 			return this.codes.save(otp).then(send(normalized, code, emailKey));
 		});
-		// Console: only Owner, Admin and Billing members get a code (403 for everyone else alike).
-		Mono<Boolean> exists = console ? this.memberships.consoleCheck(normalized).thenReturn(true)
-				: this.users.emailExists(normalized);
-		return this.rateLimiter.check("code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
-			.then(this.rateLimiter.check("code-email:" + emailKey, 5, Duration.ofHours(1)))
-			.then(exists)
+		Mono<Void> limits = this.rateLimiter.check("code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
+			.then(this.rateLimiter.check("code-email:" + emailKey, 5, Duration.ofHours(1)));
+		if (console) {
+			// Console: only Owner, Admin and Billing members (or people invited as one) get a code;
+			// everyone else gets the same 403.
+			Mono<Void> allowed = (intent == SignInIntent.SIGN_UP) ? this.memberships.consoleJoinCheck(normalized, null)
+					: this.memberships.consoleCheck(normalized);
+			return limits.then(allowed).then(sendCode);
+		}
+		return limits.then(this.users.emailExists(normalized))
 			.flatMap(found -> {
 				if (intent == SignInIntent.SIGN_IN && !found) {
 					return Mono.error(new ApiException(ErrorCode.ACCOUNT_NOT_FOUND));

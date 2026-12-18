@@ -19,6 +19,7 @@ import app.dual.dual_license_server.auth.dto.request.CompleteRequest;
 import app.dual.dual_license_server.auth.dto.request.RefreshRequest;
 import app.dual.dual_license_server.auth.dto.response.SignInResponse;
 import app.dual.dual_license_server.auth.mapper.AuthMapper;
+import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.business.MembershipService;
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.Ids;
@@ -29,6 +30,7 @@ import app.dual.dual_license_server.common.security.AccessToken;
 import app.dual.dual_license_server.common.security.CurrentPrincipal;
 import app.dual.dual_license_server.common.security.TokenService;
 import app.dual.dual_license_server.device.Device;
+import app.dual.dual_license_server.device.Device.Platform;
 import app.dual.dual_license_server.device.DeviceInfo;
 import app.dual.dual_license_server.device.DeviceService;
 import app.dual.dual_license_server.user.User;
@@ -71,6 +73,7 @@ public class SessionService {
 	 */
 	public Mono<SignInResponse> signIn(User user, DeviceInfo info) {
 		return this.memberships.check(user)
+			.flatMap(access -> consoleOnly(access, info.platform()).thenReturn(access))
 			.flatMap(access -> this.devices.registerOrReuse(user.id(), user.planCode(), info)
 				.onErrorResume(error -> ApiException.is(error, ErrorCode.DEVICE_LIMIT),
 						error -> createPendingSignIn(user, info)
@@ -125,6 +128,10 @@ public class SessionService {
 					.then(Mono.error(new ApiException(ErrorCode.ACCOUNT_DISABLED))))
 				.flatMap(user -> this.memberships.check(user)
 					.flatMap(access -> this.devices.touch(rotation.deviceId())
+						// A Billing member's app session ends here (the new refresh token is never handed out).
+						.flatMap(device -> consoleOnly(access, device.platform())
+							.onErrorResume(error -> this.tokens.revokeFamily(rotation.refreshToken().familyId()).then(Mono.error(error)))
+							.thenReturn(device))
 						.map(device -> new SignInResult(user, device, accessToken(user, device, access),
 								rotation.refreshToken())))))
 			.doOnNext(this::recordActivityDay)
@@ -137,6 +144,12 @@ public class SessionService {
 	 */
 	public Mono<Void> logout(CurrentPrincipal principal) {
 		return this.devices.remove(principal.userId(), principal.deviceId());
+	}
+
+	/** Billing members use only the console: any other device is 403 {@code /problems/console-only}. */
+	private static Mono<Void> consoleOnly(MembershipService.Access access, Platform platform) {
+		return (access.businessRole() == BusinessRole.BILLING && platform != Platform.WEB)
+				? Mono.error(new ApiException(ErrorCode.CONSOLE_ONLY)) : Mono.empty();
 	}
 
 	/** One refresh-token family per device: a new sign-in ends the device's earlier session. */

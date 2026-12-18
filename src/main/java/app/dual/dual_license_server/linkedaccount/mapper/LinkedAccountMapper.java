@@ -6,9 +6,12 @@ import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.mapstruct.Named;
 
+import app.dual.dual_license_server.business.Workspace;
 import app.dual.dual_license_server.common.security.DataCipher;
 import app.dual.dual_license_server.linkedaccount.LinkedAccount;
+import app.dual.dual_license_server.linkedaccount.dto.response.BusinessLinkedAccountResponse;
 import app.dual.dual_license_server.linkedaccount.dto.response.LinkedAccountResponse;
+import app.dual.dual_license_server.linkedaccount.dto.response.SyncWorkspaceResponse;
 
 @Mapper
 public interface LinkedAccountMapper {
@@ -26,6 +29,17 @@ public interface LinkedAccountMapper {
 	@Mapping(target = "version", source = "version")
 	@Mapping(target = "deletedAt", source = "deletedAt")
 	LinkedAccountResponse toTombstone(LinkedAccount account);
+
+	@Mapping(target = "identifier", source = "account.identifierEnc", qualifiedByName = "decrypt")
+	@Mapping(target = "id", source = "account.id")
+	@Mapping(target = "color", source = "account.color")
+	BusinessLinkedAccountResponse toBusiness(LinkedAccount account, String workspaceName, String addedByName,
+			@Context DataCipher cipher);
+
+	@Mapping(target = "id", source = "workspace.id")
+	@Mapping(target = "name", source = "workspace.name")
+	@Mapping(target = "color", source = "workspace.color")
+	SyncWorkspaceResponse toSyncWorkspace(Workspace workspace, String myRole, long linkedAccountCount);
 
 	@Named("decrypt")
 	default String decrypt(String identifierEnc, @Context DataCipher cipher) {

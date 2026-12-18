@@ -7,6 +7,7 @@ import java.security.SecureRandom;
 import java.util.Base64;
 
 import javax.crypto.Cipher;
+import javax.crypto.Mac;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
@@ -40,6 +41,9 @@ public class DataCipher {
 
 	private final SecretKey key;
 
+	/** HMAC key for {@link #hmac}, derived from the data key so the two are never the same bytes. */
+	private final SecretKey hmacKey;
+
 	public DataCipher(@Value("${app.data-key:}") String base64Key) {
 		byte[] bytes;
 		if (StringUtils.hasText(base64Key)) {
@@ -59,6 +63,26 @@ public class DataCipher {
 			this.random.nextBytes(bytes);
 		}
 		this.key = new SecretKeySpec(bytes, "AES");
+		this.hmacKey = new SecretKeySpec(mac(new SecretKeySpec(bytes, "HmacSHA256"), "dual:identifier-hash:v1"), "HmacSHA256");
+	}
+
+	/**
+	 * HMAC-SHA256 (base64url) of {@code value} with a key derived from the data key: equal values
+	 * give equal results, so duplicates are found without decrypting. Null stays null.
+	 */
+	public String hmac(String value) {
+		return (value == null) ? null : Base64.getUrlEncoder().withoutPadding().encodeToString(mac(this.hmacKey, value));
+	}
+
+	private static byte[] mac(SecretKey key, String value) {
+		try {
+			Mac mac = Mac.getInstance("HmacSHA256");
+			mac.init(key);
+			return mac.doFinal(value.getBytes(StandardCharsets.UTF_8));
+		}
+		catch (GeneralSecurityException ex) {
+			throw new IllegalStateException("HmacSHA256 is always available", ex);
+		}
 	}
 
 	/** Encrypts {@code plain}; null stays null. */

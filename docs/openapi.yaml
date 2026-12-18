@@ -11,6 +11,11 @@ tags:
 - description: "Signed licenses for offline feature checks, and the public key set\
     \ that verifies them."
   name: Licenses
+- description: "Workspaces (a Business's customers), workspace roles and workspace\
+    \ linked accounts. Owners and Admins manage every workspace; a MANAGER only theirs;\
+    \ others get 403 `/problems/business-role-required`. Another Business's workspace\
+    \ is 404 `/problems/workspace-not-found`."
+  name: Workspaces
 - description: The signed-in user's devices. Each plan allows a number of active devices
     (free 1; plus and pro unlimited).
   name: Devices
@@ -88,7 +93,8 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: "`/problems/account-disabled`: the account is disabled; `/problems/member-suspended`\
             \ or `/problems/business-suspended` (with `reason`): a suspended Business\
-            \ member or Business."
+            \ member or Business; `/problems/console-only`: a Billing member outside\
+            \ the console."
         "404":
           content:
             application/problem+json:
@@ -141,7 +147,8 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
           description: "`client: CONSOLE` only: `/problems/not-business-admin` (also\
-            \ for unknown emails), `/problems/business-suspended` or `/problems/member-suspended`."
+            \ for unknown emails, and a `SIGN_UP` without a pending invite giving\
+            \ console access), `/problems/business-suspended` or `/problems/member-suspended`."
         "404":
           content:
             application/problem+json:
@@ -211,7 +218,8 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: "`/problems/account-disabled`: the account is disabled; `/problems/member-suspended`\
             \ or `/problems/business-suspended` (with `reason`): a suspended Business\
-            \ member or Business."
+            \ member or Business; `/problems/console-only`: a Billing member outside\
+            \ the console."
         "404":
           content:
             application/problem+json:
@@ -303,7 +311,8 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: "`/problems/account-disabled`: the account is disabled; `/problems/member-suspended`\
             \ or `/problems/business-suspended` (with `reason`): a suspended Business\
-            \ member or Business."
+            \ member or Business; `/problems/console-only`: a Billing member outside\
+            \ the console."
         "404":
           content:
             application/problem+json:
@@ -383,7 +392,8 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: "`/problems/account-disabled`: the account is disabled; `/problems/member-suspended`\
             \ or `/problems/business-suspended` (with `reason`): a suspended Business\
-            \ member or Business."
+            \ member or Business; `/problems/console-only`: a Billing member outside\
+            \ the console."
         "404":
           content:
             application/problem+json:
@@ -462,7 +472,8 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: "`/problems/account-disabled`: the account is disabled; `/problems/member-suspended`\
             \ or `/problems/business-suspended` (with `reason`): a suspended Business\
-            \ member or Business."
+            \ member or Business; `/problems/console-only`: a Billing member outside\
+            \ the console."
         "409":
           content:
             application/problem+json:
@@ -524,7 +535,8 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: "`/problems/account-disabled`: the account is disabled; `/problems/member-suspended`\
             \ or `/problems/business-suspended` (with `reason`): a suspended Business\
-            \ member or Business."
+            \ member or Business; `/problems/console-only`: a Billing member outside\
+            \ the console."
       summary: Refresh the token pair
       tags:
       - Auth
@@ -603,7 +615,8 @@ paths:
       description: Owner or Admin; ADMIN and BILLING only by the Owner. Personal emails
         and existing members are refused per email; the rest are emailed a link valid
         7 days (a pending email gets a new link). If the new invites don't fit the
-        free seats nothing is sent.
+        free seats nothing is sent. BILLING invites take no seat. `workspaceRoles`
+        are given on join (not for Billing).
       operationId: inviteMembers
       requestBody:
         content:
@@ -636,12 +649,21 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
           description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/workspace-not-found`: a `workspaceRoles` workspace\
+            \ is not a non-archived one of this Business."
         "409":
           content:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
-          description: '`/problems/not-enough-seats` (with `freeSeats` and `needed`).'
+          description: "`/problems/not-enough-seats` (with `freeSeats` and `needed`),\
+            \ or `/problems/invalid-workspace-member` (`workspaceRoles` for a Billing\
+            \ invite)."
       security:
       - bearer-jwt: []
       summary: Invite members
@@ -712,11 +734,183 @@ paths:
       summary: Preview an invite
       tags:
       - Business
+  /v1/business/linked-accounts:
+    get:
+      description: "Owner and Admin: all non-archived workspaces; MANAGER: theirs.\
+        \ Identifiers are decrypted."
+      operationId: businessLinkedAccounts
+      parameters:
+      - description: Only this workspace.
+        in: query
+        name: workspaceId
+        required: false
+        schema:
+          type: string
+      - description: Only this type.
+        in: query
+        name: type
+        required: false
+        schema:
+          type: string
+          enum:
+          - WHATSAPP
+          - INSTAGRAM
+          - FACEBOOK
+          - TELEGRAM
+          - CUSTOM
+      - description: Only those added by this user id.
+        in: query
+        name: addedBy
+        required: false
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/BusinessLinkedAccount"
+          description: The linked accounts.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/workspace-not-found` (`workspaceId` filter).'
+      security:
+      - bearer-jwt: []
+      summary: List workspace linked accounts
+      tags:
+      - Workspaces
+  /v1/business/linked-accounts/{id}:
+    delete:
+      description: "Owner, Admin or the workspace's MANAGERs. Kept as a tombstone\
+        \ (version raised) so members' devices see the delete."
+      operationId: deleteBusinessLinkedAccount
+      parameters:
+      - description: The linked account id.
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: Deleted.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/linked-account-not-found`.'
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      security:
+      - bearer-jwt: []
+      summary: Delete a workspace linked account
+      tags:
+      - Workspaces
+    patch:
+      description: "Owner, Admin or the workspace's MANAGERs: label, color, identifier\
+        \ (duplicates re-checked). Raises the version."
+      operationId: updateBusinessLinkedAccount
+      parameters:
+      - description: The linked account id.
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BusinessLinkedAccountUpdate"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BusinessLinkedAccount"
+          description: The linked account.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid body, with field errors (`about:blank`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/linked-account-not-found` (unknown, deleted, another\
+            \ Business's or in an archived workspace)."
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/duplicate-identifier`.'
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      security:
+      - bearer-jwt: []
+      summary: Update a workspace linked account
+      tags:
+      - Workspaces
   /v1/business/members:
     get:
       description: "Owner and Admin: members (name, email, role, status, app devices,\
-        \ last active day) and pending invites. Billing: names and roles only, no\
-        \ invites."
+        \ last active day, workspace roles) and pending invites. Billing: names and\
+        \ roles only, no invites."
       operationId: businessMembers
       responses:
         "200":
@@ -744,8 +938,10 @@ paths:
       - Business
   /v1/business/members/{userId}:
     patch:
-      description: Owner or Admin. Only the Owner grants or removes ADMIN and BILLING;
-        OWNER only by transfer; Admins can't change the Owner or other Admins.
+      description: "Owner or Admin. Only the Owner grants or removes ADMIN and BILLING;\
+        \ OWNER only by transfer; Admins can't change the Owner or other Admins. To\
+        \ BILLING frees the seat, removes workspace roles and signs out app devices;\
+        \ from BILLING needs a free seat."
       operationId: changeMemberRole
       parameters:
       - description: The member's user id.
@@ -792,7 +988,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
-          description: '`/problems/owner-change-not-allowed`.'
+          description: "`/problems/owner-change-not-allowed`, or `/problems/not-enough-seats`\
+            \ (leaving BILLING with no free seat)."
       security:
       - bearer-jwt: []
       summary: Change a member's Business role
@@ -949,10 +1146,70 @@ paths:
       summary: Suspend a member
       tags:
       - Business
+  /v1/business/members/{userId}/workspace-roles:
+    put:
+      description: Owner or Admin. Replaces the member's roles in one transaction;
+        workspaces not listed lose access. An empty list removes all.
+      operationId: setWorkspaceRoles
+      parameters:
+      - description: The member's user id.
+        in: path
+        name: userId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/WorkspaceGrant"
+        required: true
+      responses:
+        "204":
+          description: Set.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "An entry without `workspaceId` or `role`, or a workspace listed\
+            \ twice (`about:blank`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/member-not-found` or `/problems/workspace-not-found`
+            (also archived).'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/invalid-workspace-member`: suspended or Billing."
+      security:
+      - bearer-jwt: []
+      summary: Set all of a member's workspace roles
+      tags:
+      - Workspaces
   /v1/business/transfer-owner:
     post:
       description: "Owner only: an active Admin or Billing member becomes the Owner\
-        \ and the caller becomes an Admin."
+        \ and the caller becomes an Admin. A Billing member takes a seat."
       operationId: transferOwner
       requestBody:
         content:
@@ -986,12 +1243,505 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
-          description: '`/problems/invalid-transfer-target`.'
+          description: "`/problems/invalid-transfer-target`, or `/problems/not-enough-seats`\
+            \ (a Billing member with no free seat)."
       security:
       - bearer-jwt: []
       summary: Transfer ownership
       tags:
       - Business
+  /v1/business/workspaces:
+    get:
+      description: "Owner and Admin: all (archived ones with `archived=true`). MANAGER:\
+        \ the non-archived workspaces they manage."
+      operationId: listWorkspaces
+      parameters:
+      - description: True for archived workspaces (Owner and Admin).
+        in: query
+        name: archived
+        required: false
+        schema:
+          type: boolean
+          default: false
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspaces"
+          description: Workspaces and the Business's workspace usage.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/business-role-required` (MEMBER, Billing, not a\
+            \ member)."
+      security:
+      - bearer-jwt: []
+      summary: List workspaces
+      tags:
+      - Workspaces
+    post:
+      description: "Owner or Admin, within the plan's workspace limit (Business override\
+        \ first)."
+      operationId: createWorkspace
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkspaceCreate"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+          description: Created.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid body, with field errors (`about:blank`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/member-not-found`: `managerUserId` is not a member\
+            \ of this Business."
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/plan-limit` (with `limit`), `/problems/workspace-name-taken`\
+            \ or `/problems/invalid-workspace-member` (manager suspended or Billing)."
+      security:
+      - bearer-jwt: []
+      summary: Create a workspace
+      tags:
+      - Workspaces
+  /v1/business/workspaces/{id}:
+    get:
+      description: "Owner, Admin (archived too) or its MANAGERs."
+      operationId: getWorkspace
+      parameters:
+      - description: The workspace id.
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+          description: The workspace.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/workspace-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: Get a workspace
+      tags:
+      - Workspaces
+    patch:
+      description: "Owner, Admin or its MANAGERs: name, notes, color, allowed types.\
+        \ Narrowing the allowed types keeps existing linked accounts."
+      operationId: updateWorkspace
+      parameters:
+      - description: The workspace id.
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkspaceUpdate"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+          description: The workspace.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid body, with field errors (`about:blank`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/workspace-not-found` (also for an archived one).'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/workspace-name-taken`.'
+      security:
+      - bearer-jwt: []
+      summary: Update a workspace
+      tags:
+      - Workspaces
+  /v1/business/workspaces/{id}/archive:
+    post:
+      description: "Owner or Admin. Hides it and its linked accounts from members;\
+        \ restorable for 30 days. Already archived: no change."
+      operationId: archiveWorkspace
+      parameters:
+      - description: The workspace id.
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: Archived.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/workspace-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: Archive a workspace
+      tags:
+      - Workspaces
+  /v1/business/workspaces/{id}/linked-accounts:
+    post:
+      description: "Owner, Admin or its MANAGERs (console or Dual App). The server\
+        \ creates the id. The type must be allowed, the workspace within its limit\
+        \ and the identifier new in it."
+      operationId: createBusinessLinkedAccount
+      parameters:
+      - description: The workspace id.
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BusinessLinkedAccountCreate"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BusinessLinkedAccount"
+          description: Created.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid body, with field errors (`about:blank`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/workspace-not-found`.'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/type-not-allowed`, `/problems/plan-limit` (with\
+            \ `limit`) or `/problems/duplicate-identifier`."
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      security:
+      - bearer-jwt: []
+      summary: Add a linked account to a workspace
+      tags:
+      - Workspaces
+  /v1/business/workspaces/{id}/members:
+    get:
+      description: "Owner, Admin or its MANAGERs: members with a workspace role, plus\
+        \ Owners and Admins (`throughBusinessRole`)."
+      operationId: workspaceMembers
+      parameters:
+      - description: The workspace id.
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WorkspaceMember"
+          description: The members.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/workspace-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: List a workspace's members
+      tags:
+      - Workspaces
+  /v1/business/workspaces/{id}/members/{userId}:
+    delete:
+      description: "Owner, Admin or its MANAGERs."
+      operationId: deleteWorkspaceMember
+      parameters:
+      - description: The workspace id.
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      - description: The member's user id.
+        in: path
+        name: userId
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: Removed.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/workspace-not-found` or `/problems/member-not-found`
+            (no role in this workspace).'
+      security:
+      - bearer-jwt: []
+      summary: Remove a workspace role
+      tags:
+      - Workspaces
+    put:
+      description: "Owner, Admin or its MANAGERs. The user must be an active member\
+        \ of this Business and not Billing."
+      operationId: putWorkspaceMember
+      parameters:
+      - description: The workspace id.
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      - description: The member's user id.
+        in: path
+        name: userId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkspaceRoleChange"
+        required: true
+      responses:
+        "204":
+          description: Set.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid body, with field errors (`about:blank`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/workspace-not-found` or `/problems/member-not-found`.'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/invalid-workspace-member`: suspended or Billing."
+      security:
+      - bearer-jwt: []
+      summary: Give or change a workspace role
+      tags:
+      - Workspaces
+  /v1/business/workspaces/{id}/restore:
+    post:
+      description: "Owner or Admin, within 30 days of archiving and within the workspace\
+        \ limit. Not archived: no change."
+      operationId: restoreWorkspace
+      parameters:
+      - description: The workspace id.
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: Restored.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/workspace-not-found`.'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/restore-window-passed`, `/problems/plan-limit`\
+            \ (with `limit`) or `/problems/workspace-name-taken`."
+      security:
+      - bearer-jwt: []
+      summary: Restore a workspace
+      tags:
+      - Workspaces
   /v1/devices:
     get:
       description: "The user's active devices, oldest first; `current` marks the calling\
@@ -1130,7 +1880,9 @@ paths:
       description: "Without `since`: the live list by `order`, `full: true`. With\
         \ `since` (the last `serverTime`): everything changed since then, deleted\
         \ items as tombstones, `full: false`; if `since` is older than 90 days, the\
-        \ live list with `full: true`."
+        \ live list with `full: true`. Business members get the linked accounts of\
+        \ the workspaces they can use, each with `workspaceId`, plus `workspaces`;\
+        \ the full list when their workspace access changed after `since`."
       operationId: listLinkedAccounts
       parameters:
       - description: The `serverTime` of the last sync.
@@ -1161,13 +1913,6 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: "Missing or invalid access token, removed device or disabled\
             \ account (`about:blank`)."
-        "403":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/Problem"
-          description: "`/problems/personal-only`: Business users (their linked accounts\
-            \ come with workspaces)."
       security:
       - bearer-jwt: []
       summary: List or sync linked accounts
@@ -1556,6 +2301,144 @@ components:
           type: integer
           format: int32
           example: 2
+    BusinessLinkedAccount:
+      type: object
+      description: "A linked account of a workspace, for the console and managers."
+      properties:
+        addedBy:
+          type: string
+          description: User id of who added it.
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+        addedByName:
+          type:
+          - string
+          - "null"
+          example: Asha Rao
+        color:
+          type:
+          - string
+          - "null"
+          example: "#25D366"
+        createdAt:
+          type: string
+          format: date-time
+          example: 2026-12-17T10:00:00Z
+        domain:
+          type:
+          - string
+          - "null"
+          example: mail.example.com
+        id:
+          type: string
+          example: 0f8b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d
+        identifier:
+          type:
+          - string
+          - "null"
+          description: "Phone number or username, decrypted."
+          example: "+919876543210"
+        label:
+          type: string
+          example: Bakery WhatsApp
+        type:
+          type: string
+          enum:
+          - WHATSAPP
+          - INSTAGRAM
+          - FACEBOOK
+          - TELEGRAM
+          - CUSTOM
+          example: WHATSAPP
+        updatedAt:
+          type: string
+          format: date-time
+          example: 2026-12-17T10:00:00Z
+        version:
+          type: integer
+          format: int64
+          example: 1
+        workspaceId:
+          type: string
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+        workspaceName:
+          type: string
+          example: Sunrise Bakery
+    BusinessLinkedAccountCreate:
+      type: object
+      description: A new linked account of a workspace; the server creates its id.
+      properties:
+        color:
+          type:
+          - string
+          - "null"
+          description: '`#RRGGBB`.'
+          example: "#25D366"
+          pattern: "^#[0-9A-Fa-f]{6}$"
+        domain:
+          type:
+          - string
+          - "null"
+          description: "`CUSTOM` only, and required there: lower-case host, no scheme\
+            \ or path."
+          example: mail.example.com
+          maxLength: 253
+          minLength: 0
+          pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+        identifier:
+          type:
+          - string
+          - "null"
+          description: "Phone number or username; stored encrypted, unique within\
+            \ the workspace."
+          example: "+919876543210"
+          maxLength: 100
+          minLength: 0
+        label:
+          type: string
+          description: "Trimmed, 1 to 60 characters."
+          example: Bakery WhatsApp
+          maxLength: 200
+          minLength: 0
+        type:
+          type: string
+          description: Must be one of the workspace's allowed types.
+          enum:
+          - WHATSAPP
+          - INSTAGRAM
+          - FACEBOOK
+          - TELEGRAM
+          - CUSTOM
+          example: WHATSAPP
+      required:
+      - label
+      - type
+    BusinessLinkedAccountUpdate:
+      type: object
+      description: Fields to change; null fields stay as they are. Raises the version.
+      properties:
+        color:
+          type:
+          - string
+          - "null"
+          description: '`#RRGGBB`.'
+          example: "#25D366"
+          pattern: "^#[0-9A-Fa-f]{6}$"
+        identifier:
+          type:
+          - string
+          - "null"
+          description: Phone number or username; unique within the workspace.
+          example: "+919876543210"
+          maxLength: 100
+          minLength: 0
+        label:
+          type:
+          - string
+          - "null"
+          description: "Trimmed, 1 to 60 characters."
+          example: Bakery WhatsApp
+          maxLength: 200
+          minLength: 0
     BusinessMember:
       type: object
       description: "A member. For a Billing caller only `userId`, `name` and `businessRole`\
@@ -1602,6 +2485,13 @@ components:
         userId:
           type: string
           example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+        workspaceRoles:
+          type:
+          - array
+          - "null"
+          description: Roles in non-archived workspaces.
+          items:
+            $ref: "#/components/schemas/MemberWorkspaceRole"
     BusinessMembers:
       type: object
       description: Members and pending invites (invites are empty for a Billing caller).
@@ -1877,8 +2767,9 @@ components:
           type:
           - string
           - "null"
-          description: "`CONSOLE` for the Business console (`SIGN_IN` only, Owner,\
-            \ Admin and Billing members only); default `APP`."
+          description: "`CONSOLE` for the Business console: `SIGN_IN` for Owner, Admin,\
+            \ Billing and workspace-manager members; `SIGN_UP` only with a pending\
+            \ invite that gives console access. Default `APP`."
           enum:
           - APP
           - CONSOLE
@@ -1908,8 +2799,9 @@ components:
           type:
           - string
           - "null"
-          description: "`CONSOLE` for the Business console (`SIGN_IN` only, Owner,\
-            \ Admin and Billing members only); default `APP`."
+          description: "`CONSOLE` for the Business console: `SIGN_IN` for Owner, Admin,\
+            \ Billing and workspace-manager members; `SIGN_UP` only with a pending\
+            \ invite that gives console access (`inviteToken` required). Default `APP`."
           enum:
           - APP
           - CONSOLE
@@ -1940,7 +2832,8 @@ components:
           - string
           - "null"
           description: "Sign-up from an invite link: the link's token, so an expired\
-            \ invite answers 410 `/problems/invite-expired`. Optional."
+            \ invite answers 410 `/problems/invite-expired`. Optional, except for\
+            \ a `CONSOLE` sign-up."
           maxLength: 128
           minLength: 0
       required:
@@ -2024,6 +2917,16 @@ components:
             minLength: 0
           maxItems: 50
           minItems: 1
+        workspaceRoles:
+          type:
+          - array
+          - "null"
+          description: Workspace roles given on join (not for Billing); workspaces
+            archived meanwhile are skipped.
+          items:
+            $ref: "#/components/schemas/WorkspaceGrant"
+          maxItems: 200
+          minItems: 0
       required:
       - emails
     InvitePreview:
@@ -2207,15 +3110,22 @@ components:
           type: integer
           format: int64
           example: 3
+        workspaceId:
+          type:
+          - string
+          - "null"
+          description: "Business members only: the item's workspace (absent for Personal\
+            \ users)."
     LinkedAccountList:
       type: object
       description: "The full live list, or the changes since `since` (tombstones included)."
       properties:
         full:
           type: boolean
-          description: "True when `items` is the whole live list (no `since`, or `since`\
-            \ older than 90 days): replace the local list. False: apply `items` as\
-            \ changes."
+          description: "True when `items` is the whole live list (no `since`, `since`\
+            \ older than 90 days, or for a Business member whose workspace access\
+            \ changed after `since`): replace the local list. False: apply `items`\
+            \ as changes."
           example: false
         items:
           type: array
@@ -2226,6 +3136,14 @@ components:
           format: date-time
           description: Send as `since` on the next sync.
           example: 2026-12-17T10:00:00Z
+        workspaces:
+          type:
+          - array
+          - "null"
+          description: "Business members only: the workspaces they can use (absent\
+            \ for Personal users)."
+          items:
+            $ref: "#/components/schemas/SyncWorkspace"
     LinkedAccountOrder:
       type: object
       description: One item's position in the list.
@@ -2341,6 +3259,22 @@ components:
           type: string
           description: "`free`, `plus` or `pro`."
           example: free
+    MemberWorkspaceRole:
+      type: object
+      description: One of a member's workspace roles.
+      properties:
+        name:
+          type: string
+          example: Sunrise Bakery
+        role:
+          type: string
+          enum:
+          - MANAGER
+          - MEMBER
+          example: MANAGER
+        workspaceId:
+          type: string
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
     PendingInvite:
       type: object
       description: An invite not yet used or expired.
@@ -2679,6 +3613,31 @@ components:
       required:
       - device
       - signUpToken
+    SyncWorkspace:
+      type: object
+      description: A workspace whose linked accounts the Business member can use.
+      properties:
+        color:
+          type:
+          - string
+          - "null"
+          example: "#F59E0B"
+        id:
+          type: string
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+        linkedAccountCount:
+          type: integer
+          format: int64
+          description: Live linked accounts in the workspace.
+          example: 3
+        myRole:
+          type: string
+          description: "MANAGER or MEMBER (workspace role), or OWNER or ADMIN (through\
+            \ the Business role)."
+          example: MEMBER
+        name:
+          type: string
+          example: Sunrise Bakery
     TransferOwner:
       type: object
       description: The active Admin or Billing member who becomes the Owner.
@@ -2697,6 +3656,245 @@ components:
           type: string
           description: "Trimmed, 1 to 80 characters."
           example: Asha Rao
+    Usage:
+      type: object
+      description: How many are used and the limit (-1 = unlimited).
+      properties:
+        limit:
+          type: integer
+          format: int32
+          example: 5
+        used:
+          type: integer
+          format: int64
+          example: 3
+    Workspace:
+      type: object
+      description: A workspace with its usage.
+      properties:
+        allowedTypes:
+          type: array
+          description: Linked account types that may be added.
+          items:
+            type: string
+            enum:
+            - WHATSAPP
+            - INSTAGRAM
+            - FACEBOOK
+            - TELEGRAM
+            - CUSTOM
+          uniqueItems: true
+        archivedAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+          description: Set when archived (restorable for 30 days).
+        color:
+          type:
+          - string
+          - "null"
+          example: "#F59E0B"
+        createdAt:
+          type: string
+          format: date-time
+          example: 2026-12-17T10:00:00Z
+        id:
+          type: string
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+        linkedAccounts:
+          $ref: "#/components/schemas/Usage"
+          description: Live linked accounts and the per-workspace limit.
+        managers:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkspaceManager"
+        memberCount:
+          type: integer
+          format: int64
+          description: Members with a workspace role.
+          example: 4
+        name:
+          type: string
+          example: Sunrise Bakery
+        notes:
+          type:
+          - string
+          - "null"
+    WorkspaceCreate:
+      type: object
+      description: A new workspace (one customer of the Business).
+      properties:
+        allowedTypes:
+          type:
+          - array
+          - "null"
+          description: Linked account types that may be added; omit for all.
+          items:
+            type: string
+            enum:
+            - WHATSAPP
+            - INSTAGRAM
+            - FACEBOOK
+            - TELEGRAM
+            - CUSTOM
+          maxItems: 2147483647
+          minItems: 1
+          uniqueItems: true
+        color:
+          type:
+          - string
+          - "null"
+          description: '`#RRGGBB`.'
+          example: "#F59E0B"
+          pattern: "^#[0-9A-Fa-f]{6}$"
+        managerUserId:
+          type:
+          - string
+          - "null"
+          description: An active member (not Billing) who becomes the workspace's
+            MANAGER.
+        name:
+          type: string
+          description: "Trimmed, 1 to 80 characters; unique among the Business's workspaces\
+            \ (case ignored)."
+          example: Sunrise Bakery
+          maxLength: 200
+          minLength: 0
+        notes:
+          type:
+          - string
+          - "null"
+          example: Instagram and WhatsApp for the Bandra outlet.
+          maxLength: 1000
+          minLength: 0
+      required:
+      - name
+    WorkspaceGrant:
+      type: object
+      description: A role in one workspace.
+      properties:
+        role:
+          type: string
+          enum:
+          - MANAGER
+          - MEMBER
+          example: MANAGER
+        workspaceId:
+          type: string
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+          minLength: 1
+      required:
+      - role
+      - workspaceId
+    WorkspaceManager:
+      type: object
+      description: A MANAGER of the workspace.
+      properties:
+        name:
+          type: string
+          example: Asha Rao
+        userId:
+          type: string
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+    WorkspaceMember:
+      type: object
+      description: "Someone with access to the workspace: a workspace role, or an\
+        \ Owner or Admin through their Business role."
+      properties:
+        businessRole:
+          type:
+          - string
+          - "null"
+          enum:
+          - OWNER
+          - ADMIN
+          - BILLING
+          example: ADMIN
+        email:
+          type: string
+          example: asha@acme.example
+        name:
+          type: string
+          example: Asha Rao
+        role:
+          type:
+          - string
+          - "null"
+          enum:
+          - MANAGER
+          - MEMBER
+          example: MEMBER
+        throughBusinessRole:
+          type: boolean
+          description: "True for Owners and Admins: they have access through their\
+            \ Business role."
+          example: false
+        userId:
+          type: string
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+    WorkspaceRoleChange:
+      type: object
+      description: The member's role in this workspace.
+      properties:
+        role:
+          type: string
+          enum:
+          - MANAGER
+          - MEMBER
+          example: MEMBER
+      required:
+      - role
+    WorkspaceUpdate:
+      type: object
+      description: Fields to change; null fields stay as they are. Narrowing `allowedTypes`
+        keeps existing linked accounts and only blocks adding new ones.
+      properties:
+        allowedTypes:
+          type:
+          - array
+          - "null"
+          items:
+            type: string
+            enum:
+            - WHATSAPP
+            - INSTAGRAM
+            - FACEBOOK
+            - TELEGRAM
+            - CUSTOM
+          maxItems: 2147483647
+          minItems: 1
+          uniqueItems: true
+        color:
+          type:
+          - string
+          - "null"
+          example: "#F59E0B"
+          pattern: "^#[0-9A-Fa-f]{6}$"
+        name:
+          type:
+          - string
+          - "null"
+          example: Sunrise Bakery
+          maxLength: 200
+          minLength: 0
+        notes:
+          type:
+          - string
+          - "null"
+          maxLength: 1000
+          minLength: 0
+    Workspaces:
+      type: object
+      description: "Workspaces the caller manages, and the Business's workspace usage\
+        \ (non-archived ones count)."
+      properties:
+        usage:
+          $ref: "#/components/schemas/Usage"
+        workspaces:
+          type: array
+          items:
+            $ref: "#/components/schemas/Workspace"
   securitySchemes:
     bearer-jwt:
       bearerFormat: JWT

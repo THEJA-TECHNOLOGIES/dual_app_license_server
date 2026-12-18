@@ -168,6 +168,42 @@ abstract class BusinessTestBase {
 		return this.client.post().uri("/v1/auth/refresh").bodyValue(Map.of("refreshToken", s.refresh())).exchange();
 	}
 
+	WebTestClient.ResponseSpec start(String email, String intent, String client) {
+		Map<String, Object> body = new HashMap<>(Map.of("email", email, "intent", intent));
+		if (client != null) {
+			body.put("client", client);
+		}
+		return this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", randomIp()).bodyValue(body).exchange();
+	}
+
+	WebTestClient.ResponseSpec verify(String email, String client, String displayName, String inviteToken) {
+		Map<String, Object> body = new HashMap<>(Map.of("email", email, "code", sender().lastCode(email), "device", device("browser-1")));
+		body.put("client", client);
+		body.put("displayName", displayName);
+		body.put("inviteToken", inviteToken);
+		return this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", randomIp()).bodyValue(body).exchange();
+	}
+
+	Session consoleSignIn(String email) {
+		start(email, "SIGN_IN", "CONSOLE").expectStatus().isAccepted();
+		return session(verify(email, "CONSOLE", null, null).expectStatus().isOk().expectBody(String.class).returnResult()
+			.getResponseBody(), email);
+	}
+
+	/** Joins from the console with the invite last sent to {@code email}. */
+	Session consoleSignUp(String email) {
+		start(email, "SIGN_UP", "CONSOLE").expectStatus().isAccepted();
+		return session(verify(email, "CONSOLE", "Console Name", sender().lastInviteToken(email)).expectStatus().isOk()
+			.expectBody(String.class).returnResult().getResponseBody(), email);
+	}
+
+	/** The Owner invites a Billing member, who joins from the console (Billing never uses Dual App). */
+	Session billing(Session owner) {
+		String email = randomEmail();
+		invite(owner, List.of(email), "BILLING").expectStatus().isOk();
+		return consoleSignUp(email);
+	}
+
 	static Map<String, Object> roleBody(String role) {
 		Map<String, Object> body = new HashMap<>();
 		body.put("businessRole", role);

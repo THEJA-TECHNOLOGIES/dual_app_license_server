@@ -66,7 +66,7 @@ public class BusinessController {
 		return this.business.update(principal.userId(), body);
 	}
 
-	@Operation(summary = "List members and pending invites", description = "Owner and Admin: members (name, email, role, status, app devices, last active day) and pending invites. Billing: names and roles only, no invites.")
+	@Operation(summary = "List members and pending invites", description = "Owner and Admin: members (name, email, role, status, app devices, last active day, workspace roles) and pending invites. Billing: names and roles only, no invites.")
 	@ApiResponse(responseCode = "200", description = "Members and invites.")
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
@@ -76,13 +76,13 @@ public class BusinessController {
 		return this.business.members(principal.userId());
 	}
 
-	@Operation(summary = "Change a member's Business role", description = "Owner or Admin. Only the Owner grants or removes ADMIN and BILLING; OWNER only by transfer; Admins can't change the Owner or other Admins.")
+	@Operation(summary = "Change a member's Business role", description = "Owner or Admin. Only the Owner grants or removes ADMIN and BILLING; OWNER only by transfer; Admins can't change the Owner or other Admins. To BILLING frees the seat, removes workspace roles and signs out app devices; from BILLING needs a free seat.")
 	@ApiResponse(responseCode = "204", description = "Changed.", content = @Content)
 	@ApiResponse(responseCode = "400", description = "`businessRole` is OWNER (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "404", description = "`/problems/member-not-found`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "409", description = "`/problems/owner-change-not-allowed`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/owner-change-not-allowed`, or `/problems/not-enough-seats` (leaving BILLING with no free seat).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)
 	@PatchMapping("/members/{userId}")
 	@ResponseStatus(HttpStatus.NO_CONTENT)
@@ -135,12 +135,12 @@ public class BusinessController {
 		return this.business.remove(principal.userId(), userId);
 	}
 
-	@Operation(summary = "Transfer ownership", description = "Owner only: an active Admin or Billing member becomes the Owner and the caller becomes an Admin.")
+	@Operation(summary = "Transfer ownership", description = "Owner only: an active Admin or Billing member becomes the Owner and the caller becomes an Admin. A Billing member takes a seat.")
 	@ApiResponse(responseCode = "204", description = "Transferred.", content = @Content)
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "404", description = "`/problems/member-not-found`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "409", description = "`/problems/invalid-transfer-target`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/invalid-transfer-target`, or `/problems/not-enough-seats` (a Billing member with no free seat).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)
 	@PostMapping("/transfer-owner")
 	@ResponseStatus(HttpStatus.NO_CONTENT)
@@ -148,12 +148,13 @@ public class BusinessController {
 		return this.business.transferOwner(principal.userId(), body.userId());
 	}
 
-	@Operation(summary = "Invite members", description = "Owner or Admin; ADMIN and BILLING only by the Owner. Personal emails and existing members are refused per email; the rest are emailed a link valid 7 days (a pending email gets a new link). If the new invites don't fit the free seats nothing is sent.")
+	@Operation(summary = "Invite members", description = "Owner or Admin; ADMIN and BILLING only by the Owner. Personal emails and existing members are refused per email; the rest are emailed a link valid 7 days (a pending email gets a new link). If the new invites don't fit the free seats nothing is sent. BILLING invites take no seat. `workspaceRoles` are given on join (not for Billing).")
 	@ApiResponse(responseCode = "200", description = "The outcome per email.")
 	@ApiResponse(responseCode = "400", description = "Invalid body or `businessRole` OWNER (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "409", description = "`/problems/not-enough-seats` (with `freeSeats` and `needed`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/workspace-not-found`: a `workspaceRoles` workspace is not a non-archived one of this Business.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/not-enough-seats` (with `freeSeats` and `needed`), or `/problems/invalid-workspace-member` (`workspaceRoles` for a Billing invite).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)
 	@PostMapping("/invites")
 	Mono<InviteResultsResponse> inviteMembers(@AuthenticationPrincipal CurrentPrincipal principal,

@@ -64,16 +64,21 @@ public class AuthService {
 	 * {@code SIGN_IN} code never creates one (404 {@code /problems/account-not-found}). A
 	 * matching {@code SIGN_UP} code needs {@code displayName}; it is checked before the code is
 	 * used, so a missing name is 400 and the code still works (a wrong code is still 401).
-	 * {@code client: CONSOLE} signs an Owner, Admin or Billing member in on a WEB device and never
-	 * creates a user.
+	 * {@code client: CONSOLE} signs an Owner, Admin or Billing member in on a WEB device; a
+	 * {@code SIGN_UP} code there joins with a console-granting invite (its {@code inviteToken} is
+	 * required, see {@link MembershipService#consoleJoinCheck}) exactly like the app sign-up.
 	 */
 	public Mono<SignInResponse> signInWithEmail(EmailVerifyRequest request, String clientIp) {
 		boolean console = request.client() == SignInClient.CONSOLE;
 		Mono<Void> appDevice = console ? Mono.empty() : Mono.fromRunnable(() -> requireAppDevice(request.device()));
 		return limit(SignInBudget.CODE_CHECK, clientIp).then(appDevice)
 			.then(this.emailCodes.verify(request.email(), request.code(), intent -> {
-				if (intent == SignInIntent.SIGN_UP && !console) {
+				if (intent == SignInIntent.SIGN_UP) {
 					UserService.requireDisplayName(request.displayName());
+					if (console && (request.inviteToken() == null || request.inviteToken().isBlank())) {
+						throw new ApiException(ErrorCode.BAD_REQUEST, "Invalid request content.").with("errors",
+								List.of(Map.of("field", "inviteToken", "message", "is required to join from the console")));
+					}
 				}
 			}))
 			.flatMap(verified -> {
@@ -81,6 +86,13 @@ public class AuthService {
 				if (console) {
 					DeviceInfo d = request.device();
 					DeviceInfo web = new DeviceInfo(d.installId(), Platform.WEB, d.model(), d.appVersion(), d.osVersion());
+					if (verified.maySignUp()) {
+						Mono<User> joined = this.memberships.consoleJoinCheck(verified.email(), request.inviteToken())
+							.then(this.users.findAndLink(identity)
+								.switchIfEmpty(Mono.defer(() -> this.users.create(identity,
+										UserService.requireDisplayName(request.displayName()), request.inviteToken()))));
+						return startSession(joined, web, request.inviteToken());
+					}
 					return this.memberships.consoleCheck(verified.email())
 						.then(startSession(this.users.findAndLink(identity), web, null));
 				}

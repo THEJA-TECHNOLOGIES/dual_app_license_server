@@ -108,7 +108,7 @@ class BusinessMemberTests extends BusinessTestBase {
 		Session owner = ownerOf("business-pro", 10);
 		Session admin = member(owner, "ADMIN");
 		Session otherAdmin = member(owner, "ADMIN");
-		Session billing = member(owner, "BILLING");
+		Session billing = billing(owner);
 		Session plain = member(owner, null);
 		String base = "/v1/business/members/";
 
@@ -155,7 +155,7 @@ class BusinessMemberTests extends BusinessTestBase {
 	@Test
 	void membersListHidesEmailsAndInvitesFromBilling() {
 		Session owner = ownerOf("business-pro", 10);
-		Session billing = member(owner, "BILLING");
+		Session billing = billing(owner);
 		invite(owner, List.of(randomEmail()), null).expectStatus().isOk();
 
 		String full = get("/v1/business/members", owner).expectStatus().isOk().expectBody(String.class).returnResult().getResponseBody();
@@ -209,8 +209,10 @@ class BusinessMemberTests extends BusinessTestBase {
 		assertThat(plain.claims().getStringClaim("biz")).isEqualTo(businessId(owner));
 		assertThat(plain.claims().getClaim("brole")).isNull();
 
-		get("/v1/linked-accounts", plain).expectStatus().isForbidden()
-			.expectBody().jsonPath("$.type").isEqualTo("/problems/personal-only");
+		// Reading syncs the member's workspaces (none yet); personal writes stay refused.
+		get("/v1/linked-accounts", plain).expectStatus().isOk().expectBody()
+			.jsonPath("$.items").isEmpty()
+			.jsonPath("$.workspaces").isEmpty();
 		this.client.put().uri("/v1/linked-accounts/{id}", UUID.randomUUID()).headers(h -> h.setBearerAuth(plain.access()))
 			.bodyValue(Map.of("label", "Work", "type", "WHATSAPP", "order", 0, "version", 1)).exchange()
 			.expectStatus().isForbidden();

@@ -69,6 +69,15 @@ public class DeviceService {
 			.then();
 	}
 
+	/** Revokes the user's active app devices (not console WEB sessions) and their refresh tokens (role changed to Billing). */
+	public Mono<Void> revokeAppDevices(String userId) {
+		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
+			.filter(device -> device.platform() != Platform.WEB)
+			.concatMap(device -> this.devices.save(device.withRevokedAt(this.clock.instant()))
+				.then(this.tokens.revokeDevice(device.id())))
+			.then();
+	}
+
 	/** Active app devices of the user (console sessions on WEB not counted). */
 	public Mono<Long> countAppDevices(String userId) {
 		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)

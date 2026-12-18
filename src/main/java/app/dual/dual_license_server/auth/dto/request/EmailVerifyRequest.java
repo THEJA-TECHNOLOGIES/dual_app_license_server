@@ -16,8 +16,8 @@ public record EmailVerifyRequest(@Schema(example = "asha@example.com") @NotBlank
 		@Schema(description = "The 6-digit code from the email.", example = "482913") @NotBlank @Pattern(regexp = "\\d{6}") String code,
 		@NotNull @Valid DeviceInfo device,
 		@Schema(description = "Required when the code was requested with `SIGN_UP` (trimmed, 1 to 80 characters); ignored for `SIGN_IN`.", example = "Asha Rao", nullable = true) String displayName,
-		@Schema(description = "`CONSOLE` for the Business console (`SIGN_IN` only, Owner, Admin and Billing members only); default `APP`.", example = "APP", nullable = true) SignInClient client,
-		@Schema(description = "Sign-up from an invite link: the link's token, so an expired invite answers 410 `/problems/invite-expired`. Optional.", nullable = true) @Size(max = 128) String inviteToken) {
+		@Schema(description = "`CONSOLE` for the Business console: `SIGN_IN` for Owner, Admin, Billing and workspace-manager members; `SIGN_UP` only with a pending invite that gives console access (`inviteToken` required). Default `APP`.", example = "APP", nullable = true) SignInClient client,
+		@Schema(description = "Sign-up from an invite link: the link's token, so an expired invite answers 410 `/problems/invite-expired`. Optional, except for a `CONSOLE` sign-up.", nullable = true) @Size(max = 128) String inviteToken) {
 
 	@Override
 	public String toString() {
