@@ -99,6 +99,11 @@ public class TokenService {
 	}
 
 	/** The user a refresh token belongs to, without using it; empty if the token is unknown. */
+	/** The stored refresh token for {@code value}, even if used, revoked or expired; empty if unknown. */
+	public Mono<RefreshToken> find(String value) {
+		return this.refreshTokens.findByTokenHash(Hashes.sha256(value));
+	}
+
 	public Mono<String> ownerOf(String value) {
 		return this.refreshTokens.findByTokenHash(Hashes.sha256(value)).map(RefreshToken::userId);
 	}

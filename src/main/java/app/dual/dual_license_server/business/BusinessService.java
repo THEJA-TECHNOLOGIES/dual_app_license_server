@@ -3,11 +3,15 @@ package app.dual.dual_license_server.business;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -28,18 +32,24 @@ import app.dual.dual_license_server.auth.EmailCodeService;
 import app.dual.dual_license_server.business.dto.request.ChangeRoleRequest;
 import app.dual.dual_license_server.business.dto.request.InviteMembersRequest;
 import app.dual.dual_license_server.business.dto.request.OnboardBusinessRequest;
+import app.dual.dual_license_server.business.dto.request.PolicyRequest;
 import app.dual.dual_license_server.business.dto.request.UpdateBusinessRequest;
 import app.dual.dual_license_server.business.dto.response.BusinessLimitsResponse;
 import app.dual.dual_license_server.business.dto.response.BusinessResponse;
+import app.dual.dual_license_server.business.dto.response.BusinessStatsResponse;
 import app.dual.dual_license_server.business.dto.response.InvitePreviewResponse;
 import app.dual.dual_license_server.business.dto.response.InviteResultsResponse;
 import app.dual.dual_license_server.business.dto.response.InviteResultsResponse.Outcome;
 import app.dual.dual_license_server.business.dto.response.MemberResponse;
+import app.dual.dual_license_server.business.dto.response.MemberDetailResponse;
+import app.dual.dual_license_server.business.dto.response.MemberDeviceResponse;
 import app.dual.dual_license_server.business.dto.response.MemberWorkspaceRoleResponse;
 import app.dual.dual_license_server.business.dto.response.MembersResponse;
 import app.dual.dual_license_server.business.dto.response.OnboardBusinessResponse;
 import app.dual.dual_license_server.business.dto.response.PendingInviteResponse;
+import app.dual.dual_license_server.business.dto.response.PolicyResponse;
 import app.dual.dual_license_server.business.dto.response.SeatsResponse;
+import app.dual.dual_license_server.business.dto.response.UsageResponse;
 import app.dual.dual_license_server.business.event.BusinessOwnerInvitedEvent;
 import app.dual.dual_license_server.business.event.MemberInvitedEvent;
 import app.dual.dual_license_server.business.mapper.BusinessMapper;
@@ -50,7 +60,10 @@ import app.dual.dual_license_server.common.PlanProperties.Plan;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.security.DataCipher;
+import app.dual.dual_license_server.device.Device;
 import app.dual.dual_license_server.device.DeviceService;
+import app.dual.dual_license_server.linkedaccount.LinkedAccount;
+import app.dual.dual_license_server.linkedaccount.LinkedAccountRepository;
 import app.dual.dual_license_server.user.User;
 import app.dual.dual_license_server.user.UserActivityDay;
 import app.dual.dual_license_server.user.UserRepository;
@@ -78,6 +91,8 @@ public class BusinessService {
 
 	private final WorkspaceRepository workspaces;
 
+	private final LinkedAccountRepository linkedAccounts;
+
 	private final UserRepository users;
 
 	private final DeviceService devices;
@@ -93,6 +108,8 @@ public class BusinessService {
 	private final TransactionalOperator transactional;
 
 	private final ApplicationEventPublisher events;
+
+	private final AuditService audit;
 
 	private final Clock clock;
 
@@ -186,7 +203,105 @@ public class BusinessService {
 			if (request.contactPhone() != null) {
 				b = b.withContactPhoneEnc(this.cipher.encrypt(request.contactPhone()));
 			}
-			return this.businesses.save(b.withUpdatedAt(this.clock.instant())).flatMap(saved -> toResponse(saved, caller.role()));
+			List<String> fields = new ArrayList<>();
+			Object[][] given = { { "name", request.name() }, { "legalName", request.legalName() }, { "gstin", request.gstin() },
+					{ "country", request.country() }, { "address", request.address() }, { "website", request.website() },
+					{ "industry", request.industry() }, { "teamSize", request.teamSize() }, { "billingEmail", request.billingEmail() },
+					{ "contactName", request.contactName() }, { "contactPhone", request.contactPhone() } };
+			for (Object[] field : given) {
+				if (field[1] != null) {
+					fields.add((String) field[0]);
+				}
+			}
+			return this.businesses.save(b.withUpdatedAt(this.clock.instant()))
+				.flatMap(saved -> audit(caller, "business.update", "BUSINESS", saved.id(), saved.name(), Map.of("fields", fields), null)
+					.then(toResponse(saved, caller.role())));
+		});
+	}
+
+	/**
+	 * {@code GET /v1/business/stats}: Owner or Admin. Computed live from members, devices, linked
+	 * accounts and user activity days (IST days, as recorded).
+	 */
+	public Mono<BusinessStatsResponse> stats(String userId) {
+		return caller(userId, BusinessRole.OWNER, BusinessRole.ADMIN).flatMap(caller -> {
+			Business b = caller.business();
+			Instant now = this.clock.instant();
+			LocalDate today = LocalDate.ofInstant(now, UserActivityDay.ACTIVITY_ZONE);
+			BusinessLimitsResponse limits = limits(b);
+			Criteria liveAccounts = Criteria.where("businessId").is(b.id()).and("workspaceId").ne(null).and("deletedAt").isNull();
+			Mono<List<String>> memberIds = this.members.findByBusinessId(b.id()).map(BusinessMember::userId).collectList();
+			Mono<List<Workspace>> live = this.workspaces.findByBusinessIdOrderByCreatedAtAsc(b.id())
+				.filter(w -> w.archivedAt() == null)
+				.collectList();
+			return memberIds.flatMap(ids -> {
+				Query activity = Query.query(Criteria.where("userId").in(ids).and("day").gte(today.minusDays(29).toString()));
+				Mono<Map<String, Set<String>>> usersPerDay = this.mongo.find(activity, UserActivityDay.class)
+					.collect(TreeMap::new, (days, day) -> days.computeIfAbsent(day.day(), _ -> new HashSet<>()).add(day.userId()));
+				Mono<Long> devicesSignedIn = this.mongo.count(Query.query(Criteria.where("userId").in(ids).and("revokedAt").isNull()
+					.and("platform").ne(Device.Platform.WEB)), Device.class);
+				return Mono.zip(seats(b, now), live, usersPerDay, devicesSignedIn,
+						this.mongo.count(Query.query(liveAccounts), LinkedAccount.class),
+						this.mongo.count(Query.query(Criteria.where("businessId").is(b.id()).and("workspaceId").ne(null)
+							.and("deletedAt").isNull().and("createdAt").gte(now.minus(Duration.ofDays(30)))), LinkedAccount.class))
+					.flatMap(found -> Flux.fromIterable(found.getT2())
+						.concatMap(w -> this.linkedAccounts.countByWorkspaceIdAndDeletedAtIsNull(w.id())
+							.map(count -> new BusinessStatsResponse.WorkspaceUsage(w.id(), w.name(), count,
+									limits.linkedAccountsPerWorkspace())))
+						.collectList()
+						.map(perWorkspace -> {
+							SeatsResponse seats = found.getT1();
+							Map<String, Set<String>> days = found.getT3();
+							List<BusinessStatsResponse.Day> perDay = new ArrayList<>();
+							Set<String> lastWeek = new HashSet<>();
+							for (int i = 29; i >= 0; i--) {
+								String date = today.minusDays(i).toString();
+								Set<String> active = days.getOrDefault(date, Set.of());
+								perDay.add(new BusinessStatsResponse.Day(date, active.size()));
+								if (i < 7) {
+									lastWeek.addAll(active);
+								}
+							}
+							return new BusinessStatsResponse(
+									new BusinessStatsResponse.Seats(seats.used(), seats.total(), seats.invited()),
+									new UsageResponse(found.getT2().size(), limits.workspaces()),
+									new BusinessStatsResponse.LinkedAccounts(found.getT5(), found.getT6()),
+									new BusinessStatsResponse.ActiveMembers(days.getOrDefault(today.toString(), Set.of()).size(),
+											lastWeek.size()),
+									found.getT4(), perDay, perWorkspace);
+						}));
+			});
+		});
+	}
+
+	/** {@code GET /v1/business/policy}: Owner or Admin. */
+	public Mono<PolicyResponse> policy(String userId) {
+		return caller(userId, BusinessRole.OWNER, BusinessRole.ADMIN)
+			.map(caller -> this.mapper.toPolicy(caller.business().policyOrDefault()));
+	}
+
+	/**
+	 * {@code PUT /v1/business/policy}: Owner or Admin. {@code maxDevicesPerMember} must be 1 or
+	 * more and within the plan's device limit (any number on unlimited plans). Nothing existing
+	 * changes: narrower rules only block new linked accounts and devices.
+	 */
+	public Mono<PolicyResponse> updatePolicy(String userId, PolicyRequest request) {
+		return caller(userId, BusinessRole.OWNER, BusinessRole.ADMIN).flatMap(caller -> {
+			Business b = caller.business();
+			Integer max = request.maxDevicesPerMember();
+			int planMax = this.plans.maxDevices(b.planCode());
+			if (max != null && (max < 1 || (planMax != PlanProperties.UNLIMITED && max > planMax))) {
+				return Mono.error(badField("maxDevicesPerMember",
+						(planMax == PlanProperties.UNLIMITED) ? "must be 1 or more" : "must be between 1 and " + planMax));
+			}
+			Business.Policy policy = new Business.Policy(request.requireLock(), request.allowedTypes(), max);
+			Map<String, Object> details = new LinkedHashMap<>();
+			details.put("requireLock", policy.requireLock());
+			details.put("allowedTypes", policy.allowedTypes().stream().map(Enum::name).sorted().toList());
+			details.put("maxDevicesPerMember", (max == null) ? "plan" : max);
+			return this.businesses.save(b.withPolicy(policy).withUpdatedAt(this.clock.instant()))
+				.flatMap(saved -> audit(caller, "policy.update", "POLICY", saved.id(), saved.name(), details, null)
+					.thenReturn(this.mapper.toPolicy(saved.policyOrDefault())));
 		});
 	}
 
@@ -244,7 +359,9 @@ public class BusinessService {
 			.flatMap(caller -> this.invites.findById(inviteId)
 				.filter(invite -> invite.businessId().equals(caller.business().id()) && invite.isPending(this.clock.instant())))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVITE_NOT_FOUND)))
-			.flatMap(this.invites::delete);
+			.flatMap(invite -> this.invites.delete(invite)
+				.then(caller(userId).flatMap(caller -> audit(caller, "invite.revoke", "INVITE", invite.id(),
+						mask(this.cipher.decrypt(invite.emailEnc())), null, null))));
 	}
 
 	/** {@code GET /v1/business/invites/{token}} (public): 404 for an unknown token. */
@@ -298,6 +415,53 @@ public class BusinessService {
 	}
 
 	/**
+	 * {@code GET /v1/business/members/{userId}}: Owner or Admin. Profile, roles in non-archived
+	 * workspaces, app devices (wiped ones until the wipe is received) and the device limit.
+	 */
+	public Mono<MemberDetailResponse> member(String userId, String targetUserId) {
+		return caller(userId, BusinessRole.OWNER, BusinessRole.ADMIN)
+			.flatMap(caller -> this.members.findByBusinessIdAndUserId(caller.business().id(), targetUserId)
+				.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.MEMBER_NOT_FOUND)))
+				.flatMap(target -> this.users.findById(targetUserId).flatMap(user -> this.workspaces
+					.findByBusinessIdOrderByCreatedAtAsc(caller.business().id())
+					.filter(w -> w.archivedAt() == null)
+					.collectMap(Workspace::id)
+					.flatMap(live -> workspaceRoles(targetUserId, live))
+					.zipWith(this.devices.memberDevices(targetUserId))
+					.zipWith(this.devices.deviceLimit(targetUserId, caller.business().planCode()))
+					.zipWith(lastActiveDay(targetUserId).defaultIfEmpty(""))
+					.map(t -> this.mapper.toMemberDetail(target, user, t.getT2().isEmpty() ? null : t.getT2(), t.getT1().getT1().getT1(),
+							this.mapper.toMemberDevices(t.getT1().getT1().getT2()), t.getT1().getT2())))));
+	}
+
+	/** Signs a member out of one device (as {@code DELETE /v1/devices/{id}}); 404 if not theirs. */
+	public Mono<Void> signOutDevice(String userId, String targetUserId, String deviceId) {
+		return deviceTarget(userId, targetUserId).flatMap(caller -> this.devices.memberDevices(targetUserId)
+			.flatMap(list -> this.devices.remove(targetUserId, deviceId)
+				.then(auditMember(caller, "member.device-sign-out", targetUserId, list.stream()
+					.filter(device -> device.id().equals(deviceId))
+					.findFirst()
+					.map(device -> Map.<String, Object>of("device", AuditService.deviceLabel(device)))
+					.orElse(null), null))));
+	}
+
+	/** Signs a member out of all their Dual App devices; console (WEB) sessions stay. */
+	public Mono<Void> signOutAll(String userId, String targetUserId) {
+		return deviceTarget(userId, targetUserId).flatMap(caller -> this.devices.revokeAppDevices(targetUserId)
+			.then(auditMember(caller, "member.sign-out-all", targetUserId, null, null)));
+	}
+
+	/**
+	 * Remote wipe: marks the member's active app devices for wiping and signs them out; each
+	 * learns it on its next refresh (403 {@code /problems/device-wiped}). The member stays.
+	 */
+	public Mono<List<MemberDeviceResponse>> wipe(String userId, String targetUserId) {
+		return deviceTarget(userId, targetUserId).flatMap(caller -> this.devices.wipeAppDevices(targetUserId)
+			.flatMap(wiped -> auditMember(caller, "member.wipe", targetUserId, Map.of("devices", wiped.size()), null)
+				.thenReturn(this.mapper.toMemberDevices(wiped))));
+	}
+
+	/**
 	 * {@code PATCH /v1/business/members/{userId}}: Owner or Admin. Only the Owner grants or removes
 	 * ADMIN and BILLING; nobody sets OWNER; Admins can't change the Owner or other Admins. To
 	 * BILLING frees the seat, removes workspace roles and revokes app devices; from BILLING needs a
@@ -316,15 +480,18 @@ public class BusinessService {
 				return Mono.error(new ApiException(ErrorCode.BUSINESS_ROLE_REQUIRED));
 			}
 			BusinessMember changed = target.withBusinessRole(role).withAccessChangedAt(this.clock.instant());
+			Mono<Void> audited = auditMember(caller, "member.role-change", target.userId(),
+					Map.of("from", roleName(target.businessRole()), "to", roleName(role)), null);
 			if (role == BusinessRole.BILLING && target.businessRole() != BusinessRole.BILLING) {
 				return this.transactional.transactional(this.members.save(changed.withUsesSeat(false))
 					.then(this.workspaceMembers.deleteByUserId(target.userId())))
-					.then(this.devices.revokeAppDevices(target.userId()));
+					.then(this.devices.revokeAppDevices(target.userId()))
+					.then(audited);
 			}
 			if (target.businessRole() == BusinessRole.BILLING && role != BusinessRole.BILLING) {
-				return needSeat(caller.business()).then(this.members.save(changed.withUsesSeat(true))).then();
+				return needSeat(caller.business()).then(this.members.save(changed.withUsesSeat(true))).then(audited);
 			}
-			return this.members.save(changed).then();
+			return this.members.save(changed).then(audited);
 		});
 	}
 
@@ -336,27 +503,31 @@ public class BusinessService {
 		return target(userId, targetUserId)
 			.flatMap(found -> this.members.save(found.getT2()
 				.withStatus(BusinessMember.Status.SUSPENDED)
-				.withSuspendedReason(reason.trim())))
-			.then(this.devices.revokeAll(targetUserId));
+				.withSuspendedReason(reason.trim()))
+				.then(this.devices.revokeAll(targetUserId))
+				.then(auditMember(found.getT1(), "member.suspend", targetUserId, null, reason.trim())));
 	}
 
 	public Mono<Void> resume(String userId, String targetUserId) {
 		return target(userId, targetUserId)
-			.flatMap(found -> this.members.save(found.getT2().withStatus(BusinessMember.Status.ACTIVE).withSuspendedReason(null)))
-			.then();
+			.flatMap(found -> this.members.save(found.getT2().withStatus(BusinessMember.Status.ACTIVE).withSuspendedReason(null))
+				.then(auditMember(found.getT1(), "member.resume", targetUserId, null, null)));
 	}
 
 	/**
 	 * Removes a member: deletes the membership and workspace roles and disables the user (one
-	 * transaction), then revokes all their devices. The seat is free; a later re-invite re-activates the same user.
+	 * transaction), then wipes their app devices and revokes all their devices. The seat is free; a later re-invite re-activates the same user.
 	 */
-	public Mono<Void> remove(String userId, String targetUserId) {
+	public Mono<Void> remove(String userId, String targetUserId, String reason) {
 		return target(userId, targetUserId)
 			.flatMap(found -> this.transactional.transactional(this.members.delete(found.getT2())
 				.then(this.workspaceMembers.deleteByUserId(targetUserId))
 				.then(this.users.findById(targetUserId))
-				.flatMap(user -> this.users.save(user.withStatus(User.Status.DISABLED).withBusinessId(null)))))
-			.then(this.devices.revokeAll(targetUserId));
+				.flatMap(user -> this.users.save(user.withStatus(User.Status.DISABLED).withBusinessId(null))))
+				.then(this.devices.wipeAppDevices(targetUserId))
+				.then(this.devices.revokeAll(targetUserId))
+				.then(auditMember(found.getT1(), "member.remove", targetUserId, null,
+						StringUtils.hasText(reason) ? reason.trim() : null)));
 	}
 
 	/**
@@ -380,7 +551,7 @@ public class BusinessService {
 							.withUsesSeat(true).withAccessChangedAt(now))
 						.then(this.members.save(caller.member().withBusinessRole(BusinessRole.ADMIN).withAccessChangedAt(now)))
 						.then(this.businesses.save(caller.business().withOwnerUserId(targetUserId).withUpdatedAt(now)))))
-						.then();
+						.then(auditMember(caller, "owner.transfer", targetUserId, null, null));
 				}));
 	}
 
@@ -401,6 +572,41 @@ public class BusinessService {
 					}
 					return Mono.just(Tuples.of(caller, target));
 				}));
+	}
+
+	/**
+	 * For device actions: like {@link #target}, except that the Owner or an Admin may act on
+	 * themself.
+	 */
+	private Mono<Caller> deviceTarget(String userId, String targetUserId) {
+		return userId.equals(targetUserId) ? caller(userId, BusinessRole.OWNER, BusinessRole.ADMIN)
+				: target(userId, targetUserId).map(Tuple2::getT1);
+	}
+
+	private Mono<Void> audit(Caller caller, String action, String targetType, String targetId, String targetLabel,
+			Map<String, Object> details, String reason) {
+		return this.audit.record(AuditService.Entry.builder()
+			.businessId(caller.business().id())
+			.actorUserId(caller.member().userId())
+			.action(action)
+			.targetType(targetType)
+			.targetId(targetId)
+			.targetLabel(targetLabel)
+			.details(details)
+			.reason(reason)
+			.build());
+	}
+
+	/** An audit event about a member, labelled with their name. */
+	private Mono<Void> auditMember(Caller caller, String action, String targetUserId, Map<String, Object> details, String reason) {
+		return this.users.findById(targetUserId)
+			.mapNotNull(User::displayName)
+			.defaultIfEmpty("")
+			.flatMap(name -> audit(caller, action, "MEMBER", targetUserId, name.isEmpty() ? null : name, details, reason));
+	}
+
+	private static String roleName(BusinessRole role) {
+		return (role == null) ? "MEMBER" : role.name();
 	}
 
 	/** The caller's membership and Business, requiring one of {@code roles} (none: any member). */
@@ -483,7 +689,9 @@ public class BusinessService {
 						.defaultIfEmpty(fresh)
 						.flatMap(this.invites::save)
 						.doOnNext(saved -> this.events.publishEvent(new MemberInvitedEvent(r.email(), business.name(),
-								inviter.isEmpty() ? null : inviter, role, token, saved.expiresAt())));
+								inviter.isEmpty() ? null : inviter, role, token, saved.expiresAt())))
+						.flatMap(saved -> audit(caller, "invite.send", "INVITE", saved.id(), mask(r.email()),
+								Map.of("businessRole", roleName(role), "workspaces", grants.size()), null));
 				})
 				.then(Mono.just(new InviteResultsResponse(new ArrayList<>(results)))));
 	}

@@ -78,7 +78,7 @@ class SecurityConfigTests {
 		this.users.findById(userId)
 			.switchIfEmpty(this.users.insert(new User(userId, null, User.Status.ACTIVE, "free", now, null, null, null, null)))
 			.block();
-		return this.devices.insert(new Device(Ids.newId(), userId, Ids.newId(), Platform.ANDROID, "Pixel", "3.0", now, now, null, null))
+		return this.devices.insert(new Device(Ids.newId(), userId, Ids.newId(), Platform.ANDROID, "Pixel", "3.0", now, now, null, null, null, null))
 			.block();
 	}
 

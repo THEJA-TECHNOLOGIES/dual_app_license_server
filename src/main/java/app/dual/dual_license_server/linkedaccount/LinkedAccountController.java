@@ -55,6 +55,40 @@ public class LinkedAccountController {
 		return this.linkedAccounts.list(principal.userId(), since);
 	}
 
+	@Operation(summary = "This device uses a linked account", description = "Dual App, Business members: records that the calling device has this workspace login set up, so admins see how many devices use it. Idempotent.")
+	@ApiResponse(responseCode = "204", description = "Recorded.", content = @Content)
+	@ApiResponse(responseCode = "400", description = "Called from the console (`about:blank`).",
+			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "Missing or invalid access token, removed device or disabled account (`about:blank`).",
+			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`: not a Business member.",
+			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/linked-account-not-found`: unknown, deleted or not in a workspace the caller can use.",
+			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@PutMapping("/{id}/device")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	Mono<Void> markLinkedAccountDevice(@AuthenticationPrincipal CurrentPrincipal principal,
+			@Parameter(description = "The linked account id.") @PathVariable String id) {
+		return this.linkedAccounts.markDevice(principal.userId(), principal.deviceId(), id, true);
+	}
+
+	@Operation(summary = "This device no longer uses a linked account", description = "Dual App, Business members: the opposite of the PUT. Idempotent.")
+	@ApiResponse(responseCode = "204", description = "Removed.", content = @Content)
+	@ApiResponse(responseCode = "400", description = "Called from the console (`about:blank`).",
+			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "Missing or invalid access token, removed device or disabled account (`about:blank`).",
+			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`: not a Business member.",
+			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/linked-account-not-found`: unknown, deleted or not in a workspace the caller can use.",
+			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@DeleteMapping("/{id}/device")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	Mono<Void> unmarkLinkedAccountDevice(@AuthenticationPrincipal CurrentPrincipal principal,
+			@Parameter(description = "The linked account id.") @PathVariable String id) {
+		return this.linkedAccounts.markDevice(principal.userId(), principal.deviceId(), id, false);
+	}
+
 	@Operation(summary = "Set the order", description = "Sets `order` of the user's own items and raises `version` on each one whose order changed; unknown ids are ignored.")
 	@ApiResponse(responseCode = "204", description = "Saved.", content = @Content)
 	@ApiResponse(responseCode = "400", description = "Invalid body (`about:blank`).",

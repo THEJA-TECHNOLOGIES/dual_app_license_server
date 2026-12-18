@@ -33,7 +33,7 @@ public interface LinkedAccountMapper {
 	@Mapping(target = "identifier", source = "account.identifierEnc", qualifiedByName = "decrypt")
 	@Mapping(target = "id", source = "account.id")
 	@Mapping(target = "color", source = "account.color")
-	BusinessLinkedAccountResponse toBusiness(LinkedAccount account, String workspaceName, String addedByName,
+	BusinessLinkedAccountResponse toBusiness(LinkedAccount account, String workspaceName, String addedByName, long devicesUsing,
 			@Context DataCipher cipher);
 
 	@Mapping(target = "id", source = "workspace.id")

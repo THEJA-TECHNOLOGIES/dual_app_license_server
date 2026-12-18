@@ -131,7 +131,7 @@ public class AuthController {
 	@ApiResponse(responseCode = "200", description = "New token pair.", content = @Content(schema = @Schema(implementation = SignInResponse.class)))
 	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "`/problems/invalid-refresh-token` (unknown, expired or revoked) or `/problems/token-reused` (family revoked).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "403", description = "`/problems/account-disabled`: the account is disabled; `/problems/member-suspended` or `/problems/business-suspended` (with `reason`): a suspended Business member or Business; `/problems/console-only`: a Billing member outside the console.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/device-wiped`: an admin wiped this device (delete the Business data); `/problems/account-disabled`: the account is disabled; `/problems/member-suspended` or `/problems/business-suspended` (with `reason`): a suspended Business member or Business; `/problems/console-only`: a Billing member outside the console.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@PostMapping("/refresh")
 	Mono<SignInResponse> refresh(@Valid @RequestBody RefreshRequest body) {
 		return this.sessions.refresh(body);

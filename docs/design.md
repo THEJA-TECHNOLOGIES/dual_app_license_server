@@ -147,7 +147,7 @@ The same plan codes (`free`, `plus`, `pro`) are the entitlement IDs in RevenueCa
 **The license token.** A compact JWT signed with ES256 by the server's private key (see Security). The app ships the public keys (and can refresh them from `/.well-known/jwks.json`) and verifies the signature locally. Claims:
 
 - Header: `alg` ES256, `typ` `license+jwt`, `kid` (the same key and `kid` as access tokens; the API refuses a `license+jwt` token as a bearer token).
-- Claims: `iss`, `sub` user ID, `did` device ID, `ed` edition, `plan`, `lim` (`linkedAccounts`, `devices` as numbers with -1 = unlimited; `desktop`, `sync`, `loginSync`), `iat`, `exp` = `iat` + `app.license.valid-for` (7 days), `grace` = `exp` + `app.license.grace` (14 days, epoch seconds), `jti`.
+- Claims: `iss`, `sub` user ID, `did` device ID, `ed` edition, `plan`, `lim` (`linkedAccounts`, `devices` as numbers with -1 = unlimited; `desktop`, `sync`, `loginSync`), `pol` (Business members only: `requireLock`, `allowedTypes`), `iat`, `exp` = `iat` + `app.license.valid-for` (7 days), `grace` = `exp` + `app.license.grace` (14 days, epoch seconds), `jti`.
 - Every issued license is recorded in `licenses` for audit only (removed 90 days after `exp`); the app never asks the server whether a license is valid.
 
 **Lifecycle.**
@@ -212,14 +212,14 @@ When a signed-in user adds an account, the app saves it locally and sends a smal
 
 ## Business edition
 
-Dual App has two editions: Personal and Business. A Business is a company (often an agency) that Theja sets up by hand; its people are members, and each member who uses Dual App takes one seat (Billing members use only the console and take none). One email is either Personal or Business, never both, and a user belongs to at most one Business. Workspaces (below) hold each customer's linked accounts; policies and the rest of the console come in later changes.
+Dual App has two editions: Personal and Business. A Business is a company (often an agency) that Theja sets up by hand; its people are members, and each member who uses Dual App takes one seat (Billing members use only the console and take none). One email is either Personal or Business, never both, and a user belongs to at most one Business. Workspaces (below) hold each customer's linked accounts; Business operations (below) cover policy, members' devices, the audit log and stats.
 
 - **Plans:** `business-free` (1 device, 2 workspaces, 5 linked accounts per workspace, 2 included seats), `business-plus` (unlimited devices, 4 workspaces, 10 per workspace, seats bought), `business-pro` (unlimited). All have desktop and sync, no login sync; the personal `max-linked-accounts` does not apply. Config keys `app.plans.<code>.max-workspaces`, `max-linked-accounts-per-workspace`, `included-seats`; a Business may override the workspace limits (`limitOverrides`). A member's `planCode` is set to the Business's plan when they join, so device limits, the `plan` claim and licenses come from it (a later plan change must update the members).
 - **Roles:** each member has at most one Business role: OWNER (exactly one), ADMIN, BILLING, or none. The server checks the role on every `/v1/business` call and takes the Business from the caller's membership, never from the URL: too low is 403 `/problems/business-role-required`, another Business's member or invite is 404. Only the Owner grants or removes ADMIN and BILLING; OWNER changes only by `POST /v1/business/transfer-owner` (to an active Admin or Billing member, else 409 `/problems/invalid-transfer-target`); the Owner can't be changed, suspended or removed (409 `/problems/owner-change-not-allowed`); Admins can't act on other Admins.
 - **Onboarding (temporary):** `POST /dev/businesses` exists only with `app.dev-tools.enabled=true`, which stops startup under `prod`. It creates the Business (ACTIVE) and an OWNER invite (409 `/problems/email-in-use` if the owner email has an account) and emails the link (`BusinessOwnerInvitedEvent`). Theja Admin replaces it.
 - **Invites:** members join only by invite. `POST /v1/business/invites` (Owner or Admin; ADMIN and BILLING only by the Owner) takes 1 to 50 emails; a Personal user's email or any Business member's is refused per email (`EMAIL_IS_PERSONAL`, `ALREADY_MEMBER`) while the rest go out. Seats: members with `usesSeat` (suspended ones too) plus pending invites plus the new ones must fit in the seats (`included-seats` for business-free), else the whole request is 409 `/problems/not-enough-seats` with `freeSeats` and `needed`. BILLING invites take no seat. An invite may carry `workspaceRoles`, given on join (workspaces archived meanwhile are skipped). Re-inviting a pending email replaces its token and resets the 7 days. Invites store only hashes of the email and token (plus the encrypted email); joining marks them used so the public preview (`GET /v1/business/invites/{token}`) can say USED. `MemberInvitedEvent` sends the email.
 - **Joining:** a sign-up (email code, Google, Apple or `/v1/auth/oauth/sign-up`) whose verified email has a pending invite creates a BUSINESS user with `businessId`, the Business plan and a member row (role from the invite), and uses up the invite, in one transaction. A suspended Business is 403 `/problems/business-suspended`. An expired invite is ignored, except 410 `/problems/invite-expired` when the request carries its `inviteToken`. Removed members are disabled; when one is invited again, signing in or up re-activates that same user.
-- **Member sign-in rules:** a suspended member gets 403 `/problems/member-suspended` (with `reason`) at sign-in and refresh; a suspended Business gets 403 `/problems/business-suspended` for all its members, and the access-token check refuses them with the same types. Suspending revokes the member's devices; removing deletes the membership, revokes the devices and disables the user, freeing the seat.
+- **Member sign-in rules:** a suspended member gets 403 `/problems/member-suspended` (with `reason`) at sign-in and refresh; a suspended Business gets 403 `/problems/business-suspended` for all its members, and the access-token check refuses them with the same types. Suspending revokes the member's devices; removing deletes the membership, wipes the app devices, revokes all devices and disables the user, freeing the seat.
 - **Console sign-in:** the console uses the email-code endpoints with `client: CONSOLE`. Only active Owner, Admin and Billing members and MANAGERs of a non-archived workspace of a non-suspended Business get a code or sign in; `SIGN_UP` is allowed only with a pending invite that gives one of those (verify needs its `inviteToken`) and joins like the app sign-up; everyone else, unknown emails included, gets the same 403 `/problems/not-business-admin`. The console signs in on a device with platform `WEB`, which never counts toward the device limit and never gets a license (403 `/problems/no-license-for-web`); app sign-ins can't use `WEB`. No Google or Apple for the console.
 - **What Dual App sees:** the access token has `ed`, `biz` and `brole`; `/v1/me` has `business`; licenses carry the Business plan; `GET /v1/linked-accounts` returns the member's workspace linked accounts (see Workspaces), while personal writes are 403 `/problems/personal-only`. Billing members are refused in Dual App: app sign-in and app refresh are 403 `/problems/console-only`; becoming Billing frees the seat, removes workspace roles and signs out app devices; leaving Billing (or becoming Owner) needs a free seat.
 
@@ -234,6 +234,17 @@ A workspace is one customer of a Business (an agency's client). It holds that cu
 - **Sync:** for a Business member `GET /v1/linked-accounts` returns the linked accounts of every non-archived workspace they can use (Owner and Admin: all), each with `workspaceId`, plus `workspaces` (`id`, `name`, `color`, `myRole`, `linkedAccountCount`). Every change to a member's workspace access (role added, changed or removed, a workspace of theirs archived or restored, Business role changed) sets their `accessChangedAt`; a sync whose `since` is not after it gets the full list (`full: true`), so lost access disappears on the device.
 - **Members:** removing a member deletes their workspace roles; suspending keeps them. `GET /v1/business/members` shows each member's workspace roles.
 
+### Business operations
+
+Owners and Admins ("admins") run the Business from the console; Billing and plain members get 403 `/problems/business-role-required`.
+
+- **Policy:** `Business.policy` (defaults when missing): `requireLock` (false), `allowedTypes` (all), `maxDevicesPerMember` (null = the plan's limit; 1 or more and within the plan's limit, else 400). A workspace linked account needs its type in the Business's and the workspace's allowed types (409 `/problems/type-not-allowed`); workspace types must be a subset of the Business's (400; a new workspace without types gets the Business's). A member's device limit is the smaller of the plan's and `maxDevicesPerMember` (the usual 409 `/problems/device-limit`). Members get `pol` in licenses and `business.policy` in `/v1/me`. Narrowing the policy changes nothing that exists and signs nobody out.
+- **Members' devices:** `GET /v1/business/members/{userId}` shows profile, workspace roles, app devices (wiped ones until they receive the wipe) and the device limit. Admins sign a member out of one device (as `DELETE /v1/devices/{id}`) or all app devices (console sessions stay). Nobody acts on the Owner except the Owner on themself (409 `/problems/owner-change-not-allowed`); Admins don't act on other Admins (403).
+- **Remote wipe:** `POST /v1/business/members/{userId}/wipe` sets `wipeRequestedAt` on each active app device and revokes it with its refresh tokens; the member stays. A refresh with a token issued before the wipe is 403 `/problems/device-wiped` (the first one sets `wipeDeliveredAt`); Dual App then deletes the Business's data. Removing a member also wipes; suspending doesn't. Signing in again from the same install works.
+- **Devices using a linked account:** Dual App calls `PUT` or `DELETE /v1/linked-accounts/{id}/device` when a workspace login is set up on or removed from the device (Business members who can use it; WEB is 400; idempotent). Rows go when the device is revoked or wiped and when the linked account is deleted. Workspace linked-account responses show `devicesUsing`.
+- **Audit log:** `audit_events` is append-only (never updated or deleted, no TTL). Each Business write (invite.send, invite.revoke, member.join, member.role-change, member.suspend, member.resume, member.remove, member.sign-out-all, member.device-sign-out, member.wipe, owner.transfer, business.update, policy.update, workspace.create, workspace.update, workspace.archive, workspace.restore, workspace.member-set, workspace.member-remove, account.add, account.update, account.remove) records actor, role (Business role, else workspace role, else MEMBER), target, workspace, small `details` (labels only: never identifiers, codes or tokens; invite emails masked), `reason`, device label ("Dual App · Android", or the console's reported browser and OS) and IP, in the same flow, so a failed audit write fails the request. `GET /v1/business/audit` lists the last 365 days newest first (filters `userId` = actor or target, `action`, `workspaceId`, `q` on actor name and target label, `from`, `to`; `page` from 0, `size` up to 100; with `total`). `GET /v1/business/audit/export` gives the same as CSV (at most 10,000 rows; 10 per hour per Business).
+- **Stats:** `GET /v1/business/stats` computes seats, workspaces, linked accounts (total, added in 30 days), active members (today, 7 days, per day for 30 days, from `user_activity_days`, IST days), signed-in app devices and per-workspace usage, live per request.
+
 ## Data model
 
 The MongoDB collections below hold everything the server knows: users and their sign-in identities, devices, refresh tokens, synced linked accounts, site failure reports, plans, subscriptions, billing events, licenses, daily activity, and short-lived sign-in data (codes, rate limits, pending sign-ins, sign-up tokens). IDs are UUIDv7 strings (time-ordered), times are UTC.
@@ -241,13 +252,15 @@ The MongoDB collections below hold everything the server knows: users and their 
 | Collection | Key fields | Indexes and notes |
 | --- | --- | --- |
 | users | \_id, email, displayName, edition (PERSONAL, BUSINESS), businessId (members), status, planCode, createdAt, deletedAt | Unique on email (lower-case) where present |
-| businesses | \_id, name, legalName, gstin, country, address, website, industry, teamSize, billingEmail, contactName, contactPhoneEnc, logoUrl, ownerUserId, planCode, seats, limitOverrides, status (ACTIVE, GRACE, RESTRICTED, SUSPENDED), suspendedReason, createdAt, updatedAt | contactPhoneEnc encrypted like identifiers |
+| businesses | \_id, name, legalName, gstin, country, address, website, industry, teamSize, billingEmail, contactName, contactPhoneEnc, logoUrl, ownerUserId, planCode, seats, limitOverrides, policy, status (ACTIVE, GRACE, RESTRICTED, SUSPENDED), suspendedReason, createdAt, updatedAt | contactPhoneEnc encrypted like identifiers |
 | business\_members | \_id, businessId, userId, businessRole (OWNER, ADMIN, BILLING or null), usesSeat, status (ACTIVE, SUSPENDED), suspendedReason, invitedBy, joinedAt, accessChangedAt | Unique on businessId + userId and on userId (one Business per user) |
 | workspaces | \_id, businessId, name, notes, color, allowedTypes, createdBy, createdAt, updatedAt, archivedAt | Index on businessId |
 | workspace\_members | \_id, workspaceId, businessId, userId, role (MANAGER, MEMBER), addedBy, addedAt | Unique on workspaceId + userId; index on userId |
 | business\_invites | \_id, businessId, emailHash, emailEnc, businessRole, usesSeat, invitedBy, tokenHash, createdAt, expiresAt, usedAt, workspaceRoles | Unique on businessId + emailHash and on tokenHash; TTL 30 days after expiresAt |
 | identities | \_id, userId, provider (email, google, apple), providerSubject | Unique on provider + providerSubject |
-| devices | \_id, userId, installId, platform, model, appVersion, osVersion, lastSeenAt, revokedAt | Counts toward max\_devices when not revoked |
+| devices | \_id, userId, installId, platform, model, appVersion, osVersion, lastSeenAt, revokedAt, wipeRequestedAt, wipeDeliveredAt | Counts toward max\_devices when not revoked |
+| linked\_account\_devices | \_id, linkedAccountId, workspaceId, businessId, userId, deviceId, since | Unique on linkedAccountId + deviceId; index on deviceId |
+| audit\_events | \_id, businessId, actorUserId, actorName, actorRole, action, targetType, targetId, targetLabel, workspaceId, details, reason, deviceLabel, ip, createdAt | Index on businessId + createdAt and businessId + actorUserId + createdAt; append-only, no TTL |
 | refresh\_tokens | \_id, deviceId, familyId, tokenHash, expiresAt, usedAt, revokedAt | TTL index on expiresAt |
 | linked\_accounts | \_id (the app's UUID; server-made for workspaces), userId (Personal), businessId, workspaceId, addedBy (workspaces), label, type, identifierEnc, identifierHash (workspaces), domain, color, order, version, createdAt, updatedAt, deletedAt | Index on userId + updatedAt and on workspaceId + updatedAt for `since` queries; TTL 90 days on deletedAt (tombstones only) |
 | site\_failures | \_id, userId, deviceId, type, domain, kind, errorCode, platform, osVersion, appVersion, engineVersion, occurredAt, receivedAt | Index on domain + receivedAt; TTL 180 days on receivedAt |
@@ -256,7 +269,7 @@ The MongoDB collections below hold everything the server knows: users and their 
 | billing\_events | \_id (provider event ID), source, type, payload, receivedAt, processedAt | Unique \_id makes webhooks idempotent |
 | licenses | \_id (jti), userId, deviceId, planCode, issuedAt, expiresAt, revokedAt | Audit and revocation |
 | otp\_codes, rate\_limits, pending\_sign\_ins, sign\_up\_tokens | key, hash or count, expiresAt | TTL index, replaces Redis |
-| user\_activity\_days | \_id, userId, day (yyyy-MM-dd, UTC), platform, appVersion, firstSeenAt | One row per user per day, inserted on sign-in and refresh, never updated; unique on userId + day, TTL 400 days; for later analytics, no endpoints |
+| user\_activity\_days | \_id, userId, day (yyyy-MM-dd, IST, Asia/Kolkata), platform, appVersion, firstSeenAt | One row per user per day, inserted on sign-in and refresh, never updated; unique on userId + day, TTL 400 days; for later analytics, no endpoints |
 
 ## API endpoints
 
@@ -268,7 +281,7 @@ All routes are versioned under `/v1`, JSON over HTTPS, errors as RFC 9457 proble
 | POST /v1/auth/email/verify | none, rate-limited | Code + device info → tokens |
 | POST /v1/auth/oauth/google, /apple | none, rate-limited | Provider ID token + device info + intent → tokens |
 | POST /v1/auth/oauth/sign-up | none, rate-limited | `signUpToken` from a social `SIGN_IN` 404 + device info → creates the account, tokens |
-| POST /v1/auth/refresh | refresh token | Rotate tokens |
+| POST /v1/auth/refresh | refresh token | Rotate tokens (403 `/problems/device-wiped` after a remote wipe) |
 | POST /v1/auth/logout | access token | Revoke this device's tokens |
 | GET /v1/me | access token | Profile (name, edition), plan, entitlements, `business {id, name, role, status}` for members |
 | PATCH /v1/me | access token | Change `displayName` |
@@ -276,6 +289,7 @@ All routes are versioned under `/v1`, JSON over HTTPS, errors as RFC 9457 proble
 | GET /v1/devices | access token | List devices |
 | DELETE /v1/devices/{id} | access token | Remove a device, free a slot |
 | GET /v1/linked-accounts?since= | access token | Live linked-account list, or changes (with tombstones) since a time |
+| PUT, DELETE /v1/linked-accounts/{id}/device | access token (Business members, Dual App) | This device uses (or no longer uses) a workspace linked account |
 | PUT /v1/linked-accounts/{id} | access token | Add (checks max-linked-accounts) or update one linked account |
 | DELETE /v1/linked-accounts/{id} | access token | Remove one linked account (soft delete) |
 | PUT /v1/linked-accounts/order | access token | Save the list order |
@@ -297,6 +311,11 @@ All routes are versioned under `/v1`, JSON over HTTPS, errors as RFC 9457 proble
 | POST /v1/business/members/{userId}/suspend, /resume | access token (Owner, Admin) | Suspend (signs out, keeps the seat) or resume a member |
 | POST /v1/business/members/{userId}/remove | access token (Owner, Admin) | Remove a member (disabled, seat freed); optional `reason` in the body |
 | POST /v1/business/transfer-owner | access token (Owner) | Make an active Admin or Billing member the Owner |
+| GET, PUT /v1/business/policy | access token (Owner, Admin) | Lock required, allowed types, devices per member |
+| GET /v1/business/members/{userId} | access token (Owner, Admin) | Member detail with app devices and device limit |
+| POST /v1/business/members/{userId}/devices/{deviceId}/sign-out, /sign-out-all, /wipe | access token (Owner, Admin) | Sign out one or all app devices; remote wipe |
+| GET /v1/business/audit, /audit/export | access token (Owner, Admin) | Audit log (filters, paging) and CSV export |
+| GET /v1/business/stats | access token (Owner, Admin) | Dashboard numbers |
 | POST /dev/businesses | none; only with `app.dev-tools.enabled` (never under prod) | Temporary Business onboarding until Theja Admin |
 | GET, POST /v1/business/workspaces | access token (list: Owner, Admin, MANAGER; create: Owner, Admin) | Workspaces with usage; create within the limit |
 | GET, PATCH /v1/business/workspaces/{id} | access token (Owner, Admin, its MANAGERs) | A workspace; change name, notes, color, allowed types |

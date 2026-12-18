@@ -4,7 +4,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -41,6 +40,7 @@ import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.linkedaccount.LinkedAccount;
 import app.dual.dual_license_server.linkedaccount.LinkedAccountRepository;
+import app.dual.dual_license_server.user.User;
 import app.dual.dual_license_server.user.UserRepository;
 
 /**
@@ -76,10 +76,15 @@ public class WorkspaceService {
 
 	private final TransactionalOperator transactional;
 
+	private final AuditService audit;
+
 	private final Clock clock;
 
-	/** A workspace the caller may manage, and its live linked-account limit (-1 = unlimited). */
-	public record Managed(Workspace workspace, int linkedAccountLimit) {
+	/**
+	 * A workspace the caller may manage, its live linked-account limit (-1 = unlimited) and the
+	 * types the Business policy allows.
+	 */
+	public record Managed(Workspace workspace, int linkedAccountLimit, Set<LinkedAccount.Type> businessAllowedTypes) {
 	}
 
 	/** A workspace whose linked accounts a member uses, with their role there (or OWNER/ADMIN). */
@@ -125,7 +130,8 @@ public class WorkspaceService {
 				.name(name)
 				.notes(StringUtils.hasText(request.notes()) ? request.notes().trim() : null)
 				.color(request.color())
-				.allowedTypes((request.allowedTypes() == null) ? EnumSet.allOf(LinkedAccount.Type.class) : request.allowedTypes())
+				.allowedTypes((request.allowedTypes() == null) ? b.policyOrDefault().allowedTypes()
+						: allowedByPolicy(b, request.allowedTypes()))
 				.createdBy(userId)
 				.createdAt(now)
 				.updatedAt(now)
@@ -135,7 +141,10 @@ public class WorkspaceService {
 			return nameFree(b.id(), name, null).then(withinWorkspaceLimit(b))
 				.then(manager)
 				.flatMap(found -> this.transactional.transactional(this.workspaces.insert(workspace)
-					.then(found.map(m -> grant(workspace, m.userId(), WorkspaceRole.MANAGER, userId, now)).orElse(Mono.empty()))))
+					.then(found.map(m -> grant(workspace, m.userId(), WorkspaceRole.MANAGER, userId, now)).orElse(Mono.empty())))
+					.then(audit(caller, "workspace.create", workspace, null))
+					.then(found.map(m -> auditMember(caller, "workspace.member-set", workspace, m.userId(),
+							Map.of("role", WorkspaceRole.MANAGER.name()))).orElse(Mono.empty())))
 				.then(Mono.defer(() -> toResponse(b, workspace)));
 		});
 	}
@@ -166,10 +175,25 @@ public class WorkspaceService {
 				w = w.withColor(request.color());
 			}
 			if (request.allowedTypes() != null) {
-				w = w.withAllowedTypes(request.allowedTypes());
+				w = w.withAllowedTypes(allowedByPolicy(caller.business(), request.allowedTypes()));
 			}
 			Workspace changed = w.withUpdatedAt(this.clock.instant());
-			return nameCheck.then(this.workspaces.save(changed)).flatMap(saved -> toResponse(caller.business(), saved));
+			List<String> fields = new ArrayList<>();
+			if (request.name() != null) {
+				fields.add("name");
+			}
+			if (request.notes() != null) {
+				fields.add("notes");
+			}
+			if (request.color() != null) {
+				fields.add("color");
+			}
+			if (request.allowedTypes() != null) {
+				fields.add("allowedTypes");
+			}
+			return nameCheck.then(this.workspaces.save(changed))
+				.flatMap(saved -> audit(caller, "workspace.update", saved, Map.of("fields", fields))
+					.then(toResponse(caller.business(), saved)));
 		}));
 	}
 
@@ -181,7 +205,9 @@ public class WorkspaceService {
 				return Mono.empty();
 			}
 			Instant now = this.clock.instant();
-			return this.workspaces.save(workspace.withArchivedAt(now).withUpdatedAt(now)).then(touchWorkspace(workspace, now));
+			return this.workspaces.save(workspace.withArchivedAt(now).withUpdatedAt(now))
+				.then(touchWorkspace(workspace, now))
+				.then(audit(found.getT1(), "workspace.archive", workspace, null));
 		});
 	}
 
@@ -202,7 +228,8 @@ public class WorkspaceService {
 			return nameFree(workspace.businessId(), workspace.name(), workspace.id())
 				.then(withinWorkspaceLimit(found.getT1().business()))
 				.then(this.workspaces.save(workspace.withArchivedAt(null).withUpdatedAt(now)))
-				.then(touchWorkspace(workspace, now));
+				.then(touchWorkspace(workspace, now))
+				.then(audit(found.getT1(), "workspace.restore", workspace, null));
 		});
 	}
 
@@ -242,15 +269,18 @@ public class WorkspaceService {
 	public Mono<Void> putMember(String userId, String workspaceId, String targetUserId, WorkspaceRole role) {
 		return caller(userId).flatMap(caller -> manageable(caller, workspaceId, false)
 			.flatMap(workspace -> assignable(workspace.businessId(), targetUserId)
-				.then(grant(workspace, targetUserId, role, userId, this.clock.instant()))));
+				.then(grant(workspace, targetUserId, role, userId, this.clock.instant()))
+				.then(auditMember(caller, "workspace.member-set", workspace, targetUserId, Map.of("role", role.name())))));
 	}
 
 	/** {@code DELETE .../members/{userId}}: removes the workspace role (404 if there is none). */
 	public Mono<Void> deleteMember(String userId, String workspaceId, String targetUserId) {
 		return caller(userId).flatMap(caller -> manageable(caller, workspaceId, false)
-			.flatMap(workspace -> this.workspaceMembers.findByWorkspaceIdAndUserId(workspace.id(), targetUserId))
-			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.MEMBER_NOT_FOUND)))
-			.flatMap(role -> this.workspaceMembers.delete(role).then(touch(List.of(targetUserId), this.clock.instant()))));
+			.flatMap(workspace -> this.workspaceMembers.findByWorkspaceIdAndUserId(workspace.id(), targetUserId)
+				.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.MEMBER_NOT_FOUND)))
+				.flatMap(role -> this.workspaceMembers.delete(role)
+					.then(touch(List.of(targetUserId), this.clock.instant()))
+					.then(auditMember(caller, "workspace.member-remove", workspace, targetUserId, null)))));
 	}
 
 	/**
@@ -273,12 +303,23 @@ public class WorkspaceService {
 			String businessId = caller.business().id();
 			Mono<BusinessMember> target = wanted.isEmpty() ? member(businessId, targetUserId) : assignable(businessId, targetUserId);
 			Instant now = this.clock.instant();
-			return target.then(liveWorkspaces(businessId, ids))
+			Mono<Map<String, WorkspaceRole>> before = this.workspaceMembers.findByUserId(targetUserId)
+				.collectMap(WorkspaceMember::workspaceId, WorkspaceMember::role);
+			return target.then(liveWorkspaces(businessId, ids)).zipWith(before)
 				.flatMap(found -> this.transactional.transactional(this.workspaceMembers.deleteByUserId(targetUserId)
 					.thenMany(Flux.fromIterable(wanted))
-					.concatMap(grant -> this.workspaceMembers.insert(newRole(found.get(grant.workspaceId()), targetUserId,
+					.concatMap(grant -> this.workspaceMembers.insert(newRole(found.getT1().get(grant.workspaceId()), targetUserId,
 							grant.role(), userId, now)))
-					.then(touch(List.of(targetUserId), now))));
+					.then(touch(List.of(targetUserId), now)))
+					// One event per workspace whose role changed or went.
+					.thenMany(Flux.fromIterable(wanted))
+					.filter(grant -> found.getT2().get(grant.workspaceId()) != grant.role())
+					.concatMap(grant -> auditMember(caller, "workspace.member-set", found.getT1().get(grant.workspaceId()),
+							targetUserId, Map.of("role", grant.role().name())))
+					.thenMany(this.workspaces.findAllById(found.getT2().keySet()))
+					.filter(workspace -> !ids.contains(workspace.id()))
+					.concatMap(workspace -> auditMember(caller, "workspace.member-remove", workspace, targetUserId, null))
+					.then());
 		});
 	}
 
@@ -288,7 +329,8 @@ public class WorkspaceService {
 	 */
 	public Mono<Managed> manageable(String userId, String workspaceId) {
 		return caller(userId).flatMap(caller -> manageable(caller, workspaceId, false)
-			.map(workspace -> new Managed(workspace, this.business.limits(caller.business()).linkedAccountsPerWorkspace())));
+			.map(workspace -> new Managed(workspace, this.business.limits(caller.business()).linkedAccountsPerWorkspace(),
+					caller.business().policyOrDefault().allowedTypes())));
 	}
 
 	/**
@@ -451,6 +493,44 @@ public class WorkspaceService {
 			.flatMap(count -> (count >= limit) ? Mono.error(new ApiException(ErrorCode.PLAN_LIMIT,
 					"Your plan allows " + limit + " workspace(s). Archive one or upgrade to add another.")
 				.with("limit", limit)) : Mono.empty());
+	}
+
+	private Mono<Void> audit(Caller caller, String action, Workspace workspace, Map<String, Object> details) {
+		return this.audit.record(AuditService.Entry.builder()
+			.businessId(caller.business().id())
+			.actorUserId(caller.member().userId())
+			.action(action)
+			.targetType("WORKSPACE")
+			.targetId(workspace.id())
+			.targetLabel(workspace.name())
+			.workspaceId(workspace.id())
+			.details(details)
+			.build());
+	}
+
+	private Mono<Void> auditMember(Caller caller, String action, Workspace workspace, String targetUserId,
+			Map<String, Object> details) {
+		return this.users.findById(targetUserId)
+			.mapNotNull(User::displayName)
+			.defaultIfEmpty("")
+			.flatMap(name -> this.audit.record(AuditService.Entry.builder()
+				.businessId(caller.business().id())
+				.actorUserId(caller.member().userId())
+				.action(action)
+				.targetType("MEMBER")
+				.targetId(targetUserId)
+				.targetLabel(name.isEmpty() ? null : name)
+				.workspaceId(workspace.id())
+				.details(details)
+				.build()));
+	}
+
+	/** Workspace types must be a subset of the Business policy's (400 otherwise). */
+	private static Set<LinkedAccount.Type> allowedByPolicy(Business b, Set<LinkedAccount.Type> types) {
+		if (!b.policyOrDefault().allowedTypes().containsAll(types)) {
+			throw BusinessService.badField("allowedTypes", "must be among the Business's allowed types");
+		}
+		return types;
 	}
 
 	private static String validName(String name) {

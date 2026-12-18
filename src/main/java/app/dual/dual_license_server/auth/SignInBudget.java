@@ -5,13 +5,14 @@ import java.time.Duration;
 /**
  * Separate per-IP budgets per hour for the public sign-in endpoints, loose enough for carrier
  * NAT (many phones behind one address), the per-device budgets for licenses and site failure
- * reports, and the per-user budget for linked-account writes. Code sends are limited in {@link EmailCodeService}.
+ * reports, the per-user budget for linked-account writes and the per-Business budget for audit exports. Code sends are limited in {@link EmailCodeService}.
  */
 public enum SignInBudget {
 
 	CODE_CHECK("verify-ip:", 200), GOOGLE("google-ip:", 200), APPLE("apple-ip:", 200),
 	SOCIAL_SIGN_UP("sign-up-ip:", 30), COMPLETE("complete-ip:", 30), LICENSE("license-device:", 60),
-	LINKED_ACCOUNT_WRITE("linked-account-user:", 600), SITE_FAILURE_REPORT("site-failure-device:", 100);
+	LINKED_ACCOUNT_WRITE("linked-account-user:", 600), SITE_FAILURE_REPORT("site-failure-device:", 100),
+	AUDIT_EXPORT("audit-export-business:", 10);
 
 	public static final Duration WINDOW = Duration.ofHours(1);
 

@@ -74,6 +74,8 @@ public enum ErrorCode {
 			"Licenses are for Dual App devices, not Business console sessions."),
 	INVALID_TRANSFER_TARGET(HttpStatus.CONFLICT, "/problems/invalid-transfer-target", "Invalid new owner",
 			"Ownership can only go to an active Admin or Billing member."),
+	DEVICE_WIPED(HttpStatus.FORBIDDEN, "/problems/device-wiped", "Device wiped",
+			"Your admin removed this device. Delete this Business's data on it."),
 	CONSOLE_ONLY(HttpStatus.FORBIDDEN, "/problems/console-only", "Console only",
 			"Billing members use the Business console, not Dual App."),
 	WORKSPACE_NOT_FOUND(HttpStatus.NOT_FOUND, "/problems/workspace-not-found", "Workspace not found",

@@ -1,11 +1,15 @@
 package app.dual.dual_license_server.business;
 
 import java.time.Instant;
+import java.util.EnumSet;
+import java.util.Set;
 
 import lombok.Builder;
 import lombok.With;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.mapping.Document;
+
+import app.dual.dual_license_server.linkedaccount.LinkedAccount;
 
 /**
  * A company using the Business edition, set up by Theja (dev-only onboarding for now). Its people
@@ -17,7 +21,8 @@ import org.springframework.data.mongodb.core.mapping.Document;
 public record Business(@Id String id, String name, String legalName, String gstin, String country, String address,
 		String website, String industry, String teamSize, String billingEmail, String contactName,
 		String contactPhoneEnc, String logoUrl, String ownerUserId, String planCode, int seats,
-		LimitOverrides limitOverrides, Status status, String suspendedReason, Instant createdAt, Instant updatedAt) {
+		LimitOverrides limitOverrides, Status status, String suspendedReason, Instant createdAt, Instant updatedAt,
+		Policy policy) {
 
 	public enum Status {
 		ACTIVE, GRACE, RESTRICTED, SUSPENDED
@@ -25,6 +30,19 @@ public record Business(@Id String id, String name, String legalName, String gsti
 
 	/** Per-Business exceptions to the plan's limits; null fields keep the plan's value. */
 	public record LimitOverrides(Integer maxWorkspaces, Integer maxLinkedAccountsPerWorkspace) {
+	}
+
+	/**
+	 * Rules for members' apps: lock required, allowed linked account types, devices per member
+	 * (null: the plan's limit).
+	 */
+	public record Policy(boolean requireLock, Set<LinkedAccount.Type> allowedTypes, Integer maxDevicesPerMember) {
+	}
+
+	/** The policy, with defaults when missing: no lock, all types, the plan's device limit. */
+	public Policy policyOrDefault() {
+		Policy p = (this.policy != null) ? this.policy : new Policy(false, null, null);
+		return (p.allowedTypes() != null) ? p : new Policy(p.requireLock(), EnumSet.allOf(LinkedAccount.Type.class), p.maxDevicesPerMember());
 	}
 
 }

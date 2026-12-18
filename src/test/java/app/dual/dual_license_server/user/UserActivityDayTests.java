@@ -10,7 +10,6 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 
@@ -36,7 +35,7 @@ import app.dual.dual_license_server.auth.IdTokenDecoders;
 import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.device.Device.Platform;
 
-/** One activity row per user per UTC day, written on sign-in and refresh without affecting them. */
+/** One activity row per user per IST day, written on sign-in and refresh without affecting them. */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = { "app.trust-proxy=true",
 		"app.auth.google.client-ids=test-client.apps.googleusercontent.com", "app.auth.apple.audiences=app.dual.test" })
 @AutoConfigureWebTestClient
@@ -94,7 +93,7 @@ class UserActivityDayTests {
 		List<UserActivityDay> rows = settledRows(user[0]);
 		assertThat(rows).hasSize(1);
 		UserActivityDay row = rows.get(0);
-		assertThat(row.day()).isEqualTo(LocalDate.now(ZoneOffset.UTC).toString());
+		assertThat(row.day()).isEqualTo(LocalDate.now(UserActivityDay.ACTIVITY_ZONE).toString());
 		assertThat(row.platform()).isEqualTo(Platform.ANDROID);
 		assertThat(row.appVersion()).isEqualTo("3.0.0");
 		assertThat(row.firstSeenAt()).isNotNull();

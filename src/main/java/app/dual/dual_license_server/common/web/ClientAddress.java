@@ -15,4 +15,7 @@ import java.lang.annotation.Target;
 @Documented
 public @interface ClientAddress {
 
+	/** Reactor context key holding the caller's IP for every request (for the audit log). */
+	String CONTEXT_KEY = "clientAddress";
+
 }

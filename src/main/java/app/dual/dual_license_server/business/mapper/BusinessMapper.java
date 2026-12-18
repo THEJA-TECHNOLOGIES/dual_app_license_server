@@ -8,17 +8,22 @@ import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.mapstruct.Named;
 
+import app.dual.dual_license_server.business.AuditEvent;
 import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.business.BusinessInvite;
 import app.dual.dual_license_server.business.BusinessMember;
 import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.business.Workspace;
 import app.dual.dual_license_server.business.WorkspaceRole;
+import app.dual.dual_license_server.business.dto.response.AuditEventResponse;
 import app.dual.dual_license_server.business.dto.response.BusinessLimitsResponse;
 import app.dual.dual_license_server.business.dto.response.BusinessResponse;
 import app.dual.dual_license_server.business.dto.response.BusinessSummaryResponse;
 import app.dual.dual_license_server.business.dto.response.MemberResponse;
+import app.dual.dual_license_server.business.dto.response.MemberDetailResponse;
+import app.dual.dual_license_server.business.dto.response.MemberDeviceResponse;
 import app.dual.dual_license_server.business.dto.response.MemberWorkspaceRoleResponse;
+import app.dual.dual_license_server.business.dto.response.PolicyResponse;
 import app.dual.dual_license_server.business.dto.response.PendingInviteResponse;
 import app.dual.dual_license_server.business.dto.response.SeatsResponse;
 import app.dual.dual_license_server.business.dto.response.UsageResponse;
@@ -27,6 +32,7 @@ import app.dual.dual_license_server.business.dto.response.WorkspaceMemberRespons
 import app.dual.dual_license_server.business.dto.response.WorkspaceResponse;
 import app.dual.dual_license_server.common.PlanProperties.Plan;
 import app.dual.dual_license_server.common.security.DataCipher;
+import app.dual.dual_license_server.device.Device;
 import app.dual.dual_license_server.user.User;
 
 @Mapper
@@ -36,7 +42,15 @@ public interface BusinessMapper {
 	@Mapping(target = "name", source = "business.name")
 	@Mapping(target = "role", source = "member.businessRole")
 	@Mapping(target = "status", source = "business.status")
+	@Mapping(target = "policy", source = "business", qualifiedByName = "policy")
 	BusinessSummaryResponse toSummary(Business business, BusinessMember member);
+
+	PolicyResponse toPolicy(Business.Policy policy);
+
+	@Named("policy")
+	default PolicyResponse policyOf(Business business) {
+		return toPolicy(business.policyOrDefault());
+	}
 
 	@Mapping(target = "devices", source = "maxDevices")
 	@Mapping(target = "workspaces", source = "maxWorkspaces")
@@ -61,6 +75,20 @@ public interface BusinessMapper {
 	@Mapping(target = "name", source = "user.displayName")
 	@Mapping(target = "businessRole", source = "member.businessRole")
 	MemberResponse toBillingView(BusinessMember member, User user);
+
+	@Mapping(target = "userId", source = "member.userId")
+	@Mapping(target = "name", source = "user.displayName")
+	@Mapping(target = "email", source = "user.email")
+	@Mapping(target = "status", source = "member.status")
+	@Mapping(target = "joinedAt", source = "member.joinedAt")
+	MemberDetailResponse toMemberDetail(BusinessMember member, User user, String lastActiveDay,
+			List<MemberWorkspaceRoleResponse> workspaceRoles, List<MemberDeviceResponse> devices, int deviceLimit);
+
+	List<MemberDeviceResponse> toMemberDevices(List<Device> devices);
+
+	@Mapping(target = "id", source = "event.id")
+	@Mapping(target = "workspaceId", source = "event.workspaceId")
+	AuditEventResponse toAuditEvent(AuditEvent event, String workspaceName);
 
 	@Mapping(target = "email", source = "emailEnc", qualifiedByName = "decrypt")
 	@Mapping(target = "sentAt", source = "createdAt")

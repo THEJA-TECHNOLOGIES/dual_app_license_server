@@ -45,6 +45,10 @@ class IndexesTests {
 		assertIndex("refresh_tokens", "familyId", false, null);
 		assertIndex("linked_accounts", "userId_updatedAt", false, null);
 		assertIndex("linked_accounts", "workspaceId_updatedAt", false, null);
+		assertIndex("linked_account_devices", "linkedAccountId_deviceId_unique", true, null);
+		assertIndex("linked_account_devices", "deviceId", false, null);
+		assertIndex("audit_events", "businessId_createdAt", false, null);
+		assertIndex("audit_events", "businessId_actorUserId_createdAt", false, null);
 		assertIndex("site_failures", "domain_receivedAt", false, null);
 	}
 

@@ -2,14 +2,21 @@ package app.dual.dual_license_server.device;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.business.Business;
+import app.dual.dual_license_server.business.MembershipService;
 import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.common.PlanProperties;
 import app.dual.dual_license_server.common.exception.ApiException;
@@ -19,6 +26,7 @@ import app.dual.dual_license_server.device.Device.Platform;
 import app.dual.dual_license_server.device.dto.response.DeviceResponse;
 import app.dual.dual_license_server.device.event.DeviceAddedEvent;
 import app.dual.dual_license_server.device.mapper.DeviceMapper;
+import app.dual.dual_license_server.linkedaccount.LinkedAccountDeviceRepository;
 
 /** Registers devices at sign-in and enforces the plan's device limit on the server. */
 @Service
@@ -33,7 +41,13 @@ public class DeviceService {
 
 	private final DeviceMapper mapper;
 
+	private final MembershipService memberships;
+
+	private final LinkedAccountDeviceRepository linkedAccountDevices;
+
 	private final ApplicationEventPublisher events;
+
+	private final ReactiveMongoTemplate mongo;
 
 	private final Clock clock;
 
@@ -53,7 +67,9 @@ public class DeviceService {
 			.filter(Device::isActive)
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.DEVICE_NOT_FOUND)))
 			.flatMap(device -> this.devices.save(device.withRevokedAt(this.clock.instant())))
-			.then(this.tokens.revokeDevice(deviceId));
+			.then(this.tokens.revokeDevice(deviceId))
+			.then(this.linkedAccountDevices.deleteByDeviceId(deviceId))
+			.then();
 	}
 
 	/** Records that the device was just used (on refresh) and returns it. */
@@ -65,7 +81,8 @@ public class DeviceService {
 	public Mono<Void> revokeAll(String userId) {
 		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
 			.concatMap(device -> this.devices.save(device.withRevokedAt(this.clock.instant()))
-				.then(this.tokens.revokeDevice(device.id())))
+				.then(this.tokens.revokeDevice(device.id()))
+				.then(this.linkedAccountDevices.deleteByDeviceId(device.id())))
 			.then();
 	}
 
@@ -74,8 +91,46 @@ public class DeviceService {
 		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
 			.filter(device -> device.platform() != Platform.WEB)
 			.concatMap(device -> this.devices.save(device.withRevokedAt(this.clock.instant()))
-				.then(this.tokens.revokeDevice(device.id())))
+				.then(this.tokens.revokeDevice(device.id()))
+				.then(this.linkedAccountDevices.deleteByDeviceId(device.id())))
 			.then();
+	}
+
+	/**
+	 * Remote wipe: marks each active app device of the user with {@code wipeRequestedAt} and
+	 * revokes it with its refresh tokens. The device learns it on its next refresh (see
+	 * {@link #checkWipe}). Returns the wiped devices.
+	 */
+	public Mono<List<Device>> wipeAppDevices(String userId) {
+		Instant now = this.clock.instant();
+		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
+			.filter(device -> device.platform() != Platform.WEB)
+			.concatMap(device -> this.devices.save(device.withWipeRequestedAt(now).withWipeDeliveredAt(null).withRevokedAt(now))
+				.flatMap(saved -> this.tokens.revokeDevice(saved.id())
+					.then(this.linkedAccountDevices.deleteByDeviceId(saved.id()))
+					.thenReturn(saved)))
+			.collectList();
+	}
+
+	/**
+	 * 403 {@code /problems/device-wiped} when the device was wiped after this refresh token was
+	 * issued (a new sign-in from the same install afterwards works); records delivery once.
+	 */
+	public Mono<Void> checkWipe(String deviceId, Instant tokenCreatedAt) {
+		return this.devices.findById(deviceId)
+			.filter(device -> device.wipeRequestedAt() != null && !tokenCreatedAt.isAfter(device.wipeRequestedAt()))
+			.flatMap(device -> ((device.wipeDeliveredAt() == null)
+					? this.devices.save(device.withWipeDeliveredAt(this.clock.instant())).then() : Mono.<Void>empty())
+				.then(Mono.<Void>error(new ApiException(ErrorCode.DEVICE_WIPED))));
+	}
+
+	/** A member's active app devices, plus wiped ones that have not received the wipe yet. */
+	public Mono<List<Device>> memberDevices(String userId) {
+		Query query = Query.query(Criteria.where("userId").is(userId).and("platform").ne(Platform.WEB)
+			.orOperator(Criteria.where("revokedAt").isNull(),
+					Criteria.where("wipeRequestedAt").ne(null).and("wipeDeliveredAt").isNull()))
+			.with(Sort.by("createdAt"));
+		return this.mongo.find(query, Device.class).collectList();
 	}
 
 	/** Active app devices of the user (console sessions on WEB not counted). */
@@ -114,11 +169,28 @@ public class DeviceService {
 			.switchIfEmpty(Mono.defer(() -> withinLimit(userId, planCode, info).then(insertNew(userId, info, now))));
 	}
 
+	/**
+	 * The user's app device limit ({@value PlanProperties#UNLIMITED} = none): the plan's, or for a
+	 * Business member the smaller of the plan's and the policy's {@code maxDevicesPerMember}.
+	 */
+	public Mono<Integer> deviceLimit(String userId, String planCode) {
+		int plan = this.plans.maxDevices(planCode);
+		return this.memberships.policy(userId)
+			.mapNotNull(Business.Policy::maxDevicesPerMember)
+			.map(policy -> (plan == PlanProperties.UNLIMITED) ? policy : Math.min(plan, policy))
+			.defaultIfEmpty(plan);
+	}
+
 	private Mono<Void> withinLimit(String userId, String planCode, DeviceInfo info) {
-		if (this.plans.hasUnlimitedDevices(planCode) || info.platform() == Platform.WEB) {
+		if (info.platform() == Platform.WEB) {
 			return Mono.empty();
 		}
-		int max = this.plans.maxDevices(planCode);
+		return deviceLimit(userId, planCode)
+			.filter(max -> max != PlanProperties.UNLIMITED)
+			.flatMap(max -> countWithin(userId, max));
+	}
+
+	private Mono<Void> countWithin(String userId, int max) {
 		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
 			.filter(device -> device.platform() != Platform.WEB)
 			.collectList()

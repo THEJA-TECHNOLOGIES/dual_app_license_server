@@ -1,5 +1,7 @@
 package app.dual.dual_license_server.business;
 
+import java.util.List;
+
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -16,6 +18,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -24,13 +27,18 @@ import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.business.dto.request.ChangeRoleRequest;
 import app.dual.dual_license_server.business.dto.request.InviteMembersRequest;
+import app.dual.dual_license_server.business.dto.request.PolicyRequest;
 import app.dual.dual_license_server.business.dto.request.ReasonRequest;
 import app.dual.dual_license_server.business.dto.request.TransferOwnerRequest;
 import app.dual.dual_license_server.business.dto.request.UpdateBusinessRequest;
 import app.dual.dual_license_server.business.dto.response.BusinessResponse;
+import app.dual.dual_license_server.business.dto.response.BusinessStatsResponse;
 import app.dual.dual_license_server.business.dto.response.InvitePreviewResponse;
 import app.dual.dual_license_server.business.dto.response.InviteResultsResponse;
+import app.dual.dual_license_server.business.dto.response.MemberDetailResponse;
+import app.dual.dual_license_server.business.dto.response.MemberDeviceResponse;
 import app.dual.dual_license_server.business.dto.response.MembersResponse;
+import app.dual.dual_license_server.business.dto.response.PolicyResponse;
 import app.dual.dual_license_server.common.OpenApiConfig;
 import app.dual.dual_license_server.common.ProblemDoc;
 import app.dual.dual_license_server.common.security.CurrentPrincipal;
@@ -66,6 +74,37 @@ public class BusinessController {
 		return this.business.update(principal.userId(), body);
 	}
 
+	@Operation(summary = "Get dashboard numbers", description = "Owner or Admin: seats, workspaces, linked accounts, active members (today, last 7 days, per day for 30 days; IST days), signed-in Dual App devices and per-workspace usage. Computed live.")
+	@ApiResponse(responseCode = "200", description = "The numbers.")
+	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@GetMapping("/stats")
+	Mono<BusinessStatsResponse> businessStats(@AuthenticationPrincipal CurrentPrincipal principal) {
+		return this.business.stats(principal.userId());
+	}
+
+	@Operation(summary = "Get the policy", description = "Owner or Admin: lock required, allowed linked account types, devices per member.")
+	@ApiResponse(responseCode = "200", description = "The policy (defaults when never set).")
+	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@GetMapping("/policy")
+	Mono<PolicyResponse> businessPolicy(@AuthenticationPrincipal CurrentPrincipal principal) {
+		return this.business.policy(principal.userId());
+	}
+
+	@Operation(summary = "Replace the policy", description = "Owner or Admin. `maxDevicesPerMember` must be 1 or more and within the plan's device limit. Narrowing the policy blocks only new linked accounts and new devices: nothing is deleted and nobody is signed out.")
+	@ApiResponse(responseCode = "200", description = "The policy.")
+	@ApiResponse(responseCode = "400", description = "Invalid body, with field errors (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@PutMapping("/policy")
+	Mono<PolicyResponse> updatePolicy(@AuthenticationPrincipal CurrentPrincipal principal, @Valid @RequestBody PolicyRequest body) {
+		return this.business.updatePolicy(principal.userId(), body);
+	}
+
 	@Operation(summary = "List members and pending invites", description = "Owner and Admin: members (name, email, role, status, app devices, last active day, workspace roles) and pending invites. Billing: names and roles only, no invites.")
 	@ApiResponse(responseCode = "200", description = "Members and invites.")
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
@@ -89,6 +128,60 @@ public class BusinessController {
 	Mono<Void> changeMemberRole(@AuthenticationPrincipal CurrentPrincipal principal,
 			@Parameter(description = "The member's user id.") @PathVariable String userId, @Valid @RequestBody ChangeRoleRequest body) {
 		return this.business.changeRole(principal.userId(), userId, body);
+	}
+
+	@Operation(summary = "Get a member", description = "Owner or Admin: profile, roles in non-archived workspaces, Dual App devices (a wiped device is listed until it receives the wipe) and the device limit that applies.")
+	@ApiResponse(responseCode = "200", description = "The member.")
+	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/member-not-found`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@GetMapping("/members/{userId}")
+	Mono<MemberDetailResponse> businessMember(@AuthenticationPrincipal CurrentPrincipal principal,
+			@Parameter(description = "The member's user id.") @PathVariable String userId) {
+		return this.business.member(principal.userId(), userId);
+	}
+
+	@Operation(summary = "Sign a member out of one device", description = "Owner or Admin (never the Owner, except the Owner themself; Admins not other Admins). Same as the member removing the device.")
+	@ApiResponse(responseCode = "204", description = "Signed out.", content = @Content)
+	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/member-not-found` or `/problems/device-not-found` (not an active device of that member).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/owner-change-not-allowed`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@PostMapping("/members/{userId}/devices/{deviceId}/sign-out")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	Mono<Void> signOutMemberDevice(@AuthenticationPrincipal CurrentPrincipal principal,
+			@Parameter(description = "The member's user id.") @PathVariable String userId,
+			@Parameter(description = "The device id.") @PathVariable String deviceId) {
+		return this.business.signOutDevice(principal.userId(), userId, deviceId);
+	}
+
+	@Operation(summary = "Sign a member out of all devices", description = "Owner or Admin (never the Owner, except the Owner themself; Admins not other Admins). Signs out every Dual App device; console sessions stay.")
+	@ApiResponse(responseCode = "204", description = "Signed out.", content = @Content)
+	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/member-not-found`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/owner-change-not-allowed`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@PostMapping("/members/{userId}/sign-out-all")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	Mono<Void> signOutMemberEverywhere(@AuthenticationPrincipal CurrentPrincipal principal,
+			@Parameter(description = "The member's user id.") @PathVariable String userId) {
+		return this.business.signOutAll(principal.userId(), userId);
+	}
+
+	@Operation(summary = "Wipe a member's devices", description = "Owner or Admin (never the Owner, except the Owner themself; Admins not other Admins). Marks each Dual App device for wiping and signs it out; on its next refresh the app gets 403 `/problems/device-wiped` and deletes this Business's data. The member stays and may sign in again.")
+	@ApiResponse(responseCode = "200", description = "The wiped devices.")
+	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/member-not-found`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/owner-change-not-allowed`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@PostMapping("/members/{userId}/wipe")
+	Mono<List<MemberDeviceResponse>> wipeMember(@AuthenticationPrincipal CurrentPrincipal principal,
+			@Parameter(description = "The member's user id.") @PathVariable String userId) {
+		return this.business.wipe(principal.userId(), userId);
 	}
 
 	@Operation(summary = "Suspend a member", description = "Owner or Admin (never the Owner; Admins not other Admins). Keeps the seat and roles and signs the member out of all devices; sign-in then gives 403 `/problems/member-suspended` with the reason.")
@@ -120,7 +213,7 @@ public class BusinessController {
 		return this.business.resume(principal.userId(), userId);
 	}
 
-	@Operation(summary = "Remove a member", description = "Owner or Admin (never the Owner; Admins not other Admins). Deletes the membership, signs out all devices and disables the user, freeing the seat. A later invite to the same email re-activates that user on join. `reason` is optional and not stored yet (it goes to the audit log later).")
+	@Operation(summary = "Remove a member", description = "Owner or Admin (never the Owner; Admins not other Admins). Deletes the membership, wipes the Dual App devices, signs out all devices and disables the user, freeing the seat. A later invite to the same email re-activates that user on join. `reason` is optional and goes to the audit log.")
 	@ApiResponse(responseCode = "204", description = "Removed.", content = @Content)
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
@@ -132,7 +225,7 @@ public class BusinessController {
 	Mono<Void> removeMember(@AuthenticationPrincipal CurrentPrincipal principal,
 			@Parameter(description = "The member's user id.") @PathVariable String userId,
 			@Valid @RequestBody(required = false) ReasonRequest body) {
-		return this.business.remove(principal.userId(), userId);
+		return this.business.remove(principal.userId(), userId, (body == null) ? null : body.reason());
 	}
 
 	@Operation(summary = "Transfer ownership", description = "Owner only: an active Admin or Billing member becomes the Owner and the caller becomes an Admin. A Billing member takes a seat.")

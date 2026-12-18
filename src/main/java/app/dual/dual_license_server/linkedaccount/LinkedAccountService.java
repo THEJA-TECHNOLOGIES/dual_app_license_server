@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -26,13 +27,17 @@ import reactor.util.function.Tuple2;
 import reactor.util.function.Tuples;
 
 import app.dual.dual_license_server.auth.SignInBudget;
+import app.dual.dual_license_server.business.AuditService;
 import app.dual.dual_license_server.business.Workspace;
 import app.dual.dual_license_server.business.WorkspaceService;
+import app.dual.dual_license_server.business.WorkspaceService.Access;
+import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.common.PlanProperties;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.ratelimit.RateLimiter;
 import app.dual.dual_license_server.common.security.DataCipher;
+import app.dual.dual_license_server.device.DeviceService;
 import app.dual.dual_license_server.linkedaccount.LinkedAccount.Type;
 import app.dual.dual_license_server.linkedaccount.dto.request.BusinessLinkedAccountRequest;
 import app.dual.dual_license_server.linkedaccount.dto.request.LinkedAccountOrderRequest;
@@ -79,6 +84,12 @@ public class LinkedAccountService {
 	private final RateLimiter rateLimiter;
 
 	private final WorkspaceService workspaces;
+
+	private final LinkedAccountDeviceRepository accountDevices;
+
+	private final DeviceService devices;
+
+	private final AuditService audit;
 
 	private final Clock clock;
 
@@ -132,8 +143,9 @@ public class LinkedAccountService {
 				.concatMap(account -> names
 					.computeIfAbsent(account.addedBy(),
 							id -> this.users.findById(id).map(user -> user.displayName()).defaultIfEmpty("").cache())
-					.map(name -> this.mapper.toBusiness(account, byId.get(account.workspaceId()).name(),
-							name.isEmpty() ? null : name, this.cipher)))
+					.zipWith(this.accountDevices.countByLinkedAccountId(account.id()))
+					.map(found -> this.mapper.toBusiness(account, byId.get(account.workspaceId()).name(),
+							found.getT1().isEmpty() ? null : found.getT1(), found.getT2(), this.cipher)))
 				.collectList();
 		});
 	}
@@ -151,7 +163,7 @@ public class LinkedAccountService {
 		return businessBudget(userId).then(this.workspaces.manageable(userId, workspaceId)).flatMap(managed -> {
 			Workspace workspace = managed.workspace();
 			String label = validLabel(id, same);
-			if (!workspace.allowedTypes().contains(body.type())) {
+			if (!workspace.allowedTypes().contains(body.type()) || !managed.businessAllowedTypes().contains(body.type())) {
 				return Mono.error(new ApiException(ErrorCode.TYPE_NOT_ALLOWED));
 			}
 			String identifierHash = identifierHash(body.identifier());
@@ -182,7 +194,7 @@ public class LinkedAccountService {
 						.build();
 					return notDuplicate(workspace.id(), identifierHash, null).then(this.accounts.insert(account));
 				})
-				.flatMap(saved -> toBusinessResponse(saved, workspace));
+				.flatMap(saved -> audit(userId, "account.add", saved, null).then(toBusinessResponse(saved, workspace)));
 		});
 	}
 
@@ -205,20 +217,84 @@ public class LinkedAccountService {
 				update.set("identifierEnc", identifier.isEmpty() ? null : this.cipher.encrypt(identifier)).set("identifierHash", hash);
 				check = notDuplicate(account.workspaceId(), hash, account.id());
 			}
+			List<String> fields = new ArrayList<>();
+			if (body.label() != null) {
+				fields.add("label");
+			}
+			if (body.color() != null) {
+				fields.add("color");
+			}
+			if (body.identifier() != null) {
+				fields.add("identifier");
+			}
 			Query live = Query.query(Criteria.where("_id").is(id).and("deletedAt").isNull());
 			return check.then(this.mongo.findAndModify(live, update, FindAndModifyOptions.options().returnNew(true), LinkedAccount.class))
 				.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.LINKED_ACCOUNT_NOT_FOUND)))
-				.flatMap(saved -> toBusinessResponse(saved, found.getT2()));
+				.flatMap(saved -> audit(userId, "account.update", saved, Map.of("fields", fields))
+					.then(toBusinessResponse(saved, found.getT2())));
 		});
 	}
 
 	/** {@code DELETE /v1/business/linked-accounts/{id}}: soft delete (tombstone, version raised), like Personal. */
 	public Mono<Void> businessDelete(String userId, String id) {
-		return businessBudget(userId).then(businessAccount(userId, id)).flatMap(_ -> {
+		return businessBudget(userId).then(businessAccount(userId, id)).flatMap(found -> {
 			Instant now = this.clock.instant();
 			return this.mongo.updateFirst(Query.query(Criteria.where("_id").is(id).and("deletedAt").isNull()),
-					new Update().set("deletedAt", now).set("updatedAt", now).inc("version", 1), LinkedAccount.class);
+					new Update().set("deletedAt", now).set("updatedAt", now).inc("version", 1), LinkedAccount.class)
+				.then(this.accountDevices.deleteByLinkedAccountId(id))
+				.then(audit(userId, "account.remove", found.getT1(), null));
 		}).then();
+	}
+
+	/**
+	 * {@code PUT/DELETE /v1/linked-accounts/{id}/device}: Dual App records whether the calling
+	 * device uses this workspace linked account. The caller must be able to use it (404
+	 * otherwise); 403 for Personal users; 400 from the console. Idempotent.
+	 */
+	public Mono<Void> markDevice(String userId, String deviceId, String id, boolean using) {
+		return this.devices.isWeb(deviceId)
+			.flatMap(web -> web ? Mono.<Access>error(new ApiException(ErrorCode.BAD_REQUEST,
+					"Only Dual App reports the devices using a linked account.")) : businessUser(userId))
+			.flatMap(access -> this.accounts.findById(id)
+				.filter(account -> account.deletedAt() == null && access.workspaces().stream()
+					.anyMatch(usable -> usable.workspace().id().equals(account.workspaceId())))
+				.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.LINKED_ACCOUNT_NOT_FOUND))))
+			.flatMap(account -> using ? this.accountDevices.insert(LinkedAccountDevice.builder()
+				.id(Ids.newId())
+				.linkedAccountId(account.id())
+				.workspaceId(account.workspaceId())
+				.businessId(account.businessId())
+				.userId(userId)
+				.deviceId(deviceId)
+				.since(this.clock.instant())
+				.build()).then().onErrorResume(DuplicateKeyException.class, _ -> Mono.empty())
+					: this.accountDevices.deleteByLinkedAccountIdAndDeviceId(account.id(), deviceId).then());
+	}
+
+	/** An audit event about a workspace linked account: its label and type, never its identifier. */
+	private Mono<Void> audit(String userId, String action, LinkedAccount account, Map<String, Object> details) {
+		Map<String, Object> all = new LinkedHashMap<>(Map.of("type", account.type().name()));
+		if (details != null) {
+			all.putAll(details);
+		}
+		return this.audit.record(AuditService.Entry.builder()
+			.businessId(account.businessId())
+			.actorUserId(userId)
+			.action(action)
+			.targetType("LINKED_ACCOUNT")
+			.targetId(account.id())
+			.targetLabel(account.label())
+			.workspaceId(account.workspaceId())
+			.details(all)
+			.build());
+	}
+
+	/** The workspaces a Business user can use; 403 {@code /problems/business-role-required} for Personal users. */
+	private Mono<Access> businessUser(String userId) {
+		return this.users.findById(userId)
+			.filter(user -> user.edition() == User.Edition.BUSINESS)
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.BUSINESS_ROLE_REQUIRED)))
+			.then(this.workspaces.usable(userId));
 	}
 
 	/** A live workspace linked account the caller manages; 404 for unknown, deleted or another Business's. */
@@ -249,8 +325,11 @@ public class LinkedAccountService {
 
 	private Mono<BusinessLinkedAccountResponse> toBusinessResponse(LinkedAccount account, Workspace workspace) {
 		return this.users.findById(account.addedBy())
-			.map(user -> this.mapper.toBusiness(account, workspace.name(), user.displayName(), this.cipher))
-			.defaultIfEmpty(this.mapper.toBusiness(account, workspace.name(), null, this.cipher));
+			.map(User::displayName)
+			.defaultIfEmpty("")
+			.zipWith(this.accountDevices.countByLinkedAccountId(account.id()))
+			.map(found -> this.mapper.toBusiness(account, workspace.name(), found.getT1().isEmpty() ? null : found.getT1(),
+					found.getT2(), this.cipher));
 	}
 
 	private Mono<Void> businessBudget(String userId) {

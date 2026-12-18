@@ -78,8 +78,8 @@ class RepositoriesTests {
 	@Test
 	void deviceQueriesAndUniqueInstallPerUser() {
 		String userId = Ids.newId();
-		Device active = new Device(Ids.newId(), userId, "install-a", Platform.ANDROID, "Pixel 9", "3.0.0", NOW, NOW, null, null);
-		Device revoked = new Device(Ids.newId(), userId, "install-b", Platform.IOS, "iPhone", "3.0.0", NOW.plusMillis(1), NOW, NOW, null);
+		Device active = new Device(Ids.newId(), userId, "install-a", Platform.ANDROID, "Pixel 9", "3.0.0", NOW, NOW, null, null, null, null);
+		Device revoked = new Device(Ids.newId(), userId, "install-b", Platform.IOS, "iPhone", "3.0.0", NOW.plusMillis(1), NOW, NOW, null, null, null);
 
 		StepVerifier.create(this.devices.insert(active).then(this.devices.insert(revoked))
 				.thenMany(this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)))
@@ -87,7 +87,7 @@ class RepositoriesTests {
 			.verifyComplete();
 		StepVerifier.create(this.devices.findByUserIdAndInstallId(userId, "install-b")).expectNext(revoked).verifyComplete();
 		StepVerifier.create(this.devices.findByIdAndUserId(active.id(), Ids.newId())).verifyComplete();
-		StepVerifier.create(this.devices.insert(new Device(Ids.newId(), userId, "install-a", Platform.ANDROID, null, null, NOW, NOW, null, null)))
+		StepVerifier.create(this.devices.insert(new Device(Ids.newId(), userId, "install-a", Platform.ANDROID, null, null, NOW, NOW, null, null, null, null)))
 			.expectError(DuplicateKeyException.class)
 			.verify();
 	}

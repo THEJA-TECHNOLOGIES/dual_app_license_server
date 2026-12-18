@@ -19,7 +19,8 @@ public record BusinessLinkedAccountResponse(@Schema(example = "0f8b1c2d-3e4f-4a5
 		@Schema(example = "Asha Rao", nullable = true) String addedByName,
 		@Schema(example = "1") long version,
 		@Schema(example = "2026-12-17T10:00:00Z") Instant createdAt,
-		@Schema(example = "2026-12-17T10:00:00Z") Instant updatedAt) {
+		@Schema(example = "2026-12-17T10:00:00Z") Instant updatedAt,
+		@Schema(description = "Devices with this login set up in Dual App.", example = "2") long devicesUsing) {
 
 	@Override
 	public String toString() {

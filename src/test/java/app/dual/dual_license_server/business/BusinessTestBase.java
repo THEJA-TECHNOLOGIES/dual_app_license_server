@@ -160,6 +160,10 @@ abstract class BusinessTestBase {
 		return this.client.patch().uri(uri).headers(h -> h.setBearerAuth(s.access())).bodyValue(body).exchange();
 	}
 
+	WebTestClient.ResponseSpec put(String uri, Session s, Object body) {
+		return this.client.put().uri(uri).headers(h -> h.setBearerAuth(s.access())).bodyValue(body).exchange();
+	}
+
 	WebTestClient.ResponseSpec delete(String uri, Session s) {
 		return this.client.delete().uri(uri).headers(h -> h.setBearerAuth(s.access())).exchange();
 	}

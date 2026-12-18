@@ -4,7 +4,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -113,7 +112,8 @@ public class SessionService {
 	 * {@code /problems/account-disabled} for a disabled user. The status is checked before
 	 * rotation, so a disabled user's token is neither used up nor replaced; the check after
 	 * rotation only covers a user disabled in between. A suspended member or Business is refused
-	 * (403, with the reason) the same way, before rotation.
+	 * (403, with the reason) the same way, before rotation. A token of a device wiped after it was
+	 * issued is 403 {@code /problems/device-wiped}, even though it is revoked.
 	 */
 	public Mono<SignInResponse> refresh(RefreshRequest request) {
 		String refreshToken = request.refreshToken();
@@ -121,7 +121,9 @@ public class SessionService {
 			.flatMap(this.users::findById)
 			.flatMap(user -> user.isActive() ? this.memberships.check(user).then()
 					: Mono.error(new ApiException(ErrorCode.ACCOUNT_DISABLED)));
-		return notDisabled.then(this.tokens.rotate(refreshToken))
+		Mono<Void> notWiped = this.tokens.find(refreshToken)
+			.flatMap(token -> this.devices.checkWipe(token.deviceId(), token.createdAt()));
+		return notWiped.then(notDisabled).then(this.tokens.rotate(refreshToken))
 			.flatMap(rotation -> this.users.findById(rotation.userId())
 				.filter(User::isActive)
 				.switchIfEmpty(this.tokens.revokeFamily(rotation.refreshToken().familyId())
@@ -169,14 +171,14 @@ public class SessionService {
 	}
 
 	/**
-	 * Makes sure a {@code user_activity_days} row exists for the user and today (UTC): inserted if
+	 * Makes sure a {@code user_activity_days} row exists for the user and today (IST, {@link UserActivityDay#ACTIVITY_ZONE}): inserted if
 	 * missing, never updated. Fire-and-forget, so it never fails or delays the sign-in; errors
 	 * (including a duplicate-key race between two upserts) are only logged.
 	 */
 	private void recordActivityDay(SignInResult result) {
 		Instant now = this.clock.instant();
 		Query today = Query.query(Criteria.where("userId").is(result.user().id())
-			.and("day").is(LocalDate.ofInstant(now, ZoneOffset.UTC).toString()));
+			.and("day").is(LocalDate.ofInstant(now, UserActivityDay.ACTIVITY_ZONE).toString()));
 		Update insertOnly = new Update().setOnInsert("_id", Ids.newId())
 			.setOnInsert("platform", result.device().platform())
 			.setOnInsert("appVersion", result.device().appVersion())

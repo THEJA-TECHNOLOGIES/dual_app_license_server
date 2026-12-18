@@ -3,6 +3,7 @@ package app.dual.dual_license_server.business;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import lombok.RequiredArgsConstructor;
@@ -53,6 +54,8 @@ public class MembershipService {
 	private final TransactionalOperator transactional;
 
 	private final BusinessMapper mapper;
+
+	private final AuditService audit;
 
 	private final Clock clock;
 
@@ -138,6 +141,15 @@ public class MembershipService {
 					BusinessInvite.class))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVITE_NOT_FOUND)))
 			.then(owner)
+			.then(this.audit.record(AuditService.Entry.builder()
+				.businessId(invite.businessId())
+				.actorUserId(user.id())
+				.action("member.join")
+				.targetType("MEMBER")
+				.targetId(user.id())
+				.targetLabel(user.displayName())
+				.details(Map.of("businessRole", (invite.businessRole() == null) ? "MEMBER" : invite.businessRole().name()))
+				.build()))
 			.thenReturn(user);
 	}
 
@@ -243,6 +255,13 @@ public class MembershipService {
 			.concatMap(role -> this.workspaces.findById(role.workspaceId()))
 			.filter(w -> w.businessId().equals(member.businessId()) && w.archivedAt() == null)
 			.hasElements();
+	}
+
+	/** The member's Business policy (defaults filled in); empty for a Personal user. */
+	public Mono<Business.Policy> policy(String userId) {
+		return this.members.findByUserId(userId)
+			.flatMap(member -> this.businesses.findById(member.businessId()))
+			.map(Business::policyOrDefault);
 	}
 
 	/** {@code /v1/me}'s {@code business}; empty for a Personal user. */
