@@ -27,6 +27,8 @@ public final class CapturingEmailSender implements EmailSender {
 
 	private final Map<String, String> lastInviteToken = new ConcurrentHashMap<>();
 
+	private final Map<String, String> staffInvites = new ConcurrentHashMap<>();
+
 	/** Makes sending a code to {@code email} fail, as an unreachable provider would. */
 	public void failFor(String email) {
 		this.failing.add(email);
@@ -77,6 +79,16 @@ public final class CapturingEmailSender implements EmailSender {
 
 	public long deviceAlertCount(String email) {
 		return this.deviceAlerts.stream().filter(email::equals).count();
+	}
+
+	@Override
+	public Mono<Void> sendStaffInvite(String email, String name, String consoleUrl) {
+		return Mono.fromRunnable(() -> this.staffInvites.put(email, consoleUrl));
+	}
+
+	/** The console URL in the last Theja Admin invite to {@code email}, or null. */
+	public String staffInviteUrl(String email) {
+		return this.staffInvites.get(email);
 	}
 
 }

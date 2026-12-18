@@ -47,4 +47,9 @@ class LoggingEmailSender implements EmailSender {
 		return (at <= 1) ? "***" + email.substring(Math.max(at, 0)) : email.charAt(0) + "***" + email.substring(at);
 	}
 
+	@Override
+	public Mono<Void> sendStaffInvite(String email, String name, String consoleUrl) {
+		return Mono.fromRunnable(() -> log.debug("Theja Admin invite for {}: sign in at {}", mask(email), consoleUrl));
+	}
+
 }

@@ -9,12 +9,12 @@ import reactor.core.publisher.Mono;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 
 /** Writes problem details from the security filter chain, which runs before any controller advice. */
-final class ProblemResponses {
+public final class ProblemResponses {
 
 	private ProblemResponses() {
 	}
 
-	static Mono<Void> write(ServerHttpResponse response, ErrorCode code) {
+	public static Mono<Void> write(ServerHttpResponse response, ErrorCode code) {
 		// Fixed text from ErrorCode only (never request data), so plain formatting needs no JSON escaping.
 		String body = """
 				{"type":"%s","title":"%s","status":%d,"detail":"%s"}"""

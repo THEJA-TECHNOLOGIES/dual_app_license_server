@@ -1,5 +1,6 @@
 package app.dual.dual_license_server.common.security;
 
+import java.util.List;
 import java.util.Objects;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -13,6 +14,8 @@ import org.springframework.security.config.web.server.ServerHttpSecurity;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.BadJwtException;
+import org.springframework.security.oauth2.jwt.JwtClaimNames;
+import org.springframework.security.oauth2.jwt.JwtClaimValidator;
 import org.springframework.security.oauth2.jwt.JwtTypeValidator;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusReactiveJwtDecoder;
@@ -89,8 +92,11 @@ public class SecurityConfig {
 			.jwsAlgorithm(SignatureAlgorithm.ES256)
 			.build();
 		// typ must be JWT: a license (typ license+jwt) is signed with the same key but is not an access token.
+		// aud must be app: a Theja Admin token (aud admin) is signed with the same key but is not for /v1.
 		signatureAndClaims.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
-				JwtValidators.createDefaultWithIssuer(properties.issuer()), JwtTypeValidator.jwt()));
+				JwtValidators.createDefaultWithIssuer(properties.issuer()), JwtTypeValidator.jwt(),
+				new JwtClaimValidator<List<String>>(JwtClaimNames.AUD,
+						aud -> aud != null && aud.contains(TokenService.APP_AUDIENCE))));
 		return token -> signatureAndClaims.decode(token)
 			.flatMap(jwt -> devices.findById(String.valueOf(jwt.getClaimAsString("did")))
 				.filter(device -> device.isActive() && device.userId().equals(jwt.getSubject()))

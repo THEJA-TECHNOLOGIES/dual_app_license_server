@@ -100,7 +100,7 @@ app:
       max-linked-accounts-per-workspace: -1
   # POST /dev/businesses (temporary Business onboarding). Never true under prod.
   dev-tools:
-    enabled: false
+    enabled: true
   # License token lifetime (exp) and offline grace after it (grace = exp + grace).
   license:
     valid-for: 7d

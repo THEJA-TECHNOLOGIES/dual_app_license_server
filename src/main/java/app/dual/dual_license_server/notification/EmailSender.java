@@ -24,4 +24,7 @@ public interface EmailSender {
 	Mono<Void> sendBusinessInvite(String email, String businessName, String inviterName, BusinessRole role, String token,
 			Instant expiresAt);
 
+	/** "You're invited to Theja Admin, sign in at {@code consoleUrl}" to a new Theja staff member. */
+	Mono<Void> sendStaffInvite(String email, String name, String consoleUrl);
+
 }

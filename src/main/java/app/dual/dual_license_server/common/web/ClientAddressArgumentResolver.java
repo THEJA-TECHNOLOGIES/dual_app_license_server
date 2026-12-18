@@ -35,7 +35,7 @@ public class ClientAddressArgumentResolver implements HandlerMethodArgumentResol
 		return Mono.just(of(exchange.getRequest()));
 	}
 
-	String of(ServerHttpRequest request) {
+	public String of(ServerHttpRequest request) {
 		if (this.trustProxy) {
 			String forwarded = request.getHeaders().getFirst("X-Forwarded-For");
 			if (forwarded != null && !forwarded.isBlank()) {

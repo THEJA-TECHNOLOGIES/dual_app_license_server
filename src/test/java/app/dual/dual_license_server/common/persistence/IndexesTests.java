@@ -49,13 +49,16 @@ class IndexesTests {
 		assertIndex("linked_account_devices", "deviceId", false, null);
 		assertIndex("audit_events", "businessId_createdAt", false, null);
 		assertIndex("audit_events", "businessId_actorUserId_createdAt", false, null);
+		assertIndex("staff", "email_unique", true, null);
+		assertIndex("staff_sessions", "refreshTokenHash_unique", true, null);
+		assertIndex("staff_sessions", "staffId", false, null);
 		assertIndex("site_failures", "domain_receivedAt", false, null);
 	}
 
 	@Test
 	void ttlIndexes() {
 		for (String collection : List.of("refresh_tokens", "otp_codes", "pending_sign_ins", "rate_limits",
-				"sign_up_tokens")) {
+				"sign_up_tokens", "staff_sessions", "staff_pending_sign_ins")) {
 			assertIndex(collection, "expiresAt_ttl", false, 0L);
 		}
 		assertIndex("user_activity_days", "firstSeenAt_ttl", false, 400L * 24 * 60 * 60);

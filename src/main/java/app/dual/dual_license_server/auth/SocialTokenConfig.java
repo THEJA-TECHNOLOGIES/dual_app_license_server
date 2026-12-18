@@ -14,6 +14,8 @@ import org.springframework.security.oauth2.jwt.JwtClaimValidator;
 import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.NimbusReactiveJwtDecoder;
 
+import app.dual.dual_license_server.admin.AdminProperties;
+
 /**
  * Google and Apple ID-token verification against their published keys. Spring Security fetches
  * each JWKS with a non-blocking {@code WebClient} and caches it.
@@ -30,7 +32,7 @@ public class SocialTokenConfig {
 	static final String APPLE_ISSUER = "https://appleid.apple.com";
 
 	@Bean
-	IdTokenDecoders idTokenDecoders(AuthProperties properties) {
+	IdTokenDecoders idTokenDecoders(AuthProperties properties, AdminProperties admin) {
 		NimbusReactiveJwtDecoder google = NimbusReactiveJwtDecoder.withJwkSetUri(GOOGLE_JWKS)
 			.jwsAlgorithm(SignatureAlgorithm.RS256)
 			.build();
@@ -39,14 +41,22 @@ public class SocialTokenConfig {
 			.jwsAlgorithm(SignatureAlgorithm.RS256)
 			.build();
 		apple.setJwtValidator(appleValidator(properties));
-		return new IdTokenDecoders(google, apple);
+		NimbusReactiveJwtDecoder adminGoogle = NimbusReactiveJwtDecoder.withJwkSetUri(GOOGLE_JWKS)
+			.jwsAlgorithm(SignatureAlgorithm.RS256)
+			.build();
+		adminGoogle.setJwtValidator(googleValidator(admin.googleClientIds()));
+		return new IdTokenDecoders(google, apple, adminGoogle);
 	}
 
 	/** Google: issuer, one of our client ids as audience, and not expired. */
 	public static OAuth2TokenValidator<Jwt> googleValidator(AuthProperties properties) {
+		return googleValidator(properties.google().clientIds());
+	}
+
+	/** Google with the given client ids (the Theja Admin web client's). */
+	public static OAuth2TokenValidator<Jwt> googleValidator(List<String> clientIds) {
 		return new DelegatingOAuth2TokenValidator<>(new JwtTimestampValidator(),
-				new JwtClaimValidator<String>(JwtClaimNames.ISS, GOOGLE_ISSUERS::contains),
-				audienceIn(properties.google().clientIds()));
+				new JwtClaimValidator<String>(JwtClaimNames.ISS, GOOGLE_ISSUERS::contains), audienceIn(clientIds));
 	}
 
 	/** Apple: issuer, one of our audiences (bundle id or service id), and not expired. */

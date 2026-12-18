@@ -181,7 +181,7 @@ class SecurityConfigTests {
 
 	static String sign(SigningKeys keys, String issuer, String userId, String deviceId) throws Exception {
 		Instant now = Instant.now();
-		JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(issuer).subject(userId).claim("did", deviceId)
+		JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(issuer).audience("app").subject(userId).claim("did", deviceId)
 			.claim("plan", "pro").issueTime(Date.from(now)).expirationTime(Date.from(now.plusSeconds(600))).build();
 		SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.ES256).keyID(keys.keyId()).build(), claims);
 		jwt.sign(new ECDSASigner(keys.privateKey()));

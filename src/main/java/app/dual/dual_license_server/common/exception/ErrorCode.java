@@ -91,6 +91,25 @@ public enum ErrorCode {
 	DUPLICATE_IDENTIFIER(HttpStatus.CONFLICT, "/problems/duplicate-identifier", "Duplicate identifier",
 			"This workspace already has a linked account with this identifier."),
 
+	// Theja Admin
+	ADMIN_DOMAIN_NOT_ALLOWED(HttpStatus.FORBIDDEN, "/problems/admin-domain-not-allowed", "Domain not allowed",
+			"Sign in with your Theja Google Workspace account."),
+	ADMIN_NOT_STAFF(HttpStatus.FORBIDDEN, "/problems/admin-not-staff", "Not staff", "This account has no access to Theja Admin."),
+	INVALID_TOTP(HttpStatus.UNAUTHORIZED, "/problems/invalid-totp", "Invalid code", "The authenticator code is wrong."),
+	ADMIN_SESSION_EXPIRED(HttpStatus.UNAUTHORIZED, "/problems/admin-session-expired", "Session expired", "Sign in again."),
+	STEP_UP_REQUIRED(HttpStatus.UNAUTHORIZED, "/problems/step-up-required", "Code required",
+			"Enter a current authenticator code to do this."),
+	ADMIN_ROLE_REQUIRED(HttpStatus.FORBIDDEN, "/problems/admin-role-required", "Staff role required",
+			"Your staff role does not allow this."),
+	ADMIN_IP_NOT_ALLOWED(HttpStatus.FORBIDDEN, "/problems/admin-ip-not-allowed", "Address not allowed",
+			"Theja Admin can't be used from this network."),
+	LAST_OWNER(HttpStatus.CONFLICT, "/problems/last-owner", "Last owner",
+			"The last active Owner can't be demoted, disabled or removed."),
+	SELF_CHANGE_NOT_ALLOWED(HttpStatus.CONFLICT, "/problems/self-change-not-allowed", "Can't change yourself",
+			"Ask another Owner to change your own access."),
+	STAFF_NOT_FOUND(HttpStatus.NOT_FOUND, "/problems/staff-not-found", "Staff not found", "No such staff member."),
+	USER_NOT_FOUND(HttpStatus.NOT_FOUND, "/problems/user-not-found", "User not found", "No such user."),
+
 	// Abuse protection
 	EMAIL_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "/problems/email-unavailable", "Email unavailable",
 			"The code could not be sent. Try again in a moment."),

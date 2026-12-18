@@ -116,6 +116,8 @@ public class AuditService {
 				.deviceLabel(blankToNull(found.getT3()))
 				.ip(blankToNull(found.getT4()))
 				.createdAt(this.clock.instant())
+				.actorType(AuditEvent.ActorType.USER)
+				.scope(AuditEvent.Scope.BUSINESS)
 				.build()))
 			.then();
 	}
@@ -176,7 +178,9 @@ public class AuditService {
 		if (to != null) {
 			time = time.lt(to);
 		}
-		List<Criteria> all = new ArrayList<>(List.of(Criteria.where("businessId").is(businessId), time));
+		// Theja staff actions on this Business are not shown in its console.
+		List<Criteria> all = new ArrayList<>(List.of(Criteria.where("businessId").is(businessId),
+				Criteria.where("scope").ne(AuditEvent.Scope.THEJA), time));
 		if (StringUtils.hasText(who)) {
 			all.add(new Criteria().orOperator(Criteria.where("actorUserId").is(who), Criteria.where("targetId").is(who)));
 		}

@@ -1,0 +1,227 @@
+package app.dual.dual_license_server.admin;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Locale;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+import reactor.core.publisher.Mono;
+
+import app.dual.dual_license_server.admin.dto.response.AdminGoogleSignInResponse;
+import app.dual.dual_license_server.admin.dto.response.AdminSessionResponse;
+import app.dual.dual_license_server.admin.mapper.AdminMapper;
+import app.dual.dual_license_server.auth.EmailCodeService;
+import app.dual.dual_license_server.auth.SignInBudget;
+import app.dual.dual_license_server.auth.SocialTokenVerifier;
+import app.dual.dual_license_server.common.Hashes;
+import app.dual.dual_license_server.common.Ids;
+import app.dual.dual_license_server.common.exception.ApiException;
+import app.dual.dual_license_server.common.exception.ErrorCode;
+import app.dual.dual_license_server.common.ratelimit.RateLimiter;
+import app.dual.dual_license_server.common.security.DataCipher;
+
+/**
+ * Staff sign-in: a Google ID token from the allowed Workspace domain, then a TOTP code (enrolment
+ * on the first sign-in); refresh with rotation and logout. Tokens, codes and secrets are never
+ * logged; refresh tokens and pending tokens are stored as SHA-256 only.
+ */
+@Service
+@RequiredArgsConstructor
+public class AdminAuthService {
+
+	static final Duration PENDING_TTL = Duration.ofMinutes(5);
+
+	static final int MAX_WRONG_CODES = 5;
+
+	static final Duration SESSION_TTL = Duration.ofHours(8);
+
+	static final Duration IDLE_TIMEOUT = Duration.ofMinutes(30);
+
+	private final AdminProperties properties;
+
+	private final SocialTokenVerifier verifier;
+
+	private final StaffRepository staff;
+
+	private final StaffSessionRepository sessions;
+
+	private final StaffAccess access;
+
+	private final AdminTokenService tokens;
+
+	private final AdminMapper mapper;
+
+	private final DataCipher cipher;
+
+	private final RateLimiter rateLimiter;
+
+	private final ReactiveMongoTemplate mongo;
+
+	private final Clock clock;
+
+	/**
+	 * {@code POST /admin/v1/auth/google}: the token's {@code hd} and email domain must be the
+	 * allowed domain and the email verified (else 403 {@code /problems/admin-domain-not-allowed});
+	 * unknown and DISABLED staff get the same 403 {@code /problems/admin-not-staff}.
+	 */
+	public Mono<AdminGoogleSignInResponse> google(String idToken, String ip) {
+		SignInBudget budget = SignInBudget.ADMIN_GOOGLE;
+		return this.rateLimiter.check(budget.keyPrefix + ip, budget.perHour, SignInBudget.WINDOW)
+			.then(this.verifier.decodeAdminGoogle(idToken))
+			.flatMap(this::allowedEmail)
+			.flatMap(found -> this.staff.findByEmail(found.email())
+				.switchIfEmpty(Mono.defer(() -> bootstrapOwner(found.email(), found.name()))))
+			.filter(member -> member.status() != Staff.Status.DISABLED)
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.ADMIN_NOT_STAFF)))
+			.flatMap(member -> {
+				if (member.status() == Staff.Status.ACTIVE) {
+					return pending(member).map(token -> new AdminGoogleSignInResponse(token, AdminGoogleSignInResponse.Next.TOTP,
+							null, null));
+				}
+				// INVITED: a new secret each time until they finish, so a half-done enrolment never lingers.
+				String secret = Totp.newSecret();
+				return this.staff.save(member.withTotpSecretEnc(this.cipher.encrypt(secret)).withTotpLastStep(0))
+					.flatMap(this::pending)
+					.map(token -> new AdminGoogleSignInResponse(token, AdminGoogleSignInResponse.Next.ENROLL,
+							Totp.otpauthUri(member.email(), secret), secret));
+			});
+	}
+
+	/**
+	 * {@code POST /admin/v1/auth/totp}: a good code ends the pending sign-in and starts a session
+	 * (INVITED staff become ACTIVE). Wrong: 401 {@code /problems/invalid-totp}; the fifth wrong code
+	 * also ends the pending sign-in.
+	 */
+	public Mono<AdminSessionResponse> totp(String pendingToken, String code, String ip) {
+		SignInBudget budget = SignInBudget.ADMIN_TOTP;
+		Instant now = this.clock.instant();
+		String id = Hashes.sha256(pendingToken);
+		return this.rateLimiter.check(budget.keyPrefix + ip, budget.perHour, SignInBudget.WINDOW)
+			.then(this.mongo.findById(id, StaffPendingSignIn.class))
+			.filter(pending -> pending.expiresAt().isAfter(now))
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_PENDING_SIGN_IN)))
+			.flatMap(pending -> this.staff.findById(pending.staffId())
+				.filter(member -> member.status() != Staff.Status.DISABLED)
+				.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.ADMIN_NOT_STAFF)))
+				.flatMap(member -> this.access.accept(member, code)
+					.switchIfEmpty(Mono.defer(() -> wrongCode(id)))
+					// Single use: whoever removes the pending sign-in first continues.
+					.flatMap(accepted -> this.mongo.findAndRemove(Query.query(Criteria.where("_id").is(id)), StaffPendingSignIn.class)
+						.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_PENDING_SIGN_IN)))
+						.thenReturn(accepted))))
+			.flatMap(member -> this.staff.save(member.withStatus(Staff.Status.ACTIVE).withLastActiveAt(now)))
+			.flatMap(member -> startSession(member, ip, now));
+	}
+
+	/**
+	 * {@code POST /admin/v1/auth/refresh}: rotates the refresh token. A revoked session, one past
+	 * its 8 hours or idle for 30 minutes, or an unknown token is 401 {@code /problems/admin-session-expired}.
+	 */
+	public Mono<AdminSessionResponse> refresh(String refreshToken, String ip) {
+		SignInBudget budget = SignInBudget.ADMIN_REFRESH;
+		Instant now = this.clock.instant();
+		String next = Hashes.randomToken();
+		Query live = Query.query(Criteria.where("refreshTokenHash").is(Hashes.sha256(refreshToken))
+			.and("revokedAt").isNull()
+			.and("expiresAt").gt(now)
+			.and("lastUsedAt").gt(now.minus(IDLE_TIMEOUT)));
+		return this.rateLimiter.check(budget.keyPrefix + ip, budget.perHour, SignInBudget.WINDOW)
+			.then(this.mongo.findAndModify(live, new Update().set("refreshTokenHash", Hashes.sha256(next)).set("lastUsedAt", now),
+					FindAndModifyOptions.options().returnNew(true), StaffSession.class))
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.ADMIN_SESSION_EXPIRED)))
+			.flatMap(session -> this.staff.findById(session.staffId())
+				.filter(member -> member.status() == Staff.Status.ACTIVE)
+				.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.ADMIN_SESSION_EXPIRED)))
+				.flatMap(member -> this.staff.save(member.withLastActiveAt(now)))
+				.map(member -> new AdminSessionResponse(this.tokens.issue(member, session.id()).value(), next,
+						this.mapper.toSignedIn(member))));
+	}
+
+	/** {@code POST /admin/v1/auth/logout}: revokes the session of this refresh token; unknown tokens are ignored. */
+	public Mono<Void> logout(String refreshToken) {
+		Query query = Query.query(Criteria.where("refreshTokenHash").is(Hashes.sha256(refreshToken)).and("revokedAt").isNull());
+		return this.mongo.updateFirst(query, new Update().set("revokedAt", this.clock.instant()), StaffSession.class).then();
+	}
+
+	/** Ends every live session of a staff member (disabled or removed). */
+	Mono<Void> revokeSessions(String staffId) {
+		Query query = Query.query(Criteria.where("staffId").is(staffId).and("revokedAt").isNull());
+		return this.mongo.updateMulti(query, new Update().set("revokedAt", this.clock.instant()), StaffSession.class).then();
+	}
+
+	private record GoogleStaff(String email, String name) {
+	}
+
+	private Mono<GoogleStaff> allowedEmail(Jwt jwt) {
+		String domain = (this.properties.allowedDomain() == null) ? ""
+				: this.properties.allowedDomain().trim().toLowerCase(Locale.ROOT);
+		String email = EmailCodeService.normalize(jwt.getClaimAsString("email"));
+		String hd = jwt.getClaimAsString("hd");
+		Object verified = jwt.getClaims().get("email_verified");
+		boolean ok = !domain.isEmpty() && hd != null && hd.toLowerCase(Locale.ROOT).equals(domain)
+				&& email.endsWith("@" + domain) && (Boolean.TRUE.equals(verified) || "true".equals(verified));
+		return ok ? Mono.just(new GoogleStaff(email, jwt.getClaimAsString("name")))
+				: Mono.error(new ApiException(ErrorCode.ADMIN_DOMAIN_NOT_ALLOWED));
+	}
+
+	/** {@code bootstrap-owner-email} becomes an INVITED OWNER while the staff collection has no OWNER. */
+	private Mono<Staff> bootstrapOwner(String email, String name) {
+		String bootstrap = this.properties.bootstrapOwnerEmail();
+		if (!StringUtils.hasText(bootstrap) || !EmailCodeService.normalize(bootstrap).equals(email)) {
+			return Mono.empty();
+		}
+		return this.staff.existsByRole(StaffRole.OWNER)
+			.filter(exists -> !exists)
+			.flatMap(_ -> this.staff.insert(Staff.builder()
+				.id(Ids.newId())
+				.email(email)
+				.name(StringUtils.hasText(name) ? name.trim() : email)
+				.role(StaffRole.OWNER)
+				.status(Staff.Status.INVITED)
+				.createdAt(this.clock.instant())
+				.build()))
+			.onErrorResume(DuplicateKeyException.class, _ -> this.staff.findByEmail(email));
+	}
+
+	private Mono<String> pending(Staff member) {
+		String token = Hashes.randomToken();
+		return this.mongo.insert(new StaffPendingSignIn(Hashes.sha256(token), member.id(), 0,
+				this.clock.instant().plus(PENDING_TTL))).thenReturn(token);
+	}
+
+	/** Counts a wrong code; the fifth removes the pending sign-in. Always 401 {@code /problems/invalid-totp}. */
+	private Mono<Staff> wrongCode(String pendingId) {
+		return this.mongo.findAndModify(Query.query(Criteria.where("_id").is(pendingId)), new Update().inc("attempts", 1),
+				FindAndModifyOptions.options().returnNew(true), StaffPendingSignIn.class)
+			.filter(pending -> pending.attempts() >= MAX_WRONG_CODES)
+			.flatMap(pending -> this.mongo.remove(Query.query(Criteria.where("_id").is(pending.id())), StaffPendingSignIn.class))
+			.then(Mono.error(new ApiException(ErrorCode.INVALID_TOTP)));
+	}
+
+	private Mono<AdminSessionResponse> startSession(Staff member, String ip, Instant now) {
+		String refresh = Hashes.randomToken();
+		StaffSession session = StaffSession.builder()
+			.id(Ids.newId())
+			.staffId(member.id())
+			.refreshTokenHash(Hashes.sha256(refresh))
+			.createdAt(now)
+			.lastUsedAt(now)
+			.expiresAt(now.plus(SESSION_TTL))
+			.ip(ip)
+			.build();
+		return this.sessions.insert(session)
+			.map(saved -> new AdminSessionResponse(this.tokens.issue(member, saved.id()).value(), refresh,
+					this.mapper.toSignedIn(member)));
+	}
+
+}

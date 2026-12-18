@@ -7,6 +7,7 @@ import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.admin.event.StaffInvitedEvent;
 import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.business.event.BusinessOwnerInvitedEvent;
 import app.dual.dual_license_server.business.event.MemberInvitedEvent;
@@ -54,6 +55,11 @@ class EmailNotificationListener {
 	void onMemberInvited(MemberInvitedEvent event) {
 		send("member invite", this.sender.sendBusinessInvite(event.email(), event.businessName(), event.inviterName(),
 				event.businessRole(), event.token(), event.expiresAt()));
+	}
+
+	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+	void onStaffInvited(StaffInvitedEvent event) {
+		send("staff invite", this.sender.sendStaffInvite(event.email(), event.name(), event.consoleUrl()));
 	}
 
 	private static void send(String kind, Mono<Void> sending) {

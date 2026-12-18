@@ -29,6 +29,8 @@ public final class AuthTestSupport {
 
 	static final String APPLE_AUDIENCE = "app.dual.test";
 
+	public static final String ADMIN_CLIENT_ID = "admin-client.apps.googleusercontent.com";
+
 	/** Test properties matching the audiences above; trust X-Forwarded-For so each test has its own IP. */
 	static final String[] PROPERTIES = { "app.trust-proxy=true", "app.auth.google.client-ids=" + GOOGLE_CLIENT_ID,
 			"app.auth.apple.audiences=" + APPLE_AUDIENCE };
@@ -46,7 +48,9 @@ public final class AuthTestSupport {
 		google.setJwtValidator(SocialTokenConfig.googleValidator(properties));
 		NimbusReactiveJwtDecoder apple = NimbusReactiveJwtDecoder.withPublicKey(key).signatureAlgorithm(SignatureAlgorithm.RS256).build();
 		apple.setJwtValidator(SocialTokenConfig.appleValidator(properties));
-		return new IdTokenDecoders(google, apple);
+		NimbusReactiveJwtDecoder adminGoogle = NimbusReactiveJwtDecoder.withPublicKey(key).signatureAlgorithm(SignatureAlgorithm.RS256).build();
+		adminGoogle.setJwtValidator(SocialTokenConfig.googleValidator(List.of(ADMIN_CLIENT_ID)));
+		return new IdTokenDecoders(google, apple, adminGoogle);
 	}
 
 	/** Name a Google token carries in tests (real Google tokens have it with the profile scope). */
@@ -54,6 +58,30 @@ public final class AuthTestSupport {
 
 	public static String googleToken(String sub, String email, boolean emailVerified) {
 		return token("https://accounts.google.com", GOOGLE_CLIENT_ID, sub, email, emailVerified, 600, GOOGLE_NAME);
+	}
+
+	/** A Google token of the Theja Admin web client; {@code hd} is the Workspace domain (null: none). */
+	public static String adminGoogleToken(String email, String hd, boolean emailVerified) {
+		try {
+			Instant now = Instant.now();
+			JWTClaimsSet.Builder claims = new JWTClaimsSet.Builder().issuer("https://accounts.google.com")
+				.audience(ADMIN_CLIENT_ID)
+				.subject("g-" + email)
+				.issueTime(java.util.Date.from(now.minusSeconds(5)))
+				.expirationTime(java.util.Date.from(now.plusSeconds(600)))
+				.claim("email", email)
+				.claim("email_verified", emailVerified)
+				.claim("name", "Staff Name");
+			if (hd != null) {
+				claims.claim("hd", hd);
+			}
+			SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("provider").build(), claims.build());
+			jwt.sign(new RSASSASigner(PROVIDER_KEY.getPrivate()));
+			return jwt.serialize();
+		}
+		catch (Exception ex) {
+			throw new IllegalStateException(ex);
+		}
 	}
 
 	public static String appleToken(String sub, String email) {

@@ -37,6 +37,9 @@ public class TokenService {
 
 	static final Duration REFRESH_TOKEN_TTL = Duration.ofDays(60);
 
+	/** {@code aud} of user access tokens; Theja Admin tokens carry {@code admin} and are refused on {@code /v1}. */
+	public static final String APP_AUDIENCE = "app";
+
 	private final SigningKeys keys;
 
 	private final ECDSASigner signer;
@@ -59,7 +62,7 @@ public class TokenService {
 		this.clock = clock;
 	}
 
-	/** Access token: claims {@code iss sub did plan iat exp jti}, header {@code kid}, 15 minutes. */
+	/** Access token: claims {@code iss aud sub did plan iat exp jti}, header {@code kid}, 15 minutes. */
 	public AccessToken issueAccessToken(String userId, String deviceId, String planCode, Edition edition) {
 		return issueAccessToken(userId, deviceId, planCode, edition, null, null);
 	}
@@ -70,6 +73,7 @@ public class TokenService {
 		Instant now = this.clock.instant();
 		Instant expiresAt = now.plus(ACCESS_TOKEN_TTL);
 		JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(this.properties.issuer())
+			.audience(APP_AUDIENCE)
 			.subject(userId)
 			.claim("did", deviceId)
 			.claim("plan", planCode)
