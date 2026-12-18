@@ -63,6 +63,36 @@ app:
       desktop: true
       sync: true
       login-sync: true
+    # Business plans: a member's plan is their Business's. Seats: included-seats (business-free)
+    # or the Business's own seats. max-linked-accounts does not apply (-1).
+    business-free:
+      max-devices: 1
+      max-linked-accounts: -1
+      desktop: true
+      sync: true
+      login-sync: false
+      max-workspaces: 2
+      max-linked-accounts-per-workspace: 5
+      included-seats: 2
+    business-plus:
+      max-devices: -1
+      max-linked-accounts: -1
+      desktop: true
+      sync: true
+      login-sync: false
+      max-workspaces: 4
+      max-linked-accounts-per-workspace: 10
+    business-pro:
+      max-devices: -1
+      max-linked-accounts: -1
+      desktop: true
+      sync: true
+      login-sync: false
+      max-workspaces: -1
+      max-linked-accounts-per-workspace: -1
+  # POST /dev/businesses (temporary Business onboarding). Never true under prod.
+  dev-tools:
+    enabled: false
   # License token lifetime (exp) and offline grace after it (grace = exp + grace).
   license:
     valid-for: 7d
@@ -72,10 +102,15 @@ app:
     public-paths:
       - /v1/auth/**
       - /.well-known/jwks.json
+      - /v1/business/invites/*
+      # Only served when app.dev-tools.enabled (never under prod).
+      - /dev/**
     # Need a token even though they match a public pattern.
     authenticated-paths:
       - method: POST
         pattern: /v1/auth/logout
+      - method: DELETE
+        pattern: /v1/business/invites/*
     # Open only while springdoc is enabled (it is off under profile prod).
     docs-paths:
       - /v3/api-docs

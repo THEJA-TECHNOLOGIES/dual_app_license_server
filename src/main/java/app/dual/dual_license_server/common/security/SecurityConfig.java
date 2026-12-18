@@ -23,6 +23,8 @@ import org.springframework.security.web.server.authorization.ServerAccessDeniedH
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.business.MembershipService;
+import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.device.DeviceRepository;
 import app.dual.dual_license_server.user.User;
@@ -42,8 +44,9 @@ public class SecurityConfig {
 	@Bean
 	SecurityWebFilterChain securityWebFilterChain(ServerHttpSecurity http, ReactiveJwtDecoder accessTokenDecoder,
 			SecurityProperties paths, @Value("${springdoc.api-docs.enabled:true}") boolean docsEnabled) {
-		ServerAuthenticationEntryPoint unauthorized = (exchange, _) -> ProblemResponses.write(exchange.getResponse(),
-				ErrorCode.UNAUTHORIZED);
+		// A token refused with a reason (suspended member or Business) answers with that problem type.
+		ServerAuthenticationEntryPoint unauthorized = (exchange, error) -> ProblemResponses.write(exchange.getResponse(),
+				(error.getCause() instanceof ProblemJwtException refused) ? refused.code() : ErrorCode.UNAUTHORIZED);
 		ServerAccessDeniedHandler forbidden = (exchange, _) -> ProblemResponses.write(exchange.getResponse(),
 				ErrorCode.FORBIDDEN);
 		return http.csrf(ServerHttpSecurity.CsrfSpec::disable)
@@ -76,11 +79,11 @@ public class SecurityConfig {
 
 	/**
 	 * Verifies our access tokens, then rejects tokens whose device was removed or is unknown,
-	 * or whose user is disabled or gone.
+	 * or whose user is disabled or gone, or whose Business or membership is suspended (403).
 	 */
 	@Bean
 	ReactiveJwtDecoder accessTokenDecoder(SigningKeys keys, JwtProperties properties, DeviceRepository devices,
-			UserRepository users) {
+			UserRepository users, MembershipService memberships) {
 		NimbusReactiveJwtDecoder signatureAndClaims = NimbusReactiveJwtDecoder
 			.withJwkSource(_ -> Flux.just(keys.publicJwk()))
 			.jwsAlgorithm(SignatureAlgorithm.ES256)
@@ -93,6 +96,8 @@ public class SecurityConfig {
 				.filter(device -> device.isActive() && device.userId().equals(jwt.getSubject()))
 				.flatMap(_ -> users.findById(Objects.requireNonNull(jwt.getSubject())))
 				.filter(User::isActive)
+				.flatMap(user -> memberships.check(user)
+					.onErrorMap(ApiException.class, error -> new ProblemJwtException(error.getCode())))
 				.map(_ -> jwt)
 				.switchIfEmpty(Mono.error(() -> new BadJwtException("Device or account is not active"))));
 	}

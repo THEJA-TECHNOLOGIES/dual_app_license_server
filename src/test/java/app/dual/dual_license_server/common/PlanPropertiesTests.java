@@ -10,9 +10,9 @@ import app.dual.dual_license_server.common.PlanProperties.Plan;
 
 class PlanPropertiesTests {
 
-	PlanProperties plans = new PlanProperties(Map.of("free", new Plan(1, 2, true, true, false), "plus",
-			new Plan(PlanProperties.UNLIMITED, 4, true, true, true), "pro",
-			new Plan(PlanProperties.UNLIMITED, PlanProperties.UNLIMITED, true, true, true)));
+	PlanProperties plans = new PlanProperties(Map.of("free", new Plan(1, 2, true, true, false, 0, 0, 0), "plus",
+			new Plan(PlanProperties.UNLIMITED, 4, true, true, true, 0, 0, 0), "pro",
+			new Plan(PlanProperties.UNLIMITED, PlanProperties.UNLIMITED, true, true, true, 0, 0, 0)));
 
 	@Test
 	void freeAllowsOneDevice() {
@@ -34,8 +34,8 @@ class PlanPropertiesTests {
 
 	@Test
 	void limitsOfAPlanAndFreeForAnUnknownCode() {
-		assertThat(this.plans.limits("plus")).isEqualTo(new Plan(PlanProperties.UNLIMITED, 4, true, true, true));
-		assertThat(this.plans.limits("gold")).isEqualTo(new Plan(1, 2, true, true, false));
+		assertThat(this.plans.limits("plus")).isEqualTo(new Plan(PlanProperties.UNLIMITED, 4, true, true, true, 0, 0, 0));
+		assertThat(this.plans.limits("gold")).isEqualTo(new Plan(1, 2, true, true, false, 0, 0, 0));
 	}
 
 }

@@ -1,7 +1,10 @@
 package app.dual.dual_license_server.notification;
 
+import java.time.Instant;
+
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.device.Device.Platform;
 
 /**
@@ -16,5 +19,9 @@ public interface EmailSender {
 	Mono<Void> sendWelcome(String email);
 
 	Mono<Void> sendNewDeviceAlert(String email, Platform platform, String model);
+
+	/** An invite to join a Business, with the link token (never log it in production senders). */
+	Mono<Void> sendBusinessInvite(String email, String businessName, String inviterName, BusinessRole role, String token,
+			Instant expiresAt);
 
 }

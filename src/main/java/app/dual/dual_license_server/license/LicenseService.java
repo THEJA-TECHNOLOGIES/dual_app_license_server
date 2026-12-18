@@ -26,6 +26,7 @@ import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.ratelimit.RateLimiter;
 import app.dual.dual_license_server.common.security.JwtProperties;
 import app.dual.dual_license_server.common.security.SigningKeys;
+import app.dual.dual_license_server.device.DeviceService;
 import app.dual.dual_license_server.license.dto.response.LicenseResponse;
 import app.dual.dual_license_server.license.dto.response.LimitsResponse;
 import app.dual.dual_license_server.license.mapper.LicenseMapper;
@@ -60,11 +61,14 @@ public class LicenseService {
 
 	private final RateLimiter rateLimiter;
 
+	private final DeviceService devices;
+
 	private final Clock clock;
 
 	/** Hand-written (not {@code @RequiredArgsConstructor}) because the signer is built here from the shared key. */
 	public LicenseService(SigningKeys keys, JwtProperties jwt, LicenseProperties properties, PlanProperties plans,
-			UserService users, LicenseRepository licenses, LicenseMapper mapper, RateLimiter rateLimiter, Clock clock)
+			UserService users, LicenseRepository licenses, LicenseMapper mapper, RateLimiter rateLimiter,
+			DeviceService devices, Clock clock)
 			throws JOSEException {
 		this.keys = keys;
 		this.signer = new ECDSASigner(keys.privateKey());
@@ -75,17 +79,20 @@ public class LicenseService {
 		this.licenses = licenses;
 		this.mapper = mapper;
 		this.rateLimiter = rateLimiter;
+		this.devices = devices;
 		this.clock = clock;
 	}
 
 	/**
 	 * {@code POST /v1/licenses}: a license for this user and device with the user's current plan
-	 * and edition from the database. Saved for audit. 429 after 60 per hour per device.
+	 * and edition from the database (a member's plan is their Business's). Saved for audit. 429
+	 * after 60 per hour per device; 403 {@code /problems/no-license-for-web} for a console (WEB) session.
 	 */
 	public Mono<LicenseResponse> issue(String userId, String deviceId) {
 		SignInBudget budget = SignInBudget.LICENSE;
 		return this.rateLimiter.check(budget.keyPrefix + deviceId, budget.perHour, SignInBudget.WINDOW)
-			.then(this.users.findById(userId))
+			.then(this.devices.isWeb(deviceId))
+			.flatMap(web -> web ? Mono.<User>error(new ApiException(ErrorCode.NO_LICENSE_FOR_WEB)) : this.users.findById(userId))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.UNAUTHORIZED)))
 			.flatMap(user -> {
 				// Whole seconds, so the token's exp/grace equal expiresAt/graceUntil below.

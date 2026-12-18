@@ -40,6 +40,9 @@ public class RequiredProductionSettings implements EnvironmentPostProcessor, Ord
 		if (!missing.isEmpty()) {
 			throw new IllegalStateException("Missing required setting(s) for profile 'prod': " + String.join(", ", missing));
 		}
+		if (Boolean.parseBoolean(environment.getProperty("app.dev-tools.enabled", "false"))) {
+			throw new IllegalStateException("app.dev-tools.enabled must not be true under profile 'prod'");
+		}
 	}
 
 	@Override

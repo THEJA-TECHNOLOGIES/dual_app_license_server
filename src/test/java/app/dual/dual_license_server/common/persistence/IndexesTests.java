@@ -30,6 +30,10 @@ class IndexesTests {
 		assertIndex("devices", "userId_installId_unique", true, null);
 		assertIndex("refresh_tokens", "tokenHash_unique", true, null);
 		assertIndex("user_activity_days", "userId_day_unique", true, null);
+		assertIndex("business_members", "businessId_userId_unique", true, null);
+		assertIndex("business_members", "userId_unique", true, null);
+		assertIndex("business_invites", "businessId_emailHash_unique", true, null);
+		assertIndex("business_invites", "tokenHash_unique", true, null);
 	}
 
 	@Test
@@ -49,6 +53,7 @@ class IndexesTests {
 		assertIndex("user_activity_days", "firstSeenAt_ttl", false, 400L * 24 * 60 * 60);
 		assertIndex("linked_accounts", "deletedAt_ttl", false, 90L * 24 * 60 * 60);
 		assertIndex("site_failures", "receivedAt_ttl", false, 180L * 24 * 60 * 60);
+		assertIndex("business_invites", "expiresAt_ttl", false, 30L * 24 * 60 * 60);
 	}
 
 	@Test

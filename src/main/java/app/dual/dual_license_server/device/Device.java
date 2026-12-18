@@ -21,7 +21,9 @@ public record Device(@Id String id, String userId, String installId, Platform pl
 		String appVersion, Instant createdAt, Instant lastSeenAt, Instant revokedAt, String osVersion) {
 
 	public enum Platform {
-		ANDROID, IOS, MACOS, WINDOWS
+		ANDROID, IOS, MACOS, WINDOWS,
+		/** The Business console in a browser: never counts toward the device limit and never gets a license. */
+		WEB
 	}
 
 	public boolean isActive() {

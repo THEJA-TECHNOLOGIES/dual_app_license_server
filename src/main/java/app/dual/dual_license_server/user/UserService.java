@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Map;
 import java.util.List;
+import java.util.Optional;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
@@ -12,6 +13,7 @@ import org.springframework.transaction.reactive.TransactionalEventPublisher;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.business.MembershipService;
 import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.common.PlanProperties;
 import app.dual.dual_license_server.common.exception.ApiException;
@@ -39,18 +41,20 @@ public class UserService {
 
 	private final PlanProperties plans;
 
+	private final MembershipService memberships;
+
 	private final Clock clock;
 
 	/** {@code GET /v1/me}: the access-token check already confirmed the user exists and is active. */
 	public Mono<MeResponse> me(String userId) {
-		return this.users.findById(userId).map(this::toMe);
+		return this.users.findById(userId).flatMap(this::toMe);
 	}
 
 	/** {@code PATCH /v1/me}: saves the trimmed display name, or 400 if it breaks the name rules. */
 	public Mono<MeResponse> updateDisplayName(String userId, String displayName) {
 		return Mono.fromCallable(() -> requireDisplayName(displayName))
 			.flatMap(name -> this.users.findById(userId).flatMap(user -> this.users.save(user.withDisplayName(name))))
-			.map(this::toMe);
+			.flatMap(this::toMe);
 	}
 
 	public Mono<User> findById(String userId) {
@@ -104,13 +108,25 @@ public class UserService {
 	 * concurrent request created the same identity or email first, that user is returned (linked).
 	 */
 	public Mono<User> create(SignInIdentity identity, String displayName) {
+		return create(identity, displayName, null);
+	}
+
+	/**
+	 * As above; when the email has a pending Business invite the user joins that Business in the
+	 * same transaction (edition BUSINESS, its plan, a member row, the invite used up). See
+	 * {@link MembershipService#prepareJoin} for the 410 and 403 cases.
+	 */
+	public Mono<User> create(SignInIdentity identity, String displayName, String inviteToken) {
 		String email = identity.verifiedEmail();
 		if (email == null) {
 			return Mono.error(new ApiException(ErrorCode.EMAIL_REQUIRED));
 		}
-		Mono<User> create = Mono.defer(() -> {
+		Mono<User> create = this.memberships.prepareJoin(email, inviteToken)
+			.map(Optional::of)
+			.defaultIfEmpty(Optional.empty())
+			.flatMap(join -> {
 			Instant now = this.clock.instant();
-			User user = User.builder()
+			User personal = User.builder()
 				.id(Ids.newId())
 				.email(email)
 				.status(User.Status.ACTIVE)
@@ -119,8 +135,10 @@ public class UserService {
 				.edition(User.Edition.PERSONAL)
 				.createdAt(now)
 				.build();
+			User user = join.map(found -> MembershipService.asMember(personal, found)).orElse(personal);
 			return this.users.insert(user)
 				.flatMap(saved -> this.identities.insert(newIdentity(saved, identity)).thenReturn(saved))
+				.flatMap(saved -> join.map(found -> this.memberships.completeJoin(found, saved)).orElse(Mono.just(saved)))
 				.flatMap(saved -> this.events.publishEvent(new UserSignedUpEvent(saved.id(), saved.email())).thenReturn(saved));
 		});
 		return this.transactional.transactional(create)
@@ -137,8 +155,11 @@ public class UserService {
 		return user.isActive() ? Mono.just(user) : Mono.error(new ApiException(ErrorCode.ACCOUNT_DISABLED));
 	}
 
-	private MeResponse toMe(User user) {
-		return this.mapper.toMe(user, this.plans.limits(user.planCode()));
+	private Mono<MeResponse> toMe(User user) {
+		return this.memberships.summary(user)
+			.map(Optional::of)
+			.defaultIfEmpty(Optional.empty())
+			.map(business -> this.mapper.toMe(user, this.plans.limits(user.planCode()), business.orElse(null)));
 	}
 
 	private Mono<User> findByIdentity(SignInIdentity identity) {

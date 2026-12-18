@@ -3,6 +3,8 @@ package app.dual.dual_license_server.auth;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
@@ -15,10 +17,12 @@ import app.dual.dual_license_server.auth.dto.request.EmailVerifyRequest;
 import app.dual.dual_license_server.auth.dto.request.IdTokenRequest;
 import app.dual.dual_license_server.auth.dto.request.SocialSignUpRequest;
 import app.dual.dual_license_server.auth.dto.response.SignInResponse;
+import app.dual.dual_license_server.business.MembershipService;
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.ratelimit.RateLimiter;
+import app.dual.dual_license_server.device.Device.Platform;
 import app.dual.dual_license_server.device.DeviceInfo;
 import app.dual.dual_license_server.user.Identity.Provider;
 import app.dual.dual_license_server.user.SignInIdentity;
@@ -44,6 +48,8 @@ public class AuthService {
 
 	private final SessionService sessions;
 
+	private final MembershipService memberships;
+
 	private final SignUpTokenRepository signUpTokens;
 
 	private final RateLimiter rateLimiter;
@@ -58,34 +64,49 @@ public class AuthService {
 	 * {@code SIGN_IN} code never creates one (404 {@code /problems/account-not-found}). A
 	 * matching {@code SIGN_UP} code needs {@code displayName}; it is checked before the code is
 	 * used, so a missing name is 400 and the code still works (a wrong code is still 401).
+	 * {@code client: CONSOLE} signs an Owner, Admin or Billing member in on a WEB device and never
+	 * creates a user.
 	 */
 	public Mono<SignInResponse> signInWithEmail(EmailVerifyRequest request, String clientIp) {
-		return limit(SignInBudget.CODE_CHECK, clientIp)
+		boolean console = request.client() == SignInClient.CONSOLE;
+		Mono<Void> appDevice = console ? Mono.empty() : Mono.fromRunnable(() -> requireAppDevice(request.device()));
+		return limit(SignInBudget.CODE_CHECK, clientIp).then(appDevice)
 			.then(this.emailCodes.verify(request.email(), request.code(), intent -> {
-				if (intent == SignInIntent.SIGN_UP) {
+				if (intent == SignInIntent.SIGN_UP && !console) {
 					UserService.requireDisplayName(request.displayName());
 				}
 			}))
 			.flatMap(verified -> {
 				SignInIdentity identity = new SignInIdentity(Provider.EMAIL, verified.email(), verified.email(), true, null);
+				if (console) {
+					DeviceInfo d = request.device();
+					DeviceInfo web = new DeviceInfo(d.installId(), Platform.WEB, d.model(), d.appVersion(), d.osVersion());
+					return this.memberships.consoleCheck(verified.email())
+						.then(startSession(this.users.findAndLink(identity), web, null));
+				}
 				Mono<User> user = this.users.findAndLink(identity)
 					.switchIfEmpty(Mono.defer(() -> verified.maySignUp()
-							? this.users.create(identity, UserService.requireDisplayName(request.displayName()))
+							? this.users.create(identity, UserService.requireDisplayName(request.displayName()),
+									request.inviteToken())
 							: Mono.error(new ApiException(ErrorCode.ACCOUNT_NOT_FOUND))));
-				return startSession(user, request.device());
+				return startSession(user, request.device(), request.inviteToken());
 			});
 	}
 
 	/** {@code POST /v1/auth/oauth/google}. */
 	public Mono<SignInResponse> signInWithGoogle(IdTokenRequest request, String clientIp) {
-		return limit(SignInBudget.GOOGLE, clientIp).then(this.socialTokens.verifyGoogle(request.idToken()))
-			.flatMap(identity -> social(identity, request.intent(), request.device(), request.displayName()));
+		return limit(SignInBudget.GOOGLE, clientIp).then(Mono.fromRunnable(() -> requireAppDevice(request.device())))
+			.then(this.socialTokens.verifyGoogle(request.idToken()))
+			.flatMap(identity -> social(identity, request.intent(), request.device(), request.displayName(),
+					request.inviteToken()));
 	}
 
 	/** {@code POST /v1/auth/oauth/apple}. */
 	public Mono<SignInResponse> signInWithApple(IdTokenRequest request, String clientIp) {
-		return limit(SignInBudget.APPLE, clientIp).then(this.socialTokens.verifyApple(request.idToken()))
-			.flatMap(identity -> social(identity, request.intent(), request.device(), request.displayName()));
+		return limit(SignInBudget.APPLE, clientIp).then(Mono.fromRunnable(() -> requireAppDevice(request.device())))
+			.then(this.socialTokens.verifyApple(request.idToken()))
+			.flatMap(identity -> social(identity, request.intent(), request.device(), request.displayName(),
+					request.inviteToken()));
 	}
 
 	/**
@@ -96,12 +117,14 @@ public class AuthService {
 	public Mono<SignInResponse> signUpWithSocial(SocialSignUpRequest request, String clientIp) {
 		Query live = Query.query(Criteria.where("_id").is(Hashes.sha256(request.signUpToken()))
 			.and("expiresAt").gt(this.clock.instant()));
-		return limit(SignInBudget.SOCIAL_SIGN_UP, clientIp).then(this.mongo.findOne(live, SignUpToken.class))
+		return limit(SignInBudget.SOCIAL_SIGN_UP, clientIp).then(Mono.fromRunnable(() -> requireAppDevice(request.device())))
+			.then(this.mongo.findOne(live, SignUpToken.class))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_SIGN_UP_TOKEN)))
 			.doOnNext(token -> displayName(request.displayName(), token.name()))
 			.then(this.mongo.findAndRemove(live, SignUpToken.class))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_SIGN_UP_TOKEN)))
-			.flatMap(token -> startSession(signUp(token.identity(), request.displayName()), request.device()));
+			.flatMap(token -> startSession(signUp(token.identity(), request.displayName(), request.inviteToken()),
+					request.device(), request.inviteToken()));
 	}
 
 	/**
@@ -110,21 +133,26 @@ public class AuthService {
 	 * email. {@code SIGN_UP}: create, or 409 {@code /problems/account-exists}.
 	 */
 	private Mono<SignInResponse> social(SignInIdentity identity, SignInIntent intent, DeviceInfo device,
-			String requestedName) {
-		Mono<User> user = (intent == SignInIntent.SIGN_UP) ? signUp(identity, requestedName)
+			String requestedName, String inviteToken) {
+		Mono<User> user = (intent == SignInIntent.SIGN_UP) ? signUp(identity, requestedName, inviteToken)
 				: this.users.findAndLink(identity).switchIfEmpty(Mono.defer(() -> noAccount(identity)));
-		return startSession(user, device);
+		return startSession(user, device, inviteToken);
 	}
 
 	/**
-	 * Creates the user, unless the identity or its verified email already has one (409). The name
-	 * is the request's, else the provider's, else 400.
+	 * Creates the user (joining a Business when the email has a pending invite), unless the
+	 * identity or its verified email already has one (409); a re-invited removed member gets
+	 * their existing account back. The name is the request's, else the provider's, else 400.
 	 */
-	private Mono<User> signUp(SignInIdentity identity, String requestedName) {
+	private Mono<User> signUp(SignInIdentity identity, String requestedName, String inviteToken) {
+		Mono<Boolean> rejoin = (identity.verifiedEmail() == null) ? Mono.just(false)
+				: this.memberships.canRejoin(identity.verifiedEmail());
 		return this.users.exists(identity)
-			.flatMap(exists -> exists ? Mono.error(new ApiException(ErrorCode.ACCOUNT_EXISTS))
-					: Mono.fromCallable(() -> displayName(requestedName, identity.name()))
-						.flatMap(name -> this.users.create(identity, name)));
+			.flatMap(exists -> !exists
+					? Mono.fromCallable(() -> displayName(requestedName, identity.name()))
+						.flatMap(name -> this.users.create(identity, name, inviteToken))
+					: rejoin.flatMap(again -> again ? this.users.findAndLink(identity)
+							: Mono.error(new ApiException(ErrorCode.ACCOUNT_EXISTS))));
 	}
 
 	private static String displayName(String requested, String fromProvider) {
@@ -144,8 +172,18 @@ public class AuthService {
 		return this.signUpTokens.insert(token).then(Mono.error(notFound.with("signUpToken", value)));
 	}
 
-	private Mono<SignInResponse> startSession(Mono<User> user, DeviceInfo device) {
-		return user.flatMap(UserService::requireActive).flatMap(active -> this.sessions.signIn(active, device));
+	/** A disabled user is refused, unless they are a removed Business member re-invited (re-activated here). */
+	private Mono<SignInResponse> startSession(Mono<User> user, DeviceInfo device, String inviteToken) {
+		return user.flatMap(found -> found.isActive() ? Mono.just(found) : this.memberships.rejoin(found, inviteToken))
+			.flatMap(active -> this.sessions.signIn(active, device));
+	}
+
+	/** Platform WEB is only for the console: an app sign-in sending it is 400. */
+	private static void requireAppDevice(DeviceInfo device) {
+		if (device != null && device.platform() == Platform.WEB) {
+			throw new ApiException(ErrorCode.BAD_REQUEST, "Invalid request content.")
+				.with("errors", List.of(Map.of("field", "device.platform", "message", "WEB is only for the Business console")));
+		}
 	}
 
 	private Mono<Void> limit(SignInBudget budget, String clientIp) {

@@ -28,7 +28,7 @@ public record User(@Id String id,
 		@Indexed(name = "email_unique_when_present", unique = true,
 				partialFilter = "{ 'email': { '$type': 2 } }") String email,
 		Status status, String planCode, Instant createdAt, Instant lastSignInAt, String displayName,
-		Edition edition) {
+		Edition edition, String businessId) {
 
 	public static final String DEFAULT_PLAN = "free";
 

@@ -8,13 +8,16 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
+import app.dual.dual_license_server.auth.SignInClient;
 import app.dual.dual_license_server.device.DeviceInfo;
 
 @Schema(description = "The emailed code plus the device signing in.")
 public record EmailVerifyRequest(@Schema(example = "asha@example.com") @NotBlank @Email @Size(max = 254) String email,
 		@Schema(description = "The 6-digit code from the email.", example = "482913") @NotBlank @Pattern(regexp = "\\d{6}") String code,
 		@NotNull @Valid DeviceInfo device,
-		@Schema(description = "Required when the code was requested with `SIGN_UP` (trimmed, 1 to 80 characters); ignored for `SIGN_IN`.", example = "Asha Rao", nullable = true) String displayName) {
+		@Schema(description = "Required when the code was requested with `SIGN_UP` (trimmed, 1 to 80 characters); ignored for `SIGN_IN`.", example = "Asha Rao", nullable = true) String displayName,
+		@Schema(description = "`CONSOLE` for the Business console (`SIGN_IN` only, Owner, Admin and Billing members only); default `APP`.", example = "APP", nullable = true) SignInClient client,
+		@Schema(description = "Sign-up from an invite link: the link's token, so an expired invite answers 410 `/problems/invite-expired`. Optional.", nullable = true) @Size(max = 128) String inviteToken) {
 
 	@Override
 	public String toString() {

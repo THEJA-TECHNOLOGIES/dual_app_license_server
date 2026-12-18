@@ -32,6 +32,7 @@ import app.dual.dual_license_server.linkedaccount.dto.request.LinkedAccountReque
 import app.dual.dual_license_server.linkedaccount.dto.response.LinkedAccountListResponse;
 import app.dual.dual_license_server.linkedaccount.dto.response.LinkedAccountResponse;
 import app.dual.dual_license_server.linkedaccount.mapper.LinkedAccountMapper;
+import app.dual.dual_license_server.user.User;
 import app.dual.dual_license_server.user.UserService;
 
 /**
@@ -70,6 +71,10 @@ public class LinkedAccountService {
 	public Mono<LinkedAccountListResponse> list(String userId, Instant since) {
 		Instant now = this.clock.instant();
 		boolean full = since == null || since.isBefore(now.minus(SYNC_WINDOW));
+		return personalOnly(userId).then(list(userId, since, now, full));
+	}
+
+	private Mono<LinkedAccountListResponse> list(String userId, Instant since, Instant now, boolean full) {
 		Flux<LinkedAccount> items = full ? this.accounts.findByUserIdAndDeletedAtIsNull(userId, Sort.by("order", "createdAt"))
 				: this.accounts.findByUserIdAndUpdatedAtGreaterThanEqual(userId, since, Sort.by("updatedAt"));
 		return items.map(this::toResponse).collectList().map(list -> new LinkedAccountListResponse(list, now, full));
@@ -92,7 +97,7 @@ public class LinkedAccountService {
 		return writeBudget(userId).then(this.accounts.findById(id))
 			.filter(account -> account.userId().equals(userId))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.LINKED_ACCOUNT_NOT_FOUND)))
-			.flatMap(account -> {
+			.flatMap(_ -> {
 				Instant now = this.clock.instant();
 				return this.mongo.updateFirst(ownLive(userId, id),
 						new Update().set("deletedAt", now).set("updatedAt", now).inc("version", 1), LinkedAccount.class);
@@ -178,9 +183,17 @@ public class LinkedAccountService {
 			});
 	}
 
+	/** Business users get 403 {@code /problems/personal-only}, then the write budget applies. */
 	private Mono<Void> writeBudget(String userId) {
 		SignInBudget budget = SignInBudget.LINKED_ACCOUNT_WRITE;
-		return this.rateLimiter.check(budget.keyPrefix + userId, budget.perHour, SignInBudget.WINDOW);
+		return personalOnly(userId).then(this.rateLimiter.check(budget.keyPrefix + userId, budget.perHour, SignInBudget.WINDOW));
+	}
+
+	/** Personal linked accounts are for Personal users only (Business ones come with workspaces). */
+	private Mono<Void> personalOnly(String userId) {
+		return this.users.findById(userId)
+			.filter(user -> user.edition() == User.Edition.BUSINESS)
+			.flatMap(_ -> Mono.error(new ApiException(ErrorCode.PERSONAL_ONLY)));
 	}
 
 	private static Query ownLive(String userId, String id) {

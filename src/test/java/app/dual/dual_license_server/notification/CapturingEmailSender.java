@@ -1,5 +1,6 @@
 package app.dual.dual_license_server.notification;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.Map;
@@ -8,6 +9,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.device.Device.Platform;
 
 /** Test sender: remembers what would have been emailed instead of sending it. */
@@ -22,6 +24,8 @@ public final class CapturingEmailSender implements EmailSender {
 	private final List<String> deviceAlerts = new CopyOnWriteArrayList<>();
 
 	private final Set<String> failing = ConcurrentHashMap.newKeySet();
+
+	private final Map<String, String> lastInviteToken = new ConcurrentHashMap<>();
 
 	/** Makes sending a code to {@code email} fail, as an unreachable provider would. */
 	public void failFor(String email) {
@@ -47,6 +51,16 @@ public final class CapturingEmailSender implements EmailSender {
 	@Override
 	public Mono<Void> sendNewDeviceAlert(String email, Platform platform, String model) {
 		return Mono.fromRunnable(() -> this.deviceAlerts.add(email));
+	}
+
+	@Override
+	public Mono<Void> sendBusinessInvite(String email, String businessName, String inviterName, BusinessRole role,
+			String token, Instant expiresAt) {
+		return Mono.fromRunnable(() -> this.lastInviteToken.put(email, token));
+	}
+
+	public String lastInviteToken(String email) {
+		return this.lastInviteToken.get(email);
 	}
 
 	public String lastCode(String email) {

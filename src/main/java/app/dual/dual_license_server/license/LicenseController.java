@@ -36,6 +36,8 @@ public class LicenseController {
 	@ApiResponse(responseCode = "200", description = "The license and its main claims.")
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token, removed device or disabled account (`about:blank`).",
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/no-license-for-web`: a Business console (WEB) session; `/problems/member-suspended` or `/problems/business-suspended`.",
+			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited` (with `Retry-After`).",
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)

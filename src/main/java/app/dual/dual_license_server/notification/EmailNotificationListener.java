@@ -7,6 +7,9 @@ import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.business.BusinessRole;
+import app.dual.dual_license_server.business.event.BusinessOwnerInvitedEvent;
+import app.dual.dual_license_server.business.event.MemberInvitedEvent;
 import app.dual.dual_license_server.device.event.DeviceAddedEvent;
 import app.dual.dual_license_server.user.UserService;
 import app.dual.dual_license_server.user.event.UserSignedUpEvent;
@@ -39,6 +42,18 @@ class EmailNotificationListener {
 		send("new device", this.users.findById(event.userId())
 			.filter(user -> user.email() != null)
 			.flatMap(user -> this.sender.sendNewDeviceAlert(user.email(), event.platform(), event.model())));
+	}
+
+	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+	void onBusinessOwnerInvited(BusinessOwnerInvitedEvent event) {
+		send("owner invite", this.sender.sendBusinessInvite(event.email(), event.businessName(), null, BusinessRole.OWNER,
+				event.token(), event.expiresAt()));
+	}
+
+	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+	void onMemberInvited(MemberInvitedEvent event) {
+		send("member invite", this.sender.sendBusinessInvite(event.email(), event.businessName(), event.inviterName(),
+				event.businessRole(), event.token(), event.expiresAt()));
 	}
 
 	private static void send(String kind, Mono<Void> sending) {

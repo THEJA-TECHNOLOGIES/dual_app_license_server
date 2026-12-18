@@ -49,6 +49,8 @@ public class LinkedAccountController {
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token, removed device or disabled account (`about:blank`).",
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/personal-only`: Business users (their linked accounts come with workspaces).",
+			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@GetMapping
 	Mono<LinkedAccountListResponse> listLinkedAccounts(@AuthenticationPrincipal CurrentPrincipal principal,
 			@Parameter(description = "The `serverTime` of the last sync.", example = "2026-12-17T10:00:00Z") @RequestParam(required = false) Instant since) {
@@ -60,6 +62,8 @@ public class LinkedAccountController {
 	@ApiResponse(responseCode = "400", description = "Invalid body (`about:blank`).",
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token, removed device or disabled account (`about:blank`).",
+			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/personal-only`: Business users (their linked accounts come with workspaces).",
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited` (with `Retry-After`).",
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
@@ -75,6 +79,8 @@ public class LinkedAccountController {
 	@ApiResponse(responseCode = "400", description = "Invalid body or id, with field errors (`about:blank`).",
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token, removed device or disabled account (`about:blank`).",
+			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/personal-only`: Business users (their linked accounts come with workspaces).",
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "404", description = "`/problems/linked-account-not-found`: the id belongs to another user.",
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
@@ -93,6 +99,8 @@ public class LinkedAccountController {
 	@ApiResponse(responseCode = "204", description = "Deleted.", content = @Content)
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token, removed device or disabled account (`about:blank`).",
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/personal-only`: Business users (their linked accounts come with workspaces).",
+			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "404", description = "`/problems/linked-account-not-found`: not an item of this user.",
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited` (with `Retry-After`).",
@@ -107,6 +115,8 @@ public class LinkedAccountController {
 	@Operation(summary = "Delete all linked accounts", description = "Removes every linked account of the user from the server, for when sync is turned off in the app. Local copies are untouched.")
 	@ApiResponse(responseCode = "204", description = "Deleted.", content = @Content)
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token, removed device or disabled account (`about:blank`).",
+			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/personal-only`: Business users (their linked accounts come with workspaces).",
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited` (with `Retry-After`).",
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))

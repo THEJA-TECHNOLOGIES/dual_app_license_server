@@ -1,10 +1,13 @@
 package app.dual.dual_license_server.notification;
 
+import java.time.Instant;
+
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.device.Device.Platform;
 
 /**
@@ -30,6 +33,13 @@ class LoggingEmailSender implements EmailSender {
 	@Override
 	public Mono<Void> sendNewDeviceAlert(String email, Platform platform, String model) {
 		return Mono.fromRunnable(() -> log.debug("New device email for {}: {} {}", mask(email), platform, model));
+	}
+
+	@Override
+	public Mono<Void> sendBusinessInvite(String email, String businessName, String inviterName, BusinessRole role,
+			String token, Instant expiresAt) {
+		return Mono.fromRunnable(() -> log.debug("Business invite for {} to {} as {} (until {}): token {}", mask(email),
+				businessName, role, expiresAt, token));
 	}
 
 	static String mask(String email) {

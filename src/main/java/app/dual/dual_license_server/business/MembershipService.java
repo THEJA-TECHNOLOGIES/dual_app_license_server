@@ -1,0 +1,207 @@
+package app.dual.dual_license_server.business;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Set;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.reactive.TransactionalOperator;
+import reactor.core.publisher.Mono;
+
+import app.dual.dual_license_server.business.dto.response.BusinessSummaryResponse;
+import app.dual.dual_license_server.business.mapper.BusinessMapper;
+import app.dual.dual_license_server.common.Hashes;
+import app.dual.dual_license_server.common.Ids;
+import app.dual.dual_license_server.common.exception.ApiException;
+import app.dual.dual_license_server.common.exception.ErrorCode;
+import app.dual.dual_license_server.user.User;
+import app.dual.dual_license_server.user.UserRepository;
+
+/**
+ * What sign-in needs to know about Business membership: joining by invite, re-activating a
+ * removed member, refusing suspended members and Businesses, and console eligibility. Uses
+ * repositories only (not {@code UserService}), so the user and auth services can depend on it.
+ */
+@Service
+@RequiredArgsConstructor
+public class MembershipService {
+
+	private static final Set<BusinessRole> CONSOLE_ROLES = Set.of(BusinessRole.OWNER, BusinessRole.ADMIN, BusinessRole.BILLING);
+
+	private final BusinessRepository businesses;
+
+	private final BusinessMemberRepository members;
+
+	private final BusinessInviteRepository invites;
+
+	private final UserRepository users;
+
+	private final ReactiveMongoTemplate mongo;
+
+	private final TransactionalOperator transactional;
+
+	private final BusinessMapper mapper;
+
+	private final Clock clock;
+
+	/** A pending invite and its Business, for a user about to join. */
+	public record Join(BusinessInvite invite, Business business) {
+	}
+
+	/** The caller's Business and role; both null for a Personal user. */
+	public record Access(String businessId, BusinessRole businessRole) {
+
+		static final Access PERSONAL = new Access(null, null);
+
+	}
+
+	/**
+	 * The newest pending invite for {@code email}, or empty. 410 {@code /problems/invite-expired}
+	 * when {@code inviteToken} names an expired invite for this email; 403
+	 * {@code /problems/business-suspended} when the inviting Business is suspended.
+	 */
+	public Mono<Join> prepareJoin(String email, String inviteToken) {
+		Instant now = this.clock.instant();
+		String emailHash = Hashes.sha256(email);
+		Mono<Void> expiredToken = (inviteToken == null || inviteToken.isBlank()) ? Mono.empty()
+				: this.invites.findByTokenHash(Hashes.sha256(inviteToken))
+					.filter(invite -> invite.emailHash().equals(emailHash) && invite.usedAt() == null
+							&& !invite.expiresAt().isAfter(now))
+					.flatMap(_ -> Mono.error(new ApiException(ErrorCode.INVITE_EXPIRED)));
+		return expiredToken
+			.then(this.invites.findByEmailHashAndUsedAtIsNullAndExpiresAtAfterOrderByCreatedAtDesc(emailHash, now).next())
+			.flatMap(invite -> this.businesses.findById(invite.businessId())
+				.flatMap(business -> (business.status() == Business.Status.SUSPENDED)
+						? Mono.error(new ApiException(ErrorCode.BUSINESS_SUSPENDED))
+						: Mono.just(new Join(invite, business))));
+	}
+
+	/** The user as a member of the joining Business (not saved). */
+	public static User asMember(User user, Join join) {
+		return user.withEdition(User.Edition.BUSINESS)
+			.withBusinessId(join.business().id())
+			.withPlanCode(join.business().planCode());
+	}
+
+	/**
+	 * Adds the member row, uses up the invite and, for an OWNER invite, records the Owner. Call
+	 * inside the transaction that saved the user.
+	 */
+	public Mono<User> completeJoin(Join join, User user) {
+		Instant now = this.clock.instant();
+		BusinessInvite invite = join.invite();
+		BusinessMember member = BusinessMember.builder()
+			.id(Ids.newId())
+			.businessId(invite.businessId())
+			.userId(user.id())
+			.businessRole(invite.businessRole())
+			.usesSeat(invite.usesSeat())
+			.status(BusinessMember.Status.ACTIVE)
+			.invitedBy(invite.invitedBy())
+			.joinedAt(now)
+			.build();
+		Query unused = Query.query(Criteria.where("_id").is(invite.id()).and("usedAt").isNull());
+		Mono<Void> owner = (invite.businessRole() == BusinessRole.OWNER)
+				? this.mongo.updateFirst(Query.query(Criteria.where("_id").is(invite.businessId())),
+						new Update().set("ownerUserId", user.id()).set("updatedAt", now), Business.class).then()
+				: Mono.empty();
+		return this.members.insert(member)
+			.then(this.mongo.findAndModify(unused, new Update().set("usedAt", now), FindAndModifyOptions.options().returnNew(true),
+					BusinessInvite.class))
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVITE_NOT_FOUND)))
+			.then(owner)
+			.thenReturn(user);
+	}
+
+	/**
+	 * A removed member (disabled, no Business) with a pending invite: re-activates the same user
+	 * as a member of the inviting Business. Anyone else stays refused (403
+	 * {@code /problems/account-disabled}).
+	 */
+	public Mono<User> rejoin(User user, String inviteToken) {
+		ApiException disabled = new ApiException(ErrorCode.ACCOUNT_DISABLED);
+		if (!isRemovedMember(user)) {
+			return Mono.error(disabled);
+		}
+		return this.members.findByUserId(user.id())
+			.flatMap(_ -> Mono.<User>error(disabled))
+			.switchIfEmpty(Mono.defer(() -> prepareJoin(user.email(), inviteToken)
+				.switchIfEmpty(Mono.error(disabled))
+				.flatMap(join -> this.transactional.transactional(
+						this.users.save(asMember(user, join).withStatus(User.Status.ACTIVE)).flatMap(saved -> completeJoin(join, saved))))));
+	}
+
+	/** True when {@code email} belongs to a removed member who has a pending invite. */
+	public Mono<Boolean> canRejoin(String email) {
+		return this.users.findByEmail(email)
+			.filter(MembershipService::isRemovedMember)
+			.flatMap(user -> this.members.findByUserId(user.id()).hasElement())
+			.filter(member -> !member)
+			.flatMap(_ -> this.invites
+				.findByEmailHashAndUsedAtIsNullAndExpiresAtAfterOrderByCreatedAtDesc(Hashes.sha256(email), this.clock.instant())
+				.hasElements())
+			.defaultIfEmpty(false);
+	}
+
+	/**
+	 * The user's Business access; 403 {@code /problems/business-suspended} or
+	 * {@code /problems/member-suspended} (with {@code reason}) when refused.
+	 */
+	public Mono<Access> check(User user) {
+		if (user.businessId() == null) {
+			return Mono.just(Access.PERSONAL);
+		}
+		return this.members.findByUserId(user.id())
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.ACCOUNT_DISABLED)))
+			.flatMap(member -> this.businesses.findById(member.businessId())
+				.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.ACCOUNT_DISABLED)))
+				.flatMap(business -> refusal(business, member).then(Mono.just(new Access(business.id(), member.businessRole())))));
+	}
+
+	/**
+	 * Console sign-in is for active Owner, Admin and Billing members only: everyone else, unknown
+	 * emails included, gets 403 {@code /problems/not-business-admin}.
+	 */
+	public Mono<Void> consoleCheck(String email) {
+		return this.users.findByEmail(email)
+			.filter(User::isActive)
+			.flatMap(user -> this.members.findByUserId(user.id()))
+			.filter(member -> member.businessRole() != null && CONSOLE_ROLES.contains(member.businessRole()))
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.NOT_BUSINESS_ADMIN)))
+			.flatMap(member -> this.businesses.findById(member.businessId()).flatMap(business -> refusal(business, member)));
+	}
+
+	/** {@code /v1/me}'s {@code business}; empty for a Personal user. */
+	public Mono<BusinessSummaryResponse> summary(User user) {
+		if (user.businessId() == null) {
+			return Mono.empty();
+		}
+		return this.members.findByUserId(user.id())
+			.flatMap(member -> this.businesses.findById(member.businessId()).map(business -> this.mapper.toSummary(business, member)));
+	}
+
+	private static Mono<Void> refusal(Business business, BusinessMember member) {
+		if (business.status() == Business.Status.SUSPENDED) {
+			return Mono.error(withReason(new ApiException(ErrorCode.BUSINESS_SUSPENDED), business.suspendedReason()));
+		}
+		if (member.status() == BusinessMember.Status.SUSPENDED) {
+			return Mono.error(withReason(new ApiException(ErrorCode.MEMBER_SUSPENDED), member.suspendedReason()));
+		}
+		return Mono.empty();
+	}
+
+	private static ApiException withReason(ApiException error, String reason) {
+		return (reason == null) ? error : error.with("reason", reason);
+	}
+
+	private static boolean isRemovedMember(User user) {
+		return !user.isActive() && user.edition() == User.Edition.BUSINESS && user.businessId() == null;
+	}
+
+}

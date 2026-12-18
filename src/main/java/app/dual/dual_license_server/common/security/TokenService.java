@@ -61,6 +61,12 @@ public class TokenService {
 
 	/** Access token: claims {@code iss sub did plan iat exp jti}, header {@code kid}, 15 minutes. */
 	public AccessToken issueAccessToken(String userId, String deviceId, String planCode, Edition edition) {
+		return issueAccessToken(userId, deviceId, planCode, edition, null, null);
+	}
+
+	/** As above, plus {@code biz} (Business id) and {@code brole} (Business role) for members; null ones are left out. */
+	public AccessToken issueAccessToken(String userId, String deviceId, String planCode, Edition edition, String businessId,
+			String businessRole) {
 		Instant now = this.clock.instant();
 		Instant expiresAt = now.plus(ACCESS_TOKEN_TTL);
 		JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(this.properties.issuer())
@@ -68,6 +74,8 @@ public class TokenService {
 			.claim("did", deviceId)
 			.claim("plan", planCode)
 			.claim("ed", (edition != null) ? edition.name() : null)
+			.claim("biz", businessId)
+			.claim("brole", businessRole)
 			.issueTime(Date.from(now))
 			.expirationTime(Date.from(expiresAt))
 			.jwtID(Ids.newId())

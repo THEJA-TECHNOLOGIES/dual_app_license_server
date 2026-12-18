@@ -16,7 +16,12 @@ public record PlanProperties(@DefaultValue Map<String, Plan> plans) {
 	/** A {@code max-devices} or {@code max-linked-accounts} value meaning "no limit". */
 	public static final int UNLIMITED = -1;
 
-	public record Plan(int maxDevices, int maxLinkedAccounts, boolean desktop, boolean sync, boolean loginSync) {
+	/**
+	 * Business plans also set {@code maxWorkspaces}, {@code maxLinkedAccountsPerWorkspace} and,
+	 * for business-free, {@code includedSeats}; they are 0 (not used) for personal plans.
+	 */
+	public record Plan(int maxDevices, int maxLinkedAccounts, boolean desktop, boolean sync, boolean loginSync,
+			int maxWorkspaces, int maxLinkedAccountsPerWorkspace, int includedSeats) {
 	}
 
 	/** Limits of a plan; an unknown plan code gets the {@code free} limits. */

@@ -19,6 +19,7 @@ import app.dual.dual_license_server.auth.dto.request.CompleteRequest;
 import app.dual.dual_license_server.auth.dto.request.RefreshRequest;
 import app.dual.dual_license_server.auth.dto.response.SignInResponse;
 import app.dual.dual_license_server.auth.mapper.AuthMapper;
+import app.dual.dual_license_server.business.MembershipService;
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.common.exception.ApiException;
@@ -49,6 +50,8 @@ public class SessionService {
 
 	private final DeviceService devices;
 
+	private final MembershipService memberships;
+
 	private final TokenService tokens;
 
 	private final PendingSignInRepository pendingSignIns;
@@ -64,13 +67,15 @@ public class SessionService {
 	/**
 	 * Registers the device and issues tokens for an active user. At the device limit this errors
 	 * with 409 {@code /problems/device-limit} carrying a {@code pendingSignIn} for {@link #complete}.
+	 * A suspended Business member or Business is refused first (403).
 	 */
 	public Mono<SignInResponse> signIn(User user, DeviceInfo info) {
-		return this.devices.registerOrReuse(user.id(), user.planCode(), info)
-			.onErrorResume(error -> ApiException.is(error, ErrorCode.DEVICE_LIMIT),
-					error -> createPendingSignIn(user, info)
-						.flatMap(value -> Mono.error(((ApiException) error).with("pendingSignIn", value))))
-			.flatMap(device -> issueTokens(user, device))
+		return this.memberships.check(user)
+			.flatMap(access -> this.devices.registerOrReuse(user.id(), user.planCode(), info)
+				.onErrorResume(error -> ApiException.is(error, ErrorCode.DEVICE_LIMIT),
+						error -> createPendingSignIn(user, info)
+							.flatMap(value -> Mono.error(((ApiException) error).with("pendingSignIn", value))))
+				.flatMap(device -> issueTokens(user, device, access)))
 			.doOnNext(this::recordActivityDay)
 			.map(this.mapper::toResponse);
 	}
@@ -104,23 +109,24 @@ public class SessionService {
 	 * user's current plan. Errors as {@link TokenService#rotate} does, and with 403
 	 * {@code /problems/account-disabled} for a disabled user. The status is checked before
 	 * rotation, so a disabled user's token is neither used up nor replaced; the check after
-	 * rotation only covers a user disabled in between.
+	 * rotation only covers a user disabled in between. A suspended member or Business is refused
+	 * (403, with the reason) the same way, before rotation.
 	 */
 	public Mono<SignInResponse> refresh(RefreshRequest request) {
 		String refreshToken = request.refreshToken();
 		Mono<Void> notDisabled = this.tokens.ownerOf(refreshToken)
 			.flatMap(this.users::findById)
-			.filter(user -> !user.isActive())
-			.flatMap(_ -> Mono.error(new ApiException(ErrorCode.ACCOUNT_DISABLED)));
+			.flatMap(user -> user.isActive() ? this.memberships.check(user).then()
+					: Mono.error(new ApiException(ErrorCode.ACCOUNT_DISABLED)));
 		return notDisabled.then(this.tokens.rotate(refreshToken))
 			.flatMap(rotation -> this.users.findById(rotation.userId())
 				.filter(User::isActive)
 				.switchIfEmpty(this.tokens.revokeFamily(rotation.refreshToken().familyId())
 					.then(Mono.error(new ApiException(ErrorCode.ACCOUNT_DISABLED))))
-				.flatMap(user -> this.devices.touch(rotation.deviceId())
-					.map(device -> new SignInResult(user, device,
-							this.tokens.issueAccessToken(user.id(), device.id(), user.planCode(), user.edition()),
-							rotation.refreshToken()))))
+				.flatMap(user -> this.memberships.check(user)
+					.flatMap(access -> this.devices.touch(rotation.deviceId())
+						.map(device -> new SignInResult(user, device, accessToken(user, device, access),
+								rotation.refreshToken())))))
 			.doOnNext(this::recordActivityDay)
 			.map(this.mapper::toResponse);
 	}
@@ -134,12 +140,19 @@ public class SessionService {
 	}
 
 	/** One refresh-token family per device: a new sign-in ends the device's earlier session. */
-	private Mono<SignInResult> issueTokens(User user, Device device) {
-		AccessToken access = this.tokens.issueAccessToken(user.id(), device.id(), user.planCode(), user.edition());
+	private Mono<SignInResult> issueTokens(User user, Device device, MembershipService.Access business) {
+		AccessToken access = accessToken(user, device, business);
 		return this.tokens.revokeDevice(device.id())
 			.then(this.tokens.startFamily(user.id(), device.id()))
 			.flatMap(refresh -> this.users.recordSignIn(user)
 				.map(saved -> new SignInResult(saved, device, access, refresh)));
+	}
+
+	/** Access token with the member's {@code biz} and {@code brole} (none for Personal users). */
+	private AccessToken accessToken(User user, Device device, MembershipService.Access business) {
+		String role = (business.businessRole() != null) ? business.businessRole().name() : null;
+		return this.tokens.issueAccessToken(user.id(), device.id(), user.planCode(), user.edition(), business.businessId(),
+				role);
 	}
 
 	/**

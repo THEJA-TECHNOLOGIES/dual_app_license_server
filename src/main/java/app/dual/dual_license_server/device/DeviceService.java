@@ -15,6 +15,7 @@ import app.dual.dual_license_server.common.PlanProperties;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.security.TokenService;
+import app.dual.dual_license_server.device.Device.Platform;
 import app.dual.dual_license_server.device.dto.response.DeviceResponse;
 import app.dual.dual_license_server.device.event.DeviceAddedEvent;
 import app.dual.dual_license_server.device.mapper.DeviceMapper;
@@ -60,6 +61,26 @@ public class DeviceService {
 		return this.devices.findById(deviceId).flatMap(device -> this.devices.save(device.withLastSeenAt(this.clock.instant())));
 	}
 
+	/** Revokes all of the user's active devices and their refresh tokens (member suspended or removed). */
+	public Mono<Void> revokeAll(String userId) {
+		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
+			.concatMap(device -> this.devices.save(device.withRevokedAt(this.clock.instant()))
+				.then(this.tokens.revokeDevice(device.id())))
+			.then();
+	}
+
+	/** Active app devices of the user (console sessions on WEB not counted). */
+	public Mono<Long> countAppDevices(String userId) {
+		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
+			.filter(device -> device.platform() != Platform.WEB)
+			.count();
+	}
+
+	/** True when the device is a console (WEB) session. */
+	public Mono<Boolean> isWeb(String deviceId) {
+		return this.devices.findById(deviceId).map(device -> device.platform() == Platform.WEB).defaultIfEmpty(false);
+	}
+
 	/** True when {@code deviceId} is an active device of {@code userId}. */
 	public Mono<Boolean> isActiveDeviceOf(String userId, String deviceId) {
 		return this.devices.findByIdAndUserId(deviceId, userId).map(Device::isActive).defaultIfEmpty(false);
@@ -69,7 +90,8 @@ public class DeviceService {
 	 * Returns the user's device for this install, creating it if needed. Signing in again from
 	 * an active install reuses its record. A new install, or a removed one coming back, needs a
 	 * free slot: if the user already has as many active devices as the plan allows, this errors
-	 * with 409 {@code /problems/device-limit} listing them. Unlimited plans skip the count.
+	 * with 409 {@code /problems/device-limit} listing them. Unlimited plans skip the count. Console
+	 * (WEB) devices never count and never need a slot.
 	 * <p>
 	 * Two new installs signing in at the same instant could both pass the count; acceptable
 	 * for now (the limit is enforced again on the next sign-in).
@@ -79,16 +101,17 @@ public class DeviceService {
 		return this.devices.findByUserIdAndInstallId(userId, info.installId())
 			.flatMap(existing -> existing.isActive()
 					? this.devices.save(existing.seenAgain(info, now))
-					: withinLimit(userId, planCode).then(this.devices.save(existing.seenAgain(info, now))))
-			.switchIfEmpty(Mono.defer(() -> withinLimit(userId, planCode).then(insertNew(userId, info, now))));
+					: withinLimit(userId, planCode, info).then(this.devices.save(existing.seenAgain(info, now))))
+			.switchIfEmpty(Mono.defer(() -> withinLimit(userId, planCode, info).then(insertNew(userId, info, now))));
 	}
 
-	private Mono<Void> withinLimit(String userId, String planCode) {
-		if (this.plans.hasUnlimitedDevices(planCode)) {
+	private Mono<Void> withinLimit(String userId, String planCode, DeviceInfo info) {
+		if (this.plans.hasUnlimitedDevices(planCode) || info.platform() == Platform.WEB) {
 			return Mono.empty();
 		}
 		int max = this.plans.maxDevices(planCode);
 		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
+			.filter(device -> device.platform() != Platform.WEB)
 			.collectList()
 			.flatMap(active -> active.size() < max ? Mono.empty()
 					: Mono.error(new ApiException(ErrorCode.DEVICE_LIMIT,

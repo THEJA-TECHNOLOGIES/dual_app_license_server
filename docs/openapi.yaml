@@ -14,6 +14,10 @@ tags:
 - description: The signed-in user's devices. Each plan allows a number of active devices
     (free 1; plus and pro unlimited).
   name: Devices
+- description: "The caller's Business (from their membership, never from the URL).\
+    \ Roles are checked on every call: too low is 403 `/problems/business-role-required`;\
+    \ another Business's member or invite is 404."
+  name: Business
 - description: The signed-in user.
   name: Me
 - description: "Reports from the apps, such as websites that fail to load in Dual\
@@ -82,7 +86,9 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
-          description: "`/problems/account-disabled`: the account is disabled."
+          description: "`/problems/account-disabled`: the account is disabled; `/problems/member-suspended`\
+            \ or `/problems/business-suspended` (with `reason`): a suspended Business\
+            \ member or Business."
         "404":
           content:
             application/problem+json:
@@ -129,6 +135,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
           description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`client: CONSOLE` only: `/problems/not-business-admin` (also\
+            \ for unknown emails), `/problems/business-suspended` or `/problems/member-suspended`."
         "404":
           content:
             application/problem+json:
@@ -196,7 +209,9 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
-          description: "`/problems/account-disabled`: the account is disabled."
+          description: "`/problems/account-disabled`: the account is disabled; `/problems/member-suspended`\
+            \ or `/problems/business-suspended` (with `reason`): a suspended Business\
+            \ member or Business."
         "404":
           content:
             application/problem+json:
@@ -212,6 +227,13 @@ paths:
           description: "`/problems/device-limit`: the plan's device limit is reached.\
             \ Lists the active devices and a `pendingSignIn` for `/v1/auth/complete`;\
             \ no tokens."
+        "410":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/invite-expired`: `inviteToken` names an expired\
+            \ invite for this email."
         "429":
           content:
             application/problem+json:
@@ -279,7 +301,9 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
-          description: "`/problems/account-disabled`: the account is disabled."
+          description: "`/problems/account-disabled`: the account is disabled; `/problems/member-suspended`\
+            \ or `/problems/business-suspended` (with `reason`): a suspended Business\
+            \ member or Business."
         "404":
           content:
             application/problem+json:
@@ -296,6 +320,13 @@ paths:
           description: "`/problems/account-exists` (`SIGN_UP` for an existing account),\
             \ or `/problems/device-limit` (lists the active devices and a `pendingSignIn`\
             \ for `/v1/auth/complete`; no tokens)."
+        "410":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/invite-expired`: `inviteToken` names an expired\
+            \ invite for this email."
         "422":
           content:
             application/problem+json:
@@ -350,7 +381,9 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
-          description: "`/problems/account-disabled`: the account is disabled."
+          description: "`/problems/account-disabled`: the account is disabled; `/problems/member-suspended`\
+            \ or `/problems/business-suspended` (with `reason`): a suspended Business\
+            \ member or Business."
         "404":
           content:
             application/problem+json:
@@ -367,6 +400,13 @@ paths:
           description: "`/problems/account-exists` (`SIGN_UP` for an existing account),\
             \ or `/problems/device-limit` (lists the active devices and a `pendingSignIn`\
             \ for `/v1/auth/complete`; no tokens)."
+        "410":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/invite-expired`: `inviteToken` names an expired\
+            \ invite for this email."
         "422":
           content:
             application/problem+json:
@@ -415,6 +455,14 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: "`/problems/invalid-sign-up-token`: unknown, used or expired\
             \ token."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/account-disabled`: the account is disabled; `/problems/member-suspended`\
+            \ or `/problems/business-suspended` (with `reason`): a suspended Business\
+            \ member or Business."
         "409":
           content:
             application/problem+json:
@@ -422,6 +470,13 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: "`/problems/account-exists` (the account was created meanwhile),\
             \ or `/problems/device-limit`."
+        "410":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/invite-expired`: `inviteToken` names an expired\
+            \ invite for this email."
         "429":
           content:
             application/problem+json:
@@ -467,10 +522,476 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
-          description: "`/problems/account-disabled`: the account is disabled."
+          description: "`/problems/account-disabled`: the account is disabled; `/problems/member-suspended`\
+            \ or `/problems/business-suspended` (with `reason`): a suspended Business\
+            \ member or Business."
       summary: Refresh the token pair
       tags:
       - Auth
+  /v1/business:
+    get:
+      description: "Any member: profile, plan, limits (overrides applied), seats,\
+        \ status and the caller's role."
+      operationId: businessProfile
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Business"
+          description: The Business.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/business-role-required` (not a member), `/problems/business-suspended`\
+            \ or `/problems/member-suspended`."
+      security:
+      - bearer-jwt: []
+      summary: Get the Business
+      tags:
+      - Business
+    patch:
+      description: "Owner only: company fields. Plan, seats, status and Owner can't\
+        \ be changed here."
+      operationId: updateBusiness
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BusinessUpdate"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Business"
+          description: The Business.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid body, with field errors (`about:blank`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+      security:
+      - bearer-jwt: []
+      summary: Update the Business
+      tags:
+      - Business
+  /v1/business/invites:
+    post:
+      description: Owner or Admin; ADMIN and BILLING only by the Owner. Personal emails
+        and existing members are refused per email; the rest are emailed a link valid
+        7 days (a pending email gets a new link). If the new invites don't fit the
+        free seats nothing is sent.
+      operationId: inviteMembers
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InviteMembers"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteResults"
+          description: The outcome per email.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Invalid body or `businessRole` OWNER (`about:blank`).
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/not-enough-seats` (with `freeSeats` and `needed`).'
+      security:
+      - bearer-jwt: []
+      summary: Invite members
+      tags:
+      - Business
+  /v1/business/invites/{id}:
+    delete:
+      description: "Owner or Admin: removes a pending invite, freeing its seat."
+      operationId: revokeInvite
+      parameters:
+      - description: Invite id.
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: Revoked.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/invite-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: Revoke an invite
+      tags:
+      - Business
+  /v1/business/invites/{token}:
+    get:
+      description: "Public, for the join screens: Business name, masked email, role,\
+        \ inviter, expiry and status."
+      operationId: previewInvite
+      parameters:
+      - description: The token from the invite link.
+        in: path
+        name: token
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvitePreview"
+          description: The invite.
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/invite-not-found`.'
+      summary: Preview an invite
+      tags:
+      - Business
+  /v1/business/members:
+    get:
+      description: "Owner and Admin: members (name, email, role, status, app devices,\
+        \ last active day) and pending invites. Billing: names and roles only, no\
+        \ invites."
+      operationId: businessMembers
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BusinessMembers"
+          description: Members and invites.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+      security:
+      - bearer-jwt: []
+      summary: List members and pending invites
+      tags:
+      - Business
+  /v1/business/members/{userId}:
+    patch:
+      description: Owner or Admin. Only the Owner grants or removes ADMIN and BILLING;
+        OWNER only by transfer; Admins can't change the Owner or other Admins.
+      operationId: changeMemberRole
+      parameters:
+      - description: The member's user id.
+        in: path
+        name: userId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeRole"
+        required: true
+      responses:
+        "204":
+          description: Changed.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`businessRole` is OWNER (`about:blank`).'
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/member-not-found`.'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/owner-change-not-allowed`.'
+      security:
+      - bearer-jwt: []
+      summary: Change a member's Business role
+      tags:
+      - Business
+  /v1/business/members/{userId}/remove:
+    post:
+      description: "Owner or Admin (never the Owner; Admins not other Admins). Deletes\
+        \ the membership, signs out all devices and disables the user, freeing the\
+        \ seat. A later invite to the same email re-activates that user on join. `reason`\
+        \ is optional and not stored yet (it goes to the audit log later)."
+      operationId: removeMember
+      parameters:
+      - description: The member's user id.
+        in: path
+        name: userId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Reason"
+      responses:
+        "204":
+          description: Removed.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/member-not-found`.'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/owner-change-not-allowed`.'
+      security:
+      - bearer-jwt: []
+      summary: Remove a member
+      tags:
+      - Business
+  /v1/business/members/{userId}/resume:
+    post:
+      description: "Owner or Admin: lifts a suspension."
+      operationId: resumeMember
+      parameters:
+      - description: The member's user id.
+        in: path
+        name: userId
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: Resumed.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/member-not-found`.'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/owner-change-not-allowed`.'
+      security:
+      - bearer-jwt: []
+      summary: Resume a member
+      tags:
+      - Business
+  /v1/business/members/{userId}/suspend:
+    post:
+      description: Owner or Admin (never the Owner; Admins not other Admins). Keeps
+        the seat and roles and signs the member out of all devices; sign-in then gives
+        403 `/problems/member-suspended` with the reason.
+      operationId: suspendMember
+      parameters:
+      - description: The member's user id.
+        in: path
+        name: userId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Reason"
+        required: true
+      responses:
+        "204":
+          description: Suspended.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`reason` missing (`about:blank`).'
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/member-not-found`.'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/owner-change-not-allowed`.'
+      security:
+      - bearer-jwt: []
+      summary: Suspend a member
+      tags:
+      - Business
+  /v1/business/transfer-owner:
+    post:
+      description: "Owner only: an active Admin or Billing member becomes the Owner\
+        \ and the caller becomes an Admin."
+      operationId: transferOwner
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransferOwner"
+        required: true
+      responses:
+        "204":
+          description: Transferred.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/member-not-found`.'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/invalid-transfer-target`.'
+      security:
+      - bearer-jwt: []
+      summary: Transfer ownership
+      tags:
+      - Business
   /v1/devices:
     get:
       description: "The user's active devices, oldest first; `current` marks the calling\
@@ -554,6 +1075,13 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: "Missing or invalid access token, removed device or disabled\
             \ account (`about:blank`)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/no-license-for-web`: a Business console (WEB) session;\
+            \ `/problems/member-suspended` or `/problems/business-suspended`."
         "429":
           content:
             application/problem+json:
@@ -580,6 +1108,13 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: "Missing or invalid access token, removed device or disabled\
             \ account (`about:blank`)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/personal-only`: Business users (their linked accounts\
+            \ come with workspaces)."
         "429":
           content:
             application/problem+json:
@@ -626,6 +1161,13 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: "Missing or invalid access token, removed device or disabled\
             \ account (`about:blank`)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/personal-only`: Business users (their linked accounts\
+            \ come with workspaces)."
       security:
       - bearer-jwt: []
       summary: List or sync linked accounts
@@ -660,6 +1202,13 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: "Missing or invalid access token, removed device or disabled\
             \ account (`about:blank`)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/personal-only`: Business users (their linked accounts\
+            \ come with workspaces)."
         "429":
           content:
             application/problem+json:
@@ -694,6 +1243,13 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: "Missing or invalid access token, removed device or disabled\
             \ account (`about:blank`)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/personal-only`: Business users (their linked accounts\
+            \ come with workspaces)."
         "404":
           content:
             application/problem+json:
@@ -752,6 +1308,13 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: "Missing or invalid access token, removed device or disabled\
             \ account (`about:blank`)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/personal-only`: Business users (their linked accounts\
+            \ come with workspaces)."
         "404":
           content:
             application/problem+json:
@@ -877,6 +1440,298 @@ paths:
       - Reports
 components:
   schemas:
+    Business:
+      type: object
+      description: The caller's Business.
+      properties:
+        address:
+          type:
+          - string
+          - "null"
+          example: "12 MG Road, Bengaluru"
+        billingEmail:
+          type:
+          - string
+          - "null"
+          example: accounts@acme.example
+        contactName:
+          type:
+          - string
+          - "null"
+          example: Asha Rao
+        contactPhone:
+          type:
+          - string
+          - "null"
+          example: "+919876543210"
+        country:
+          type:
+          - string
+          - "null"
+          example: IN
+        gstin:
+          type:
+          - string
+          - "null"
+          example: 29ABCDE1234F1Z5
+        id:
+          type: string
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+        industry:
+          type:
+          - string
+          - "null"
+          example: Marketing agency
+        legalName:
+          type:
+          - string
+          - "null"
+          example: Acme Digital Private Limited
+        limits:
+          $ref: "#/components/schemas/BusinessLimits"
+        logoUrl:
+          type:
+          - string
+          - "null"
+          description: Not used yet.
+        myRole:
+          type:
+          - string
+          - "null"
+          description: The caller's role; null for a plain member.
+          enum:
+          - OWNER
+          - ADMIN
+          - BILLING
+          example: OWNER
+        name:
+          type: string
+          example: Acme Digital
+        planCode:
+          type: string
+          example: business-free
+        seats:
+          $ref: "#/components/schemas/Seats"
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - GRACE
+          - RESTRICTED
+          - SUSPENDED
+          example: ACTIVE
+        teamSize:
+          type:
+          - string
+          - "null"
+          example: 11-50
+        website:
+          type:
+          - string
+          - "null"
+          example: https://acme.example
+    BusinessLimits:
+      type: object
+      description: "What the Business's plan allows, with any overrides applied. -1\
+        \ means unlimited."
+      properties:
+        desktop:
+          type: boolean
+          example: true
+        devices:
+          type: integer
+          format: int32
+          example: 1
+        linkedAccountsPerWorkspace:
+          type: integer
+          format: int32
+          example: 5
+        loginSync:
+          type: boolean
+          example: false
+        sync:
+          type: boolean
+          example: true
+        workspaces:
+          type: integer
+          format: int32
+          example: 2
+    BusinessMember:
+      type: object
+      description: "A member. For a Billing caller only `userId`, `name` and `businessRole`\
+        \ are set."
+      properties:
+        businessRole:
+          type:
+          - string
+          - "null"
+          enum:
+          - OWNER
+          - ADMIN
+          - BILLING
+          example: ADMIN
+        deviceCount:
+          type:
+          - integer
+          - "null"
+          format: int64
+          description: Active app devices (console sessions not counted).
+          example: 1
+        email:
+          type:
+          - string
+          - "null"
+          example: asha@acme.example
+        lastActiveDay:
+          type:
+          - string
+          - "null"
+          description: Last day (UTC) the member signed in or refreshed.
+          example: 2026-12-17
+        name:
+          type: string
+          example: Asha Rao
+        status:
+          type:
+          - string
+          - "null"
+          enum:
+          - ACTIVE
+          - SUSPENDED
+          example: ACTIVE
+        userId:
+          type: string
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+    BusinessMembers:
+      type: object
+      description: Members and pending invites (invites are empty for a Billing caller).
+      properties:
+        invites:
+          type: array
+          items:
+            $ref: "#/components/schemas/PendingInvite"
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/BusinessMember"
+    BusinessSummary:
+      type: object
+      description: The caller's Business.
+      properties:
+        id:
+          type: string
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+        name:
+          type: string
+          example: Acme Digital
+        role:
+          type:
+          - string
+          - "null"
+          description: Null for a plain member.
+          enum:
+          - OWNER
+          - ADMIN
+          - BILLING
+          example: ADMIN
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - GRACE
+          - RESTRICTED
+          - SUSPENDED
+          example: ACTIVE
+    BusinessUpdate:
+      type: object
+      description: "Company fields to change; omitted (null) fields stay as they are.\
+        \ Plan, seats, status and Owner can't be changed here."
+      properties:
+        address:
+          type:
+          - string
+          - "null"
+          maxLength: 500
+          minLength: 0
+        billingEmail:
+          type:
+          - string
+          - "null"
+          format: email
+          maxLength: 254
+          minLength: 0
+        contactName:
+          type:
+          - string
+          - "null"
+          maxLength: 100
+          minLength: 0
+        contactPhone:
+          type:
+          - string
+          - "null"
+          description: Stored encrypted.
+          maxLength: 32
+          minLength: 0
+        country:
+          type:
+          - string
+          - "null"
+          example: IN
+          maxLength: 64
+          minLength: 0
+        gstin:
+          type:
+          - string
+          - "null"
+          example: 29ABCDE1234F1Z5
+          pattern: "^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$"
+        industry:
+          type:
+          - string
+          - "null"
+          maxLength: 100
+          minLength: 0
+        legalName:
+          type:
+          - string
+          - "null"
+          maxLength: 200
+          minLength: 0
+        name:
+          type:
+          - string
+          - "null"
+          example: Acme Digital
+          maxLength: 120
+          minLength: 1
+        teamSize:
+          type:
+          - string
+          - "null"
+          example: 11-50
+          maxLength: 32
+          minLength: 0
+        website:
+          type:
+          - string
+          - "null"
+          maxLength: 200
+          minLength: 0
+    ChangeRole:
+      type: object
+      description: The member's new Business role; null makes them a plain member.
+        Never OWNER (use transfer).
+      properties:
+        businessRole:
+          type:
+          - string
+          - "null"
+          enum:
+          - OWNER
+          - ADMIN
+          - BILLING
+          example: ADMIN
     CompleteRequest:
       type: object
       description: Finishes a sign-in refused with `/problems/device-limit`.
@@ -939,6 +1794,7 @@ components:
           - IOS
           - MACOS
           - WINDOWS
+          - WEB
           example: ANDROID
     DeviceInfo:
       type: object
@@ -980,6 +1836,7 @@ components:
           - IOS
           - MACOS
           - WINDOWS
+          - WEB
           example: ANDROID
       required:
       - installId
@@ -1009,12 +1866,23 @@ components:
           - IOS
           - MACOS
           - WINDOWS
+          - WEB
           example: ANDROID
     EmailStartRequest:
       type: object
       description: "Address to send a 6-digit code to (trimmed and lower-cased), and\
         \ whether the user is signing in or creating an account."
       properties:
+        client:
+          type:
+          - string
+          - "null"
+          description: "`CONSOLE` for the Business console (`SIGN_IN` only, Owner,\
+            \ Admin and Billing members only); default `APP`."
+          enum:
+          - APP
+          - CONSOLE
+          example: APP
         email:
           type: string
           format: email
@@ -1036,6 +1904,16 @@ components:
       type: object
       description: The emailed code plus the device signing in.
       properties:
+        client:
+          type:
+          - string
+          - "null"
+          description: "`CONSOLE` for the Business console (`SIGN_IN` only, Owner,\
+            \ Admin and Billing members only); default `APP`."
+          enum:
+          - APP
+          - CONSOLE
+          example: APP
         code:
           type: string
           description: The 6-digit code from the email.
@@ -1056,6 +1934,14 @@ components:
           format: email
           example: asha@example.com
           maxLength: 254
+          minLength: 0
+        inviteToken:
+          type:
+          - string
+          - "null"
+          description: "Sign-up from an invite link: the link's token, so an expired\
+            \ invite answers 410 `/problems/invite-expired`. Optional."
+          maxLength: 128
           minLength: 0
       required:
       - code
@@ -1099,10 +1985,105 @@ components:
           - SIGN_IN
           - SIGN_UP
           example: SIGN_IN
+        inviteToken:
+          type:
+          - string
+          - "null"
+          description: "Sign-up from an invite link: the link's token, so an expired\
+            \ invite answers 410 `/problems/invite-expired`. Optional."
+          maxLength: 128
+          minLength: 0
       required:
       - device
       - idToken
       - intent
+    InviteMembers:
+      type: object
+      description: Emails to invite (1 to 50) and an optional Business role for all
+        of them.
+      properties:
+        businessRole:
+          type:
+          - string
+          - "null"
+          description: ADMIN or BILLING (Owner only); omit for plain members. Never
+            OWNER.
+          enum:
+          - OWNER
+          - ADMIN
+          - BILLING
+          example: BILLING
+        emails:
+          type: array
+          example:
+          - ravi@acme.example
+          items:
+            type: string
+            format: email
+            maxLength: 254
+            minLength: 0
+          maxItems: 50
+          minItems: 1
+      required:
+      - emails
+    InvitePreview:
+      type: object
+      description: What the join screens show for an invite link.
+      properties:
+        businessName:
+          type: string
+          example: Acme Digital
+        businessRole:
+          type:
+          - string
+          - "null"
+          enum:
+          - OWNER
+          - ADMIN
+          - BILLING
+          example: ADMIN
+        email:
+          type: string
+          description: Masked.
+          example: r***@acme.example
+        expiresAt:
+          type: string
+          format: date-time
+          example: 2026-12-24T10:00:00Z
+        inviterName:
+          type:
+          - string
+          - "null"
+          example: Asha Rao
+        status:
+          type: string
+          enum:
+          - VALID
+          - EXPIRED
+          - USED
+          example: VALID
+    InviteResult:
+      type: object
+      properties:
+        email:
+          type: string
+          example: ravi@acme.example
+        outcome:
+          type: string
+          enum:
+          - INVITED
+          - RESENT
+          - EMAIL_IS_PERSONAL
+          - ALREADY_MEMBER
+          example: INVITED
+    InviteResults:
+      type: object
+      description: What happened to each email.
+      properties:
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/InviteResult"
     License:
       type: object
       description: "A signed license for this device, plus its main claims for convenience.\
@@ -1324,6 +2305,10 @@ components:
       type: object
       description: The signed-in user's profile.
       properties:
+        business:
+          type: "null"
+          $ref: "#/components/schemas/BusinessSummary"
+          description: The user's Business; null for Personal users.
         displayName:
           type:
           - string
@@ -1356,6 +2341,33 @@ components:
           type: string
           description: "`free`, `plus` or `pro`."
           example: free
+    PendingInvite:
+      type: object
+      description: An invite not yet used or expired.
+      properties:
+        businessRole:
+          type:
+          - string
+          - "null"
+          enum:
+          - OWNER
+          - ADMIN
+          - BILLING
+          example: BILLING
+        email:
+          type: string
+          example: ravi@acme.example
+        expiresAt:
+          type: string
+          format: date-time
+          example: 2026-12-24T10:00:00Z
+        id:
+          type: string
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+        sentAt:
+          type: string
+          format: date-time
+          example: 2026-12-17T10:00:00Z
     Problem:
       type: object
       description: RFC 9457 problem details. `type` identifies the case; extra fields
@@ -1381,6 +2393,13 @@ components:
             \ it broke (never the submitted value)."
           items:
             $ref: "#/components/schemas/FieldError"
+        freeSeats:
+          type:
+          - integer
+          - "null"
+          format: int32
+          description: "`/problems/not-enough-seats` only: seats still free."
+          example: 1
         instance:
           type: string
           description: Request path.
@@ -1399,6 +2418,13 @@ components:
           format: int32
           description: "`/problems/device-limit` only: devices the plan allows."
           example: 1
+        needed:
+          type:
+          - integer
+          - "null"
+          format: int32
+          description: "`/problems/not-enough-seats` only: seats these invites need."
+          example: 2
         pendingSignIn:
           type:
           - string
@@ -1406,6 +2432,13 @@ components:
           description: "`/problems/device-limit` only: single-use value (5 minutes)\
             \ for `POST /v1/auth/complete`."
           example: q3V1c2Vyc2lnbmlu...
+        reason:
+          type:
+          - string
+          - "null"
+          description: "`/problems/member-suspended` and `/problems/business-suspended`\
+            \ from sign-in and refresh: why, if given."
+          example: Left the company
         signUpToken:
           type:
           - string
@@ -1427,6 +2460,18 @@ components:
           description: Problem type URI; `about:blank` for generic 400/401/403/500
             errors.
           example: /problems/device-limit
+    Reason:
+      type: object
+      description: Why. Required to suspend (shown to the member when they try to
+        sign in); optional to remove.
+      properties:
+        reason:
+          type:
+          - string
+          - "null"
+          example: On leave
+          maxLength: 500
+          minLength: 0
     RefreshRequest:
       type: object
       description: The current refresh token; it is used up and replaced.
@@ -1438,6 +2483,27 @@ components:
           minLength: 0
       required:
       - refreshToken
+    Seats:
+      type: object
+      description: "Seats: members using Dual App (suspended ones included) and pending\
+        \ invites each take one."
+      properties:
+        free:
+          type: integer
+          format: int32
+          example: 0
+        invited:
+          type: integer
+          format: int32
+          example: 1
+        total:
+          type: integer
+          format: int32
+          example: 2
+        used:
+          type: integer
+          format: int32
+          example: 1
     SignInDevice:
       type: object
       properties:
@@ -1550,6 +2616,7 @@ components:
           - IOS
           - MACOS
           - WINDOWS
+          - WEB
           example: ANDROID
         type:
           type: string
@@ -1595,6 +2662,14 @@ components:
           description: "Trimmed, 1 to 80 characters. Defaults to the provider's name\
             \ kept with the token (Google)."
           example: Asha Rao
+        inviteToken:
+          type:
+          - string
+          - "null"
+          description: "Sign-up from an invite link: the link's token, so an expired\
+            \ invite answers 410 `/problems/invite-expired`. Optional."
+          maxLength: 128
+          minLength: 0
         signUpToken:
           type: string
           description: "`signUpToken` from the 404 response (single use, 10 minutes)."
@@ -1604,6 +2679,16 @@ components:
       required:
       - device
       - signUpToken
+    TransferOwner:
+      type: object
+      description: The active Admin or Billing member who becomes the Owner.
+      properties:
+        userId:
+          type: string
+          example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+          minLength: 1
+      required:
+      - userId
     UpdateMeRequest:
       type: object
       description: Profile fields to change.

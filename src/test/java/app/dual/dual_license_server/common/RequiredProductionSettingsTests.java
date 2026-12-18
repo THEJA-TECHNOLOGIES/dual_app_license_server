@@ -27,6 +27,15 @@ class RequiredProductionSettingsTests {
 	}
 
 	@Test
+	void prodWithDevToolsOnFails() {
+		MockEnvironment env = prodWithAllButDataKey().withProperty("app.data-key", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+			.withProperty("app.dev-tools.enabled", "true");
+		assertThatIllegalStateException()
+			.isThrownBy(() -> new RequiredProductionSettings().postProcessEnvironment(env, new SpringApplication()))
+			.withMessageContaining("app.dev-tools.enabled");
+	}
+
+	@Test
 	void prodWithDataKeyStarts() {
 		MockEnvironment env = prodWithAllButDataKey().withProperty("app.data-key", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
 		assertThatNoException().isThrownBy(() -> new RequiredProductionSettings().postProcessEnvironment(env, new SpringApplication()));

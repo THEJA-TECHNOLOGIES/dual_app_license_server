@@ -13,7 +13,8 @@ import app.dual.dual_license_server.device.DeviceInfo;
 public record IdTokenRequest(
 		@Schema(description = "The provider's ID token (JWT) as returned to the app.", example = "eyJhbGciOiJSUzI1NiIsImtpZCI6Ij...") @NotBlank @Size(max = 8192) String idToken,
 		@NotNull @Valid DeviceInfo device, @Schema(example = "SIGN_IN") @NotNull SignInIntent intent,
-		@Schema(description = "`SIGN_UP` only (trimmed, 1 to 80 characters). Defaults to the provider's name (Google); Apple sends none, so the app sends it.", example = "Asha Rao", nullable = true) String displayName) {
+		@Schema(description = "`SIGN_UP` only (trimmed, 1 to 80 characters). Defaults to the provider's name (Google); Apple sends none, so the app sends it.", example = "Asha Rao", nullable = true) String displayName,
+		@Schema(description = "Sign-up from an invite link: the link's token, so an expired invite answers 410 `/problems/invite-expired`. Optional.", nullable = true) @Size(max = 128) String inviteToken) {
 
 	@Override
 	public String toString() {

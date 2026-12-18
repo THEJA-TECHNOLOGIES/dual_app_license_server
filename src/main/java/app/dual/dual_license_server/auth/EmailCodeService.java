@@ -8,7 +8,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Consumer;
 
 import javax.crypto.Mac;
@@ -28,6 +30,7 @@ import reactor.core.publisher.Mono;
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.ratelimit.RateLimiter;
 import app.dual.dual_license_server.auth.dto.request.EmailStartRequest;
+import app.dual.dual_license_server.business.MembershipService;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.notification.EmailSender;
@@ -54,6 +57,8 @@ public class EmailCodeService {
 
 	private final UserService users;
 
+	private final MembershipService memberships;
+
 	private final ReactiveMongoTemplate mongo;
 
 	private final EmailSender emailSender;
@@ -65,11 +70,12 @@ public class EmailCodeService {
 	private final byte[] pepper;
 
 	/** Hand-written (not {@code @RequiredArgsConstructor}) because the pepper is derived here. */
-	public EmailCodeService(OtpCodeRepository codes, UserService users, ReactiveMongoTemplate mongo,
-			EmailSender emailSender, RateLimiter rateLimiter, AuthProperties properties, Environment environment,
-			Clock clock) {
+	public EmailCodeService(OtpCodeRepository codes, UserService users, MembershipService memberships,
+			ReactiveMongoTemplate mongo, EmailSender emailSender, RateLimiter rateLimiter, AuthProperties properties,
+			Environment environment, Clock clock) {
 		this.codes = codes;
 		this.users = users;
+		this.memberships = memberships;
 		this.mongo = mongo;
 		this.emailSender = emailSender;
 		this.rateLimiter = rateLimiter;
@@ -95,20 +101,32 @@ public class EmailCodeService {
 		String normalized = normalize(request.email());
 		String emailKey = Hashes.sha256(normalized);
 		SignInIntent intent = request.intent();
+		boolean console = request.client() == SignInClient.CONSOLE;
+		if (console && intent != SignInIntent.SIGN_IN) {
+			return Mono.error(new ApiException(ErrorCode.BAD_REQUEST, "Invalid request content.")
+				.with("errors", List.of(Map.of("field", "intent", "message", "must be SIGN_IN for the console"))));
+		}
+		Mono<Void> sendCode = Mono.defer(() -> {
+			String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
+			OtpCode otp = new OtpCode(emailKey, hmac(normalized, code), 0, this.clock.instant().plus(CODE_TTL), intent);
+			return this.codes.save(otp).then(send(normalized, code, emailKey));
+		});
+		// Console: only Owner, Admin and Billing members get a code (403 for everyone else alike).
+		Mono<Boolean> exists = console ? this.memberships.consoleCheck(normalized).thenReturn(true)
+				: this.users.emailExists(normalized);
 		return this.rateLimiter.check("code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
 			.then(this.rateLimiter.check("code-email:" + emailKey, 5, Duration.ofHours(1)))
-			.then(this.users.emailExists(normalized))
-			.flatMap(exists -> {
-				if (intent == SignInIntent.SIGN_IN && !exists) {
+			.then(exists)
+			.flatMap(found -> {
+				if (intent == SignInIntent.SIGN_IN && !found) {
 					return Mono.error(new ApiException(ErrorCode.ACCOUNT_NOT_FOUND));
 				}
-				if (intent == SignInIntent.SIGN_UP && exists) {
-					return Mono.error(new ApiException(ErrorCode.ACCOUNT_EXISTS));
+				if (intent == SignInIntent.SIGN_UP && found) {
+					// A removed Business member who was invited again joins with the same account.
+					return this.memberships.canRejoin(normalized)
+						.flatMap(rejoin -> rejoin ? sendCode : Mono.error(new ApiException(ErrorCode.ACCOUNT_EXISTS)));
 				}
-				String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
-				OtpCode otp = new OtpCode(emailKey, hmac(normalized, code), 0, this.clock.instant().plus(CODE_TTL),
-						intent);
-				return this.codes.save(otp).then(send(normalized, code, emailKey));
+				return sendCode;
 			});
 	}
 

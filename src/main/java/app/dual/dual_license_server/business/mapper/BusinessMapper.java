@@ -1,0 +1,64 @@
+package app.dual.dual_license_server.business.mapper;
+
+import org.mapstruct.BeanMapping;
+import org.mapstruct.Context;
+import org.mapstruct.Mapper;
+import org.mapstruct.Mapping;
+import org.mapstruct.Named;
+
+import app.dual.dual_license_server.business.Business;
+import app.dual.dual_license_server.business.BusinessInvite;
+import app.dual.dual_license_server.business.BusinessMember;
+import app.dual.dual_license_server.business.BusinessRole;
+import app.dual.dual_license_server.business.dto.response.BusinessLimitsResponse;
+import app.dual.dual_license_server.business.dto.response.BusinessResponse;
+import app.dual.dual_license_server.business.dto.response.BusinessSummaryResponse;
+import app.dual.dual_license_server.business.dto.response.MemberResponse;
+import app.dual.dual_license_server.business.dto.response.PendingInviteResponse;
+import app.dual.dual_license_server.business.dto.response.SeatsResponse;
+import app.dual.dual_license_server.common.PlanProperties.Plan;
+import app.dual.dual_license_server.common.security.DataCipher;
+import app.dual.dual_license_server.user.User;
+
+@Mapper
+public interface BusinessMapper {
+
+	@Mapping(target = "id", source = "business.id")
+	@Mapping(target = "name", source = "business.name")
+	@Mapping(target = "role", source = "member.businessRole")
+	@Mapping(target = "status", source = "business.status")
+	BusinessSummaryResponse toSummary(Business business, BusinessMember member);
+
+	@Mapping(target = "devices", source = "maxDevices")
+	@Mapping(target = "workspaces", source = "maxWorkspaces")
+	@Mapping(target = "linkedAccountsPerWorkspace", source = "maxLinkedAccountsPerWorkspace")
+	BusinessLimitsResponse toLimits(Plan plan);
+
+	@Mapping(target = "contactPhone", source = "business.contactPhoneEnc", qualifiedByName = "decrypt")
+	@Mapping(target = "seats", source = "seats")
+	@Mapping(target = "status", source = "business.status")
+	BusinessResponse toResponse(Business business, BusinessLimitsResponse limits, SeatsResponse seats, BusinessRole myRole,
+			@Context DataCipher cipher);
+
+	@Mapping(target = "userId", source = "member.userId")
+	@Mapping(target = "name", source = "user.displayName")
+	@Mapping(target = "email", source = "user.email")
+	@Mapping(target = "status", source = "member.status")
+	MemberResponse toMember(BusinessMember member, User user, Long deviceCount, String lastActiveDay);
+
+	@BeanMapping(ignoreByDefault = true)
+	@Mapping(target = "userId", source = "member.userId")
+	@Mapping(target = "name", source = "user.displayName")
+	@Mapping(target = "businessRole", source = "member.businessRole")
+	MemberResponse toBillingView(BusinessMember member, User user);
+
+	@Mapping(target = "email", source = "emailEnc", qualifiedByName = "decrypt")
+	@Mapping(target = "sentAt", source = "createdAt")
+	PendingInviteResponse toPendingInvite(BusinessInvite invite, @Context DataCipher cipher);
+
+	@Named("decrypt")
+	default String decrypt(String value, @Context DataCipher cipher) {
+		return cipher.decrypt(value);
+	}
+
+}

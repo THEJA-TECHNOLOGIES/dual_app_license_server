@@ -108,7 +108,7 @@ Sign-in is passwordless: an emailed 6-digit code, Sign in with Google, or Sign i
    - Google/Apple `SIGN_UP` for an existing user (same identity or verified email) returns 409 `/problems/account-exists`. A first Apple sign-up without an email returns 422 `/problems/email-required`: every user has an email.
    - Every sign-up needs a `displayName` (trimmed, 1 to 80 characters), else 400 with a `displayName` field error: email sign-up sends it to `/email/verify` (the code stays usable after a 400); Google/Apple sign-up and `/oauth/sign-up` use the request's name, else Google's `name` claim (kept in the sign-up token). Apple sends no name, so the app sends it. Users start with edition `PERSONAL`.
 3. **Register the device** in the same call: a device ID made on first install and kept in Keychain or Android Keystore, plus platform, model, app version and OS version.
-4. **Tokens back:** an access token (JWT, ES256, 15 minutes; claims include `plan` and `ed`, the edition) and a refresh token (random 256-bit, stored only as a SHA-256 hash, 60 days, tied to that device).
+4. **Tokens back:** an access token (JWT, ES256, 15 minutes; claims include `plan` and `ed`, the edition, plus `biz` (Business id) and `brole` (Business role, when set) for Business members) and a refresh token (random 256-bit, stored only as a SHA-256 hash, 60 days, tied to that device).
 5. **Refresh:** `POST /v1/auth/refresh` returns a new pair and retires the old refresh token. If a retired token is used again, the whole token family for that device is revoked and the user must sign in again (theft signal).
 6. **Sign out / remove device:** revokes that device's refresh tokens and frees a device slot.
 
@@ -210,13 +210,29 @@ When a signed-in user adds an account, the app saves it locally and sends a smal
 
 **Privacy of phone numbers.** The identifier is encrypted with AES-256-GCM in the server before it reaches MongoDB, with a random 12-byte IV per value, stored as `v1:` + base64(iv + ciphertext + tag) so the key can be rotated later; the API returns it decrypted only to its owner. The key is `app.data-key` (env `APP_DATA_KEY`, base64 of 32 bytes); under `prod` a missing key stops startup. A settings switch, "Sync linked accounts", is on by default for signed-in users and can be turned off, which deletes the server copy (`DELETE /v1/linked-accounts`). Account deletion (not built yet) must also delete the user's linked accounts.
 
+## Business edition
+
+Dual App has two editions: Personal and Business. A Business is a company (often an agency) that Theja sets up by hand; its people are members, and each member who uses Dual App takes one seat. One email is either Personal or Business, never both, and a user belongs to at most one Business. Workspaces, workspace roles and the rest of the console come in later changes.
+
+- **Plans:** `business-free` (1 device, 2 workspaces, 5 linked accounts per workspace, 2 included seats), `business-plus` (unlimited devices, 4 workspaces, 10 per workspace, seats bought), `business-pro` (unlimited). All have desktop and sync, no login sync; the personal `max-linked-accounts` does not apply. Config keys `app.plans.<code>.max-workspaces`, `max-linked-accounts-per-workspace`, `included-seats`; a Business may override the workspace limits (`limitOverrides`). A member's `planCode` is set to the Business's plan when they join, so device limits, the `plan` claim and licenses come from it (a later plan change must update the members).
+- **Roles:** each member has at most one Business role: OWNER (exactly one), ADMIN, BILLING, or none. The server checks the role on every `/v1/business` call and takes the Business from the caller's membership, never from the URL: too low is 403 `/problems/business-role-required`, another Business's member or invite is 404. Only the Owner grants or removes ADMIN and BILLING; OWNER changes only by `POST /v1/business/transfer-owner` (to an active Admin or Billing member, else 409 `/problems/invalid-transfer-target`); the Owner can't be changed, suspended or removed (409 `/problems/owner-change-not-allowed`); Admins can't act on other Admins.
+- **Onboarding (temporary):** `POST /dev/businesses` exists only with `app.dev-tools.enabled=true`, which stops startup under `prod`. It creates the Business (ACTIVE) and an OWNER invite (409 `/problems/email-in-use` if the owner email has an account) and emails the link (`BusinessOwnerInvitedEvent`). Theja Admin replaces it.
+- **Invites:** members join only by invite. `POST /v1/business/invites` (Owner or Admin; ADMIN and BILLING only by the Owner) takes 1 to 50 emails; a Personal user's email or any Business member's is refused per email (`EMAIL_IS_PERSONAL`, `ALREADY_MEMBER`) while the rest go out. Seats: members with `usesSeat` (suspended ones too) plus pending invites plus the new ones must fit in the seats (`included-seats` for business-free), else the whole request is 409 `/problems/not-enough-seats` with `freeSeats` and `needed`. Re-inviting a pending email replaces its token and resets the 7 days. Invites store only hashes of the email and token (plus the encrypted email); joining marks them used so the public preview (`GET /v1/business/invites/{token}`) can say USED. `MemberInvitedEvent` sends the email.
+- **Joining:** a sign-up (email code, Google, Apple or `/v1/auth/oauth/sign-up`) whose verified email has a pending invite creates a BUSINESS user with `businessId`, the Business plan and a member row (role from the invite), and uses up the invite, in one transaction. A suspended Business is 403 `/problems/business-suspended`. An expired invite is ignored, except 410 `/problems/invite-expired` when the request carries its `inviteToken`. Removed members are disabled; when one is invited again, signing in or up re-activates that same user.
+- **Member sign-in rules:** a suspended member gets 403 `/problems/member-suspended` (with `reason`) at sign-in and refresh; a suspended Business gets 403 `/problems/business-suspended` for all its members, and the access-token check refuses them with the same types. Suspending revokes the member's devices; removing deletes the membership, revokes the devices and disables the user, freeing the seat.
+- **Console sign-in:** the console uses the email-code endpoints with `client: CONSOLE` (`SIGN_IN` only). Only active Owner, Admin and Billing members of a non-suspended Business get a code or sign in; everyone else, unknown emails included, gets the same 403 `/problems/not-business-admin`. The console signs in on a device with platform `WEB`, which never counts toward the device limit and never gets a license (403 `/problems/no-license-for-web`); app sign-ins can't use `WEB`. No Google or Apple for the console.
+- **What Dual App sees:** the access token has `ed`, `biz` and `brole`; `/v1/me` has `business`; licenses carry the Business plan; personal `/v1/linked-accounts` is 403 `/problems/personal-only` for Business users (workspace linked accounts come later).
+
 ## Data model
 
 The MongoDB collections below hold everything the server knows: users and their sign-in identities, devices, refresh tokens, synced linked accounts, site failure reports, plans, subscriptions, billing events, licenses, daily activity, and short-lived sign-in data (codes, rate limits, pending sign-ins, sign-up tokens). IDs are UUIDv7 strings (time-ordered), times are UTC.
 
 | Collection | Key fields | Indexes and notes |
 | --- | --- | --- |
-| users | \_id, email, displayName, edition (PERSONAL, BUSINESS), status, planCode, createdAt, deletedAt | Unique on email (lower-case) where present |
+| users | \_id, email, displayName, edition (PERSONAL, BUSINESS), businessId (members), status, planCode, createdAt, deletedAt | Unique on email (lower-case) where present |
+| businesses | \_id, name, legalName, gstin, country, address, website, industry, teamSize, billingEmail, contactName, contactPhoneEnc, logoUrl, ownerUserId, planCode, seats, limitOverrides, status (ACTIVE, GRACE, RESTRICTED, SUSPENDED), suspendedReason, createdAt, updatedAt | contactPhoneEnc encrypted like identifiers |
+| business\_members | \_id, businessId, userId, businessRole (OWNER, ADMIN, BILLING or null), usesSeat, status (ACTIVE, SUSPENDED), suspendedReason, invitedBy, joinedAt | Unique on businessId + userId and on userId (one Business per user) |
+| business\_invites | \_id, businessId, emailHash, emailEnc, businessRole, usesSeat, invitedBy, tokenHash, createdAt, expiresAt, usedAt | Unique on businessId + emailHash and on tokenHash; TTL 30 days after expiresAt |
 | identities | \_id, userId, provider (email, google, apple), providerSubject | Unique on provider + providerSubject |
 | devices | \_id, userId, installId, platform, model, appVersion, osVersion, lastSeenAt, revokedAt | Counts toward max\_devices when not revoked |
 | refresh\_tokens | \_id, deviceId, familyId, tokenHash, expiresAt, usedAt, revokedAt | TTL index on expiresAt |
@@ -241,7 +257,7 @@ All routes are versioned under `/v1`, JSON over HTTPS, errors as RFC 9457 proble
 | POST /v1/auth/oauth/sign-up | none, rate-limited | `signUpToken` from a social `SIGN_IN` 404 + device info → creates the account, tokens |
 | POST /v1/auth/refresh | refresh token | Rotate tokens |
 | POST /v1/auth/logout | access token | Revoke this device's tokens |
-| GET /v1/me | access token | Profile (name, edition), plan, entitlements |
+| GET /v1/me | access token | Profile (name, edition), plan, entitlements, `business {id, name, role, status}` for members |
 | PATCH /v1/me | access token | Change `displayName` |
 | DELETE /v1/me | access token | Delete account and all synced data |
 | GET /v1/devices | access token | List devices |
@@ -259,6 +275,16 @@ All routes are versioned under `/v1`, JSON over HTTPS, errors as RFC 9457 proble
 | POST /v1/webhooks/razorpay | X-Razorpay-Signature (HMAC SHA256) | Web subscription events |
 | GET /.well-known/jwks.json | none | Public keys for license and access tokens (`Cache-Control: public, max-age=3600`) |
 | GET /actuator/health | internal only | Health checks |
+| GET /v1/business/invites/{token} | none | Invite preview for the join screens (VALID, EXPIRED, USED) |
+| POST /v1/business/invites | access token (Owner, Admin) | Invite 1 to 50 emails (seat check, per-email results, resend) |
+| DELETE /v1/business/invites/{id} | access token (Owner, Admin) | Revoke a pending invite |
+| GET, PATCH /v1/business | access token (any member; PATCH Owner) | Business profile, plan, limits, seats, status, my role |
+| GET /v1/business/members | access token (Owner, Admin; Billing names and roles only) | Members and pending invites |
+| PATCH /v1/business/members/{userId} | access token (Owner, Admin) | Change a member's Business role |
+| POST /v1/business/members/{userId}/suspend, /resume | access token (Owner, Admin) | Suspend (signs out, keeps the seat) or resume a member |
+| POST /v1/business/members/{userId}/remove | access token (Owner, Admin) | Remove a member (disabled, seat freed); optional `reason` in the body |
+| POST /v1/business/transfer-owner | access token (Owner) | Make an active Admin or Billing member the Owner |
+| POST /dev/businesses | none; only with `app.dev-tools.enabled` (never under prod) | Temporary Business onboarding until Theja Admin |
 
 ## Payments
 
@@ -319,6 +345,7 @@ dual-license-server/
     device/      device registration and limits
     linkedaccount/  synced linked-account list (identifiers encrypted by common/security/DataCipher)
     report/      site failure reports from the apps
+    business/    Business edition: businesses, members, invites, joining, console checks
     license/     plans, entitlements, token signing, JWKS
     billing/     RevenueCat and Razorpay clients and webhooks
     user/        profile, deletion
