@@ -61,7 +61,7 @@ class LoggingEmailSender implements EmailSender {
 	}
 
 	@Override
-	public Mono<Void> sendAccountDeleted(String email, String displayName, Instant deletedAt) {
+	public Mono<Void> sendAccountDeleted(String email, String displayName, Instant deletedAt, boolean storeSubscriptionActive) {
 		return Mono.fromRunnable(() -> log.debug("Account deleted email for {}", mask(email)));
 	}
 
@@ -81,15 +81,21 @@ class LoggingEmailSender implements EmailSender {
 	}
 
 	@Override
-	public Mono<Void> sendPlanActivated(String email, String displayName, String planName, long amount, String currency,
-			boolean yearly, int maxAccounts, int maxDevices, Instant renewsAt, String manageUrl) {
+	public Mono<Void> sendPlanActivated(String email, String displayName, String planName, Long amount, String currency,
+			String billedVia, boolean yearly, int maxAccounts, int maxDevices, Instant renewsAt, String manageUrl) {
 		return Mono.fromRunnable(() -> log.debug("Plan activated for {}: {}", mask(email), planName));
 	}
 
 	@Override
 	public Mono<Void> sendPlanChanged(String email, String displayName, String oldPlanName, int oldMaxAccounts, String newPlanName,
-			int maxAccounts, int maxDevices, long amount, String currency, boolean yearly, Instant renewsAt) {
+			int maxAccounts, int maxDevices, Long amount, String currency, String billedVia, boolean yearly, Instant renewsAt) {
 		return Mono.fromRunnable(() -> log.debug("Plan changed for {}: {} to {}", mask(email), oldPlanName, newPlanName));
+	}
+
+	@Override
+	public Mono<Void> sendStoreBillingIssue(String email, String displayName, String planName, String storeName, Instant graceEndsAt,
+			String storeManageUrl) {
+		return Mono.fromRunnable(() -> log.debug("Store billing issue for {}: {} in {}", mask(email), planName, storeName));
 	}
 
 	@Override

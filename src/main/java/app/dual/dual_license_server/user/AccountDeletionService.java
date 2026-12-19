@@ -67,12 +67,16 @@ public class AccountDeletionService {
 	}
 
 	/** {@code POST /v1/me/deletion/confirm}: with a good code, deletes the account at once. */
-	public Mono<Void> confirm(String userId, String code) {
+	public Mono<Boolean> confirm(String userId, String code) {
 		return active(userId).flatMap(user -> ownerCheck(user).then(this.codes.verifyDeletion(user.email(), code)).then(delete(user)));
 	}
 
-	/** Deletes {@code user} (also used by Theja Admin, which checks and audits). */
-	public Mono<Void> delete(User user) {
+	/**
+	 * Deletes {@code user} (also used by Theja Admin, which checks and audits). True when an App
+	 * Store or Google Play subscription still renews: the stores can't be cancelled from here, so
+	 * the delete goes ahead and the answer and email tell the user to cancel it there.
+	 */
+	public Mono<Boolean> delete(User user) {
 		String userId = user.id();
 		String email = user.email();
 		String displayName = user.displayName();
@@ -97,16 +101,17 @@ public class AccountDeletionService {
 				.withLastSignInAt(null)
 				.withBusinessId(null)))
 			.then();
-		return leaveBusiness
+		return this.subscriptions.storeSubscriptionRenews(userId).flatMap(storeActive -> leaveBusiness
 			// Stop Razorpay charging at once; never fails (a failed cancel is retried hourly).
 			.then(this.subscriptions.cancelForDeletion(Subscription.OwnerType.USER, userId))
 			.then(this.devices.revokeAll(userId))
 			.then(this.transactional.transactional(data))
 			.then(Mono.fromRunnable(() -> {
 				if (email != null) {
-					this.events.publishEvent(new AccountDeletedEvent(email, displayName, now));
+					this.events.publishEvent(new AccountDeletedEvent(email, displayName, now, storeActive));
 				}
-			}));
+			}))
+			.thenReturn(storeActive));
 	}
 
 	private Mono<User> active(String userId) {

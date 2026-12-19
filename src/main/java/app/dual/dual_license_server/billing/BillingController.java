@@ -41,7 +41,7 @@ public class BillingController {
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/personal-only` (Business users pay through their Business).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "404", description = "`/problems/no-price` (no price for this plan and period).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "409", description = "`/problems/already-subscribed` (with `source`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/already-subscribed` (with `source`), or `/problems/store-subscription-active` (an App Store or Google Play subscription is active).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "502", description = "`/problems/payment-provider-error` with Razorpay's description.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)
@@ -99,6 +99,20 @@ public class BillingController {
 	@GetMapping("/subscription")
 	Mono<ResponseEntity<SubscriptionResponse>> getSubscription(@AuthenticationPrincipal CurrentPrincipal principal) {
 		return this.subscriptions.personalSubscription(principal.userId()).map(ResponseEntity::ok)
+			.defaultIfEmpty(ResponseEntity.noContent().build());
+	}
+
+	@Operation(summary = "Sync a store purchase", description = "Personal users, right after a purchase or restore in the app: refreshes the caller from RevenueCat and answers like `GET /v1/billing/subscription`. At most 20 per hour.")
+	@ApiResponse(responseCode = "200", description = "The subscription.")
+	@ApiResponse(responseCode = "204", description = "No subscription.", content = @Content)
+	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/personal-only` (Business users pay through their Business).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "502", description = "`/problems/payment-provider-error` (RevenueCat could not be read; nothing changed).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@PostMapping("/revenuecat/sync")
+	Mono<ResponseEntity<SubscriptionResponse>> syncStorePurchase(@AuthenticationPrincipal CurrentPrincipal principal) {
+		return this.subscriptions.revenueCatSync(principal.userId()).map(ResponseEntity::ok)
 			.defaultIfEmpty(ResponseEntity.noContent().build());
 	}
 

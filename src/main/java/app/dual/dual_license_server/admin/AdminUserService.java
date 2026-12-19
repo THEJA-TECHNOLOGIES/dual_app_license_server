@@ -27,8 +27,10 @@ import app.dual.dual_license_server.admin.dto.response.AdminUserPageResponse;
 import app.dual.dual_license_server.admin.dto.response.AdminUserResponse;
 import app.dual.dual_license_server.admin.dto.response.RevealResponse;
 import app.dual.dual_license_server.admin.dto.response.SearchResponse;
+import app.dual.dual_license_server.admin.mapper.AdminBillingMapper;
 import app.dual.dual_license_server.admin.mapper.AdminMapper;
 import app.dual.dual_license_server.auth.SignInBudget;
+import app.dual.dual_license_server.billing.Subscription;
 import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.business.BusinessMember;
 import app.dual.dual_license_server.business.BusinessRepository;
@@ -91,6 +93,8 @@ public class AdminUserService {
 	private final ReactiveMongoTemplate mongo;
 
 	private final AccountDeletionService deletion;
+
+	private final AdminBillingMapper billingMapper;
 
 	/** {@code GET /admin/v1/search}: {@code q} of at least 2 characters, else 400. */
 	public Mono<SearchResponse> search(StaffPrincipal principal, String q) {
@@ -160,7 +164,12 @@ public class AdminUserService {
 					.distinct()
 					.collectList())
 				.zipWhen(_ -> membership(userId).map(Optional::of).defaultIfEmpty(Optional.empty()))
-				.map(found -> new AdminUserDetailResponse(found.getT1().getT1(), found.getT1().getT2(), found.getT2().orElse(null))));
+				.zipWith(this.mongo.findOne(Query.query(Criteria.where("externalId").is("revenuecat:" + userId)), Subscription.class)
+					.map(this.billingMapper::toStoreSubscription)
+					.map(Optional::of)
+					.defaultIfEmpty(Optional.empty()))
+				.map(found -> new AdminUserDetailResponse(found.getT1().getT1().getT1(), found.getT1().getT1().getT2(),
+						found.getT1().getT2().orElse(null), found.getT2().orElse(null))));
 	}
 
 	/** {@code GET /admin/v1/users/{id}/devices}: every device, newest first, including signed-out ones. */

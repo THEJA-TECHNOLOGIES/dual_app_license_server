@@ -133,7 +133,8 @@ class EmailNotificationListener {
 
 	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
 	void onAccountDeleted(AccountDeletedEvent event) {
-		send("account deleted", this.sender.sendAccountDeleted(event.email(), event.displayName(), event.deletedAt()));
+		send("account deleted", this.sender.sendAccountDeleted(event.email(), event.displayName(), event.deletedAt(),
+				event.storeSubscriptionActive()));
 	}
 
 	/** Tells Theja support; skipped when {@code app.mail.support-email} is empty. */
@@ -157,12 +158,13 @@ class EmailNotificationListener {
 		boolean yearly = sub.period() == BillingPeriod.YEARLY;
 		PlanProperties.Plan limits = this.plans.limits(sub.planCode());
 		return switch (event.kind()) {
-			case PLAN_ACTIVATED -> total(sub).flatMap(price -> this.sender.sendPlanActivated(to.email(), to.displayName(), planName,
-					price.getT1(), price.getT2(), yearly, limits.maxLinkedAccounts(), limits.maxDevices(), sub.currentPeriodEnd(),
-					to.manageUrl()));
-			case PLAN_CHANGED -> total(sub).flatMap(price -> this.sender.sendPlanChanged(to.email(), to.displayName(),
+			case PLAN_ACTIVATED -> charge(sub).flatMap(price -> this.sender.sendPlanActivated(to.email(), to.displayName(), planName,
+					price.amount(), price.currency(), price.billedVia(), yearly, limits.maxLinkedAccounts(), limits.maxDevices(),
+					sub.currentPeriodEnd(), to.manageUrl()));
+			case PLAN_CHANGED -> charge(sub).flatMap(price -> this.sender.sendPlanChanged(to.email(), to.displayName(),
 					planName(event.previousPlanCode()), this.plans.limits(event.previousPlanCode()).maxLinkedAccounts(), planName,
-					limits.maxLinkedAccounts(), limits.maxDevices(), price.getT1(), price.getT2(), yearly, sub.currentPeriodEnd()));
+					limits.maxLinkedAccounts(), limits.maxDevices(), price.amount(), price.currency(), price.billedVia(), yearly,
+					sub.currentPeriodEnd()));
 			case PAYMENT_RECEIPT -> this.mongo.findById(event.paymentId(), Payment.class)
 				.zipWith(pricePeriod(sub))
 				.flatMap(found -> this.sender.sendPaymentReceipt(to.email(), to.displayName(), planName,
@@ -176,6 +178,8 @@ class EmailNotificationListener {
 			case SUBSCRIPTION_CANCELLED -> this.sender.sendSubscriptionCancelled(to.email(), to.displayName(), planName,
 					sub.currentPeriodEnd(), to.manageUrl());
 			case BACK_TO_FREE -> backToFree(sub, to, planName(event.previousPlanCode()));
+			case STORE_BILLING_ISSUE -> this.sender.sendStoreBillingIssue(to.email(), to.displayName(), planName, storeName(sub.store()),
+					(event.nextChargeAt() != null) ? event.nextChargeAt() : sub.currentPeriodEnd(), to.manageUrl());
 		};
 	}
 
@@ -183,7 +187,8 @@ class EmailNotificationListener {
 		if (sub.ownerType() == Subscription.OwnerType.USER) {
 			return this.users.findById(sub.ownerId())
 				.filter(user -> user.status() != User.Status.DELETED && user.email() != null)
-				.map(user -> new Recipient(user.email(), user.displayName(), this.mail.pricingUrl()));
+				.map(user -> new Recipient(user.email(), user.displayName(),
+						(sub.source() == Subscription.Source.REVENUECAT) ? storeManageUrl(sub) : this.mail.pricingUrl()));
 		}
 		String manageUrl = this.mail.consoleUrl() + "/billing";
 		return this.mongo.findById(sub.ownerId(), Business.class)
@@ -192,6 +197,37 @@ class EmailNotificationListener {
 					: this.users.findById(b.ownerUserId())
 						.filter(owner -> owner.email() != null)
 						.map(owner -> new Recipient(owner.email(), owner.displayName(), manageUrl)));
+	}
+
+	/** What one period costs: a Razorpay price, or no amount for the stores (they charge in their own prices). */
+	private record Charge(Long amount, String currency, String billedVia) {
+	}
+
+	private Mono<Charge> charge(Subscription sub) {
+		if (sub.source() == Subscription.Source.REVENUECAT) {
+			return Mono.just(new Charge(null, null, storeName(sub.store())));
+		}
+		return total(sub).map(price -> new Charge(price.getT1(), price.getT2(), "Razorpay"));
+	}
+
+	private static String storeName(String store) {
+		if (store == null) {
+			return "store";
+		}
+		return switch (store) {
+			case "APP_STORE", "MAC_APP_STORE" -> "App Store";
+			case "PLAY_STORE" -> "Google Play";
+			default -> store;
+		};
+	}
+
+	/** RevenueCat's management URL, else the store's own subscriptions page. */
+	private static String storeManageUrl(Subscription sub) {
+		if (StringUtils.hasText(sub.managementUrl())) {
+			return sub.managementUrl();
+		}
+		return "PLAY_STORE".equals(sub.store()) ? "https://play.google.com/store/account/subscriptions"
+				: "https://apps.apple.com/account/subscriptions";
 	}
 
 	/** The amount charged per period: the price × seats for a Business. */

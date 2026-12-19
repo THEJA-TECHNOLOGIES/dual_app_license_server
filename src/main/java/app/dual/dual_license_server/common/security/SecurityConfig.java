@@ -20,6 +20,7 @@ import org.springframework.security.oauth2.jwt.JwtTypeValidator;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusReactiveJwtDecoder;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
+import org.springframework.security.oauth2.server.resource.web.server.authentication.ServerBearerTokenAuthenticationConverter;
 import org.springframework.security.web.server.SecurityWebFilterChain;
 import org.springframework.security.web.server.ServerAuthenticationEntryPoint;
 import org.springframework.security.web.server.authorization.ServerAccessDeniedHandler;
@@ -43,6 +44,10 @@ import app.dual.dual_license_server.user.UserRepository;
 @Configuration(proxyBeanMethods = false)
 @EnableWebFluxSecurity
 public class SecurityConfig {
+
+	private static final String REVENUECAT_WEBHOOK = "/v1/webhooks/revenuecat";
+
+	private static final ServerBearerTokenAuthenticationConverter BEARER = new ServerBearerTokenAuthenticationConverter();
 
 	@Bean
 	SecurityWebFilterChain securityWebFilterChain(ServerHttpSecurity http, ReactiveJwtDecoder accessTokenDecoder,
@@ -72,6 +77,9 @@ public class SecurityConfig {
 				exchanges.anyExchange().authenticated();
 			})
 			.oauth2ResourceServer(oauth2 -> oauth2
+				// The RevenueCat webhook's Authorization header is its shared secret, not our token.
+				.bearerTokenConverter(exchange -> REVENUECAT_WEBHOOK.equals(exchange.getRequest().getPath().value()) ? Mono.empty()
+						: BEARER.convert(exchange))
 				.jwt(jwt -> jwt.jwtDecoder(accessTokenDecoder)
 					.jwtAuthenticationConverter(token -> Mono.just(new DeviceAuthenticationToken(token))))
 				.authenticationEntryPoint(unauthorized)

@@ -36,7 +36,12 @@ public interface EmailSender {
 	Mono<Void> sendSignedOutForSafety(String email, String displayName, Platform platform, String model, Instant revokedAt);
 
 	/** Sent to the old address after the account was deleted. */
-	Mono<Void> sendAccountDeleted(String email, String displayName, Instant deletedAt);
+	default Mono<Void> sendAccountDeleted(String email, String displayName, Instant deletedAt) {
+		return sendAccountDeleted(email, displayName, deletedAt, false);
+	}
+
+	/** As above; {@code storeSubscriptionActive} adds "cancel your subscription in the store". */
+	Mono<Void> sendAccountDeleted(String email, String displayName, Instant deletedAt, boolean storeSubscriptionActive);
 
 	/** To Theja support: the Owner of {@code businessName} ({@code businessId}) asked for its deletion. */
 	Mono<Void> sendDeletionRequest(String to, String businessName, String businessId, String reason, Instant requestedAt);
@@ -46,15 +51,23 @@ public interface EmailSender {
 
 	/**
 	 * Billing emails. Amounts are in minor units of {@code currency} (the total, per-seat price
-	 * times seats for a Business); limits of -1 mean unlimited; {@code manageUrl} is where the
+	 * times seats for a Business; null for a store subscription, shown "via {@code billedVia}");
+	 * limits of -1 mean unlimited; {@code manageUrl} is where the
 	 * subscription is managed (the pricing page for Personal, the console billing page for Business).
 	 */
-	Mono<Void> sendPlanActivated(String email, String displayName, String planName, long amount, String currency, boolean yearly,
-			int maxAccounts, int maxDevices, Instant renewsAt, String manageUrl);
+	Mono<Void> sendPlanActivated(String email, String displayName, String planName, Long amount, String currency, String billedVia,
+			boolean yearly, int maxAccounts, int maxDevices, Instant renewsAt, String manageUrl);
 
-	/** The plan changed from {@code oldPlanName} to {@code newPlanName}. */
+	/**
+	 * The plan changed from {@code oldPlanName} to {@code newPlanName}. {@code amount} is null for a
+	 * store subscription (the price shows "via {@code billedVia}").
+	 */
 	Mono<Void> sendPlanChanged(String email, String displayName, String oldPlanName, int oldMaxAccounts, String newPlanName,
-			int maxAccounts, int maxDevices, long amount, String currency, boolean yearly, Instant renewsAt);
+			int maxAccounts, int maxDevices, Long amount, String currency, String billedVia, boolean yearly, Instant renewsAt);
+
+	/** The App Store or Google Play couldn't renew; the plan stays until {@code graceEndsAt} ("-" when unknown). */
+	Mono<Void> sendStoreBillingIssue(String email, String displayName, String planName, String storeName, Instant graceEndsAt,
+			String storeManageUrl);
 
 	/**
 	 * A charge went through; {@code receiptNumber} is the Razorpay invoice (else payment) id,

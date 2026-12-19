@@ -13,7 +13,9 @@ import org.springframework.data.mongodb.core.mapping.Document;
  * A paid subscription of a user or a Business. {@code externalId} is the provider's id (Razorpay
  * subscription id). {@code planEndedAt} is set once the plan was taken away after cancellation or
  * completion; {@code cancelRetryAt} marks an immediate cancel that failed and the hourly job
- * retries.
+ * retries. A RevenueCat subscription (one per user, {@code externalId} {@code revenuecat:<userId>})
+ * also holds {@code store} (APP_STORE, PLAY_STORE...), {@code productId} and {@code managementUrl};
+ * its {@code currentPeriodEnd} is when access ends and {@code cancelAtPeriodEnd} means it won't renew.
  */
 @With
 @Builder
@@ -22,7 +24,8 @@ import org.springframework.data.mongodb.core.mapping.Document;
 public record Subscription(@Id String id, OwnerType ownerType, String ownerId, Source source,
 		@Indexed(name = "externalId", unique = true) String externalId, String planCode, String razorpayPlanId,
 		BillingPeriod period, String region, int seats, Status status, Instant currentPeriodEnd, boolean cancelAtPeriodEnd,
-		Instant planEndedAt, Instant cancelRetryAt, Instant createdAt, Instant updatedAt) {
+		Instant planEndedAt, Instant cancelRetryAt, Instant createdAt, Instant updatedAt, String store, String productId,
+		String managementUrl) {
 
 	public enum OwnerType {
 		USER, BUSINESS
@@ -33,7 +36,11 @@ public record Subscription(@Id String id, OwnerType ownerType, String ownerId, S
 	}
 
 	public enum Status {
-		CREATED, ACTIVE, PENDING, HALTED, CANCELLED, COMPLETED
+		CREATED, ACTIVE, PENDING, HALTED, CANCELLED, COMPLETED,
+		/** RevenueCat: the store is retrying a failed charge (the plan stays). */
+		BILLING_ISSUE,
+		/** RevenueCat: nothing gives access any more. */
+		EXPIRED
 	}
 
 }

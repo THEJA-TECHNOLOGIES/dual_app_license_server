@@ -111,6 +111,19 @@ app:
     key-secret: ""
     webhook-secret: ""
     base-url: https://api.razorpay.com
+  # RevenueCat (Personal Plus and Pro bought in the App Store and Google Play). The API v2 secret
+  # key, project id and webhook Authorization value come only from APP_REVENUECAT_SECRET_KEY,
+  # APP_REVENUECAT_PROJECT_ID and APP_REVENUECAT_WEBHOOK_AUTH; all three are required under prod
+  # and test. entitlements: RevenueCat entitlement lookup key -> plan code.
+  revenuecat:
+    secret-key: ""
+    project-id: ""
+    webhook-auth: ""
+    allow-sandbox: false
+    base-url: https://api.revenuecat.com
+    entitlements:
+      "[personal_plus]": plus
+      "[personal_pro]": pro
   # POST /dev/businesses (temporary Business onboarding). Off by default; local runs turn it on
   # with APP_DEV_TOOLS_ENABLED=true in the run configuration. Never true under prod.
   dev-tools:
@@ -127,6 +140,7 @@ app:
       - /v1/business/invites/*
       - /v1/plans
       - /v1/webhooks/razorpay
+      - /v1/webhooks/revenuecat
       # Only served when app.dev-tools.enabled (never under prod).
       - /dev/**
     # Need a token even though they match a public pattern.

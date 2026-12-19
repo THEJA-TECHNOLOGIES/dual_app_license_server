@@ -152,7 +152,7 @@ The app unlocks features from a signed license token, not from a live server cal
 
 Until plans move to a `plans` collection (with Theja Admin), these limits are configuration: `app.plans.<code>.max-devices`, `max-linked-accounts`, `desktop`, `sync`, `login-sync` (-1 = unlimited; an unknown plan code gets the free limits).
 
-The same plan codes (`free`, `plus`, `pro`) are the entitlement IDs in RevenueCat and the plan codes for Razorpay, so a purchase from any store maps to one plan.
+The same plan codes (`free`, `plus`, `pro`) are the plan codes for Razorpay, and RevenueCat entitlement lookup keys map to them through `app.revenuecat.entitlements` (default `personal_plus` → `plus`, `personal_pro` → `pro`), so a purchase from any store maps to one plan.
 
 **The license token.** A compact JWT signed with ES256 by the server's private key (see Security). The app ships the public keys (and can refresh them from `/.well-known/jwks.json`) and verifies the signature locally. Claims:
 
@@ -336,9 +336,9 @@ All routes are versioned under `/v1` (Theja Admin under `/admin/v1`), JSON over 
 | POST /v1/reports/site-failures | access token, 100/h per device | Report websites that fail to load in Dual App (1 to 50 per call) |
 | GET /v1/site-support | access token | Site support entries (types and domains), ETag and 304 |
 | POST /v1/licenses | access token, 60/h per device | Issue (or renew) the license for this device |
-| POST /v1/billing/sync | access token | Ask the server to re-check RevenueCat after a purchase or restore |
+| POST /v1/billing/revenuecat/sync | access token, 20/h per user | Ask the server to re-check RevenueCat after a purchase or restore (Personal only) |
 | POST /v1/billing/razorpay/subscriptions | access token | Create a Razorpay subscription for desktop/web checkout |
-| POST /v1/webhooks/revenuecat | authorization header + HMAC signature | Purchases, renewals, cancellations, refunds from both stores |
+| POST /v1/webhooks/revenuecat | authorization header (shared value) | Purchases, renewals, cancellations, refunds from both stores |
 | POST /v1/webhooks/razorpay | X-Razorpay-Signature (HMAC SHA256) | Web subscription events |
 | GET /.well-known/jwks.json | none | Public keys for license and access tokens (`Cache-Control: public, max-age=3600`) |
 | GET /actuator/health | internal only | Health checks |
@@ -400,8 +400,10 @@ RevenueCat handles Google Play and App Store purchases; Razorpay handles desktop
 1. After sign-in the app calls RevenueCat `logIn(userId)` so the RevenueCat customer ID equals our user ID.
 2. The app shows Plus and Pro from RevenueCat Offerings; the stores show local prices (₹50 and ₹149 in India).
 3. The user buys; RevenueCat validates the receipt with the store.
-4. The app calls `POST /v1/billing/sync`; the server calls RevenueCat's `GET /subscribers/{userId}`, saves the subscription, and returns a new license. Unlock is instant.
-5. RevenueCat webhooks (renewal, cancellation, expiration, refund, billing issue) reach `/v1/webhooks/revenuecat`. The server checks the authorization header and the HMAC signature on the raw body, stores the event by its ID (duplicates are ignored), then re-reads the subscriber from RevenueCat, as RevenueCat recommends.
+4. The app calls `POST /v1/billing/revenuecat/sync`; the server lists the customer's subscriptions from RevenueCat API v2 (`GET /v2/projects/{project_id}/customers/{userId}/subscriptions`, Bearer secret key), maps the entitlements of those that give access to a plan (highest tier wins), saves one REVENUECAT subscription per user and answers with it; the app then refreshes its license. Unlock is instant.
+5. RevenueCat webhooks (purchase, renewal, product change, cancellation and refund, billing issue, expiration, transfer) reach `/v1/webhooks/revenuecat`. The server checks the `Authorization` header against the configured value (constant time), stores the event by its ID (duplicates are ignored), skips TEST and, unless allowed, SANDBOX events, then re-reads each named user (`app_user_id`, and both sides of a TRANSFER) from RevenueCat, as RevenueCat recommends; the event body never decides the plan. A RevenueCat outage never downgrades anyone: the webhook keeps the error, the sync answers 502, and the hourly job refreshes subscriptions past their period end.
+
+**One paid source per user.** A Personal user's plan is the higher of an ACTIVE or PENDING Razorpay subscription and an ACTIVE or BILLING_ISSUE RevenueCat one, else free. A web checkout is refused (409 `/problems/store-subscription-active`) while a store subscription is active. Store subscriptions can't be cancelled by the server: deleting the account goes ahead and tells the user to cancel in the App Store or Google Play.
 
 **Desktop and web (Razorpay)**
 

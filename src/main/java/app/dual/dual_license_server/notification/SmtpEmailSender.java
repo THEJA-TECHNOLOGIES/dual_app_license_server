@@ -130,9 +130,10 @@ public class SmtpEmailSender implements EmailSender {
 	}
 
 	@Override
-	public Mono<Void> sendAccountDeleted(String email, String displayName, Instant deletedAt) {
+	public Mono<Void> sendAccountDeleted(String email, String displayName, Instant deletedAt, boolean storeSubscriptionActive) {
 		return send(email, "Your Dual App account is deleted", "account-deleted",
-				Map.of("displayName", text(displayName), "deletedAt", format(deletedAt)));
+				Map.of("displayName", text(displayName), "deletedAt", format(deletedAt), "storeNote", storeSubscriptionActive
+						? "Cancel your subscription in the App Store / Google Play to stop being charged." : ""));
 	}
 
 	@Override
@@ -149,21 +150,29 @@ public class SmtpEmailSender implements EmailSender {
 	}
 
 	@Override
-	public Mono<Void> sendPlanActivated(String email, String displayName, String planName, long amount, String currency,
-			boolean yearly, int maxAccounts, int maxDevices, Instant renewsAt, String manageUrl) {
+	public Mono<Void> sendPlanActivated(String email, String displayName, String planName, Long amount, String currency,
+			String billedVia, boolean yearly, int maxAccounts, int maxDevices, Instant renewsAt, String manageUrl) {
 		return send(email, "You're on " + planName, "plan-activated",
-				Map.of("displayName", text(displayName), "planName", planName, "price", price(amount, currency, yearly), "maxAccounts",
-						limit(maxAccounts), "maxDevices", limit(maxDevices), "renewalDate", date(renewsAt), "billedVia", "Razorpay",
+				Map.of("displayName", text(displayName), "planName", planName, "price", price(amount, currency, billedVia, yearly), "maxAccounts",
+						limit(maxAccounts), "maxDevices", limit(maxDevices), "renewalDate", date(renewsAt), "billedVia", billedVia,
 						"manageHint", "at " + manageUrl));
 	}
 
 	@Override
 	public Mono<Void> sendPlanChanged(String email, String displayName, String oldPlanName, int oldMaxAccounts, String newPlanName,
-			int maxAccounts, int maxDevices, long amount, String currency, boolean yearly, Instant renewsAt) {
+			int maxAccounts, int maxDevices, Long amount, String currency, String billedVia, boolean yearly, Instant renewsAt) {
 		return send(email, "Your plan changed to " + newPlanName, "plan-changed",
 				Map.of("displayName", text(displayName), "oldPlanName", oldPlanName, "oldMaxAccounts", limit(oldMaxAccounts),
 						"newPlanName", newPlanName, "maxAccounts", limit(maxAccounts), "maxDevices", limit(maxDevices), "price",
-						price(amount, currency, yearly), "renewalDate", date(renewsAt)));
+						price(amount, currency, billedVia, yearly), "renewalDate", date(renewsAt)));
+	}
+
+	@Override
+	public Mono<Void> sendStoreBillingIssue(String email, String displayName, String planName, String storeName, Instant graceEndsAt,
+			String storeManageUrl) {
+		return send(email, "There's a problem with your " + storeName + " payment", "store-billing-issue",
+				Map.of("displayName", text(displayName), "planName", planName, "storeName", storeName, "graceEndDate",
+						date(graceEndsAt), "storeManageUrl", storeManageUrl));
 	}
 
 	@Override
@@ -285,7 +294,11 @@ public class SmtpEmailSender implements EmailSender {
 		return format.format(BigDecimal.valueOf(minor, Math.max(unit.getDefaultFractionDigits(), 0)));
 	}
 
-	private static String price(long minor, String currency, boolean yearly) {
+	/** The price per period, or "via <store>" when the store charges (no price known here). */
+	private static String price(Long minor, String currency, String billedVia, boolean yearly) {
+		if (minor == null) {
+			return "via " + billedVia;
+		}
 		return money(minor, currency) + (yearly ? " / year" : " / month");
 	}
 

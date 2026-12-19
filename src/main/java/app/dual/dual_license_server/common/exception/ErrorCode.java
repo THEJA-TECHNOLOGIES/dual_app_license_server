@@ -122,6 +122,8 @@ public enum ErrorCode {
 	NO_SUBSCRIPTION(HttpStatus.NOT_FOUND, "/problems/no-subscription", "No subscription", "There is no subscription to change."),
 	ALREADY_SUBSCRIBED(HttpStatus.CONFLICT, "/problems/already-subscribed", "Already subscribed",
 			"There is already an active subscription."),
+	STORE_SUBSCRIPTION_ACTIVE(HttpStatus.CONFLICT, "/problems/store-subscription-active", "Store subscription active",
+			"You already pay through the App Store or Google Play. Manage that subscription in the store."),
 	INVALID_PAYMENT_SIGNATURE(HttpStatus.BAD_REQUEST, "/problems/invalid-payment-signature", "Invalid payment signature",
 			"The payment could not be verified."),
 	PAYMENT_PROVIDER_ERROR(HttpStatus.BAD_GATEWAY, "/problems/payment-provider-error", "Payment provider error",

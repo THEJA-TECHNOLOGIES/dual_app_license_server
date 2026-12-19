@@ -2,6 +2,7 @@ package app.dual.dual_license_server.billing;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -61,6 +62,28 @@ public class WebhookService {
 				}))
 			.then()
 			.onErrorResume(DuplicateKeyException.class, _ -> Mono.empty());
+	}
+
+	/**
+	 * Hourly: runs again the stored Razorpay events whose processing failed in the last 3 days; on
+	 * success sets {@code processedAt} and clears the error (emails are sent only by a processing
+	 * run that gets that far), on failure keeps the new error.
+	 */
+	public Mono<Void> retryFailed() {
+		Query failed = Query.query(Criteria.where("source").is(Subscription.Source.RAZORPAY).and("error").ne(null)
+			.and("processedAt").isNull().and("receivedAt").gte(this.clock.instant().minus(Duration.ofDays(3))));
+		return this.mongo.find(failed, BillingEvent.class)
+			.concatMap(stored -> {
+				Query byId = Query.query(Criteria.where("_id").is(stored.id()));
+				return this.subscriptions.handleEvent(stored.type(), parse(stored.payload().getBytes(StandardCharsets.UTF_8)))
+					.then(this.mongo.updateFirst(byId, new Update().set("processedAt", this.clock.instant()).unset("error"),
+							BillingEvent.class))
+					.onErrorResume(error -> {
+						log.warn("Razorpay event {} ({}) failed again: {}", stored.id(), stored.type(), error.getClass().getSimpleName());
+						return this.mongo.updateFirst(byId, new Update().set("error", describe(error)), BillingEvent.class);
+					});
+			})
+			.then();
 	}
 
 	private JsonNode parse(byte[] body) {

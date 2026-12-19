@@ -23,6 +23,8 @@ public class WebhookController {
 
 	private final WebhookService webhooks;
 
+	private final RevenueCatWebhookService revenueCat;
+
 	@Operation(summary = "Razorpay webhook", description = "Checks `X-Razorpay-Signature` (HMAC-SHA256 of the raw body with the webhook secret), stores the event by `X-Razorpay-Event-Id` (a repeat does nothing) and applies it. 200 after a valid signature, even if applying it failed (kept for replay).")
 	@ApiResponse(responseCode = "200", description = "Received.", content = @Content)
 	@ApiResponse(responseCode = "400", description = "`/problems/invalid-payment-signature`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
@@ -30,6 +32,15 @@ public class WebhookController {
 	Mono<Void> razorpayWebhook(@RequestHeader(name = "X-Razorpay-Signature", required = false) String signature,
 			@RequestHeader(name = "X-Razorpay-Event-Id", required = false) String eventId, @RequestBody byte[] body) {
 		return this.webhooks.razorpay(signature, eventId, body);
+	}
+
+	@Operation(summary = "RevenueCat webhook", description = "Checks the `Authorization` header against the configured value, stores the event by its `id` (a repeat does nothing) and refreshes the users it names (`app_user_id`; for TRANSFER also `transferred_from` and `transferred_to`) from the RevenueCat API. TEST events, and SANDBOX ones unless allowed, are stored only. 200 after a good header, even if the refresh failed (kept for replay).")
+	@ApiResponse(responseCode = "200", description = "Received.", content = @Content)
+	@ApiResponse(responseCode = "401", description = "Missing or wrong `Authorization` (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@PostMapping("/v1/webhooks/revenuecat")
+	Mono<Void> revenueCatWebhook(@RequestHeader(name = "Authorization", required = false) String authorization,
+			@RequestBody byte[] body) {
+		return this.revenueCat.receive(authorization, body);
 	}
 
 }
