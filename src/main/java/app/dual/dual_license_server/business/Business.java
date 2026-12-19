@@ -14,6 +14,8 @@ import app.dual.dual_license_server.linkedaccount.LinkedAccount;
 /**
  * A company using the Business edition, set up by Theja (dev-only onboarding for now). Its people
  * are {@link BusinessMember}s; each member with {@code usesSeat} takes one of its seats.
+ * {@code deletionRequestedAt} and {@code deletionRequestReason} record the Owner's deletion request;
+ * {@code deletedAt} is set when Theja deletes it (status DELETED).
  */
 @With
 @Builder
@@ -22,10 +24,12 @@ public record Business(@Id String id, String name, String legalName, String gsti
 		String website, String industry, String teamSize, String billingEmail, String contactName,
 		String contactPhoneEnc, String logoUrl, String ownerUserId, String planCode, int seats,
 		LimitOverrides limitOverrides, Status status, String suspendedReason, Instant createdAt, Instant updatedAt,
-		Policy policy) {
+		Policy policy, Instant deletionRequestedAt, String deletionRequestReason, Instant deletedAt) {
 
 	public enum Status {
-		ACTIVE, GRACE, RESTRICTED, SUSPENDED
+		ACTIVE, GRACE, RESTRICTED, SUSPENDED,
+		/** Closed by Theja: a tombstone kept for invoices and tax; refused everywhere like a suspended one. */
+		DELETED
 	}
 
 	/** Per-Business exceptions to the plan's limits; null fields keep the plan's value. */

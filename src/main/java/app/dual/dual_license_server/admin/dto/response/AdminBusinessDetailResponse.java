@@ -16,7 +16,10 @@ public record AdminBusinessDetailResponse(String id, String name, @Schema(nullab
 		@Schema(nullable = true) String billingEmail, @Schema(nullable = true) String contactName,
 		@Schema(example = "+91 ••••• ••118", nullable = true) String contactPhoneMasked, @Schema(nullable = true) String logoUrl,
 		Owner owner, String planCode, SeatsResponse seats, Limits limits, PolicyResponse policy, Business.Status status,
-		@Schema(nullable = true) String suspendedReason, Counts counts, Instant createdAt, @Schema(nullable = true) Instant updatedAt) {
+		@Schema(nullable = true) String suspendedReason, Counts counts, Instant createdAt, @Schema(nullable = true) Instant updatedAt,
+		@Schema(description = "When the Owner asked for deletion.", nullable = true) Instant deletionRequestedAt,
+		@Schema(description = "The Owner's reason for asking.", nullable = true) String deletionRequestReason,
+		@Schema(description = "When Theja deleted it (status DELETED).", nullable = true) Instant deletedAt) {
 
 	@Schema(name = "AdminBusinessOwner", description = "The Owner once joined; before that, the pending invite (email masked).")
 	public record Owner(boolean joined, @Schema(nullable = true) String userId, @Schema(nullable = true) String name,

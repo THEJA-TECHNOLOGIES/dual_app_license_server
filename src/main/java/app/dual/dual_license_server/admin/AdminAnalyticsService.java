@@ -32,6 +32,7 @@ import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.admin.dto.response.AnalyticsResponse;
+import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.device.Device;
 import app.dual.dual_license_server.user.ProductEvent;
 import app.dual.dual_license_server.user.User;
@@ -306,7 +307,8 @@ public class AdminAnalyticsService {
 			.then(snapshots(q).doOnNext(found -> series.put("cumulativeUsers", snapshotSeries(q, found,
 					s -> Map.of("value", totalUsers(q, s))))))
 			.then(signUpsByMethod(q, users).doOnNext(rows -> series.put("signUpsByMethod", rows)))
-			.then(perDay("businesses", Criteria.where("createdAt").gte(q.start()).lt(q.end()).andOperator(q.plan("planCode")), "createdAt")
+			.then(perDay("businesses", Criteria.where("createdAt").gte(q.start()).lt(q.end()).and("status").ne(Business.Status.DELETED.name())
+					.andOperator(q.plan("planCode")), "createdAt")
 				.doOnNext(days -> series.put("newBusinesses", sums(q, days))))
 			.then(perDay("business_members", Criteria.where("joinedAt").gte(q.start()).lt(q.end()), "joinedAt")
 				.doOnNext(days -> series.put("membersJoined", sums(q, days))))

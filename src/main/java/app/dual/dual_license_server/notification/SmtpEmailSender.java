@@ -2,13 +2,16 @@ package app.dual.dual_license_server.notification;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.text.NumberFormat;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Currency;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -29,6 +32,7 @@ import org.springframework.web.util.HtmlUtils;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
+import app.dual.dual_license_server.admin.StaffRole;
 import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.device.Device.Platform;
 import app.dual.dual_license_server.user.UserActivityDay;
@@ -45,6 +49,8 @@ import app.dual.dual_license_server.user.UserActivityDay;
 public class SmtpEmailSender implements EmailSender {
 
 	private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{([A-Za-z]+)}");
+
+	private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
 
 	private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("d MMM yyyy, h:mm a 'IST'", Locale.ENGLISH);
 
@@ -90,10 +96,21 @@ public class SmtpEmailSender implements EmailSender {
 	public Mono<Void> sendBusinessInvite(String email, String businessName, String inviterName, BusinessRole role,
 			List<String> workspaceNames, String token, Instant expiresAt) {
 		String inviter = StringUtils.hasText(inviterName) ? inviterName : businessName;
-		return send(email, inviter + " invited you to " + businessName + " on Dual App", "member-invite",
-				Map.of("email", email, "businessName", businessName, "inviterName", inviter, "roleName", roleName(role),
-						"workspaceNames", workspaceNames.isEmpty() ? "None yet" : String.join(", ", workspaceNames), "downloadUrl",
-						this.properties.downloadUrl() + "?invite=" + token, "expiresAt", format(expiresAt)));
+		Map<String, String> values = new HashMap<>(Map.of("email", email, "businessName", businessName, "inviterName", inviter,
+				"roleName", roleName(role), "workspaceNames", workspaceNames.isEmpty() ? "None yet" : String.join(", ", workspaceNames),
+				"expiresAt", format(expiresAt)));
+		if (role != null) {
+			// Owner, Admin and Billing join from the Business console (Billing never uses the app).
+			values.putAll(Map.of("actionUrl", this.properties.consoleUrl() + "/invite/" + token, "actionText", "Open the invite",
+					"stepOneTitle", "Open the invite", "stepOneText", "In the Dual App Business console.", "stepTwoText",
+					"Sign in with this email, " + email + "."));
+		}
+		else {
+			values.putAll(Map.of("actionUrl", this.properties.downloadUrl() + "?invite=" + token, "actionText", "Get Dual App",
+					"stepOneTitle", "Install Dual App", "stepOneText", "On your phone or computer.", "stepTwoText",
+					"Use this email, " + email + ". Google or Apple with it works too."));
+		}
+		return send(email, inviter + " invited you to " + businessName + " on Dual App", "member-invite", values);
 	}
 
 	@Override
@@ -113,18 +130,93 @@ public class SmtpEmailSender implements EmailSender {
 	}
 
 	@Override
-	public Mono<Void> sendAccountDeleted(String email, String displayName, Instant deletedAt) {
+	public Mono<Void> sendAccountDeleted(String email, String displayName, Instant deletedAt, boolean storeSubscriptionActive) {
 		return send(email, "Your Dual App account is deleted", "account-deleted",
-				Map.of("displayName", text(displayName), "deletedAt", format(deletedAt)));
+				Map.of("displayName", text(displayName), "deletedAt", format(deletedAt), "storeNote", storeSubscriptionActive
+						? "Cancel your subscription in the App Store / Google Play to stop being charged." : ""));
 	}
 
 	@Override
-	public Mono<Void> sendStaffInvite(String email, String name, String consoleUrl) {
-		String html = "<!DOCTYPE html><html><body style=\"font-family: Arial, sans-serif; color: #1a1a1a;\"><p>Hi "
-				+ HtmlUtils.htmlEscape(text(name)) + ",</p><p>You're invited to Theja Admin. Sign in with this email at <a href=\""
-				+ HtmlUtils.htmlEscape(consoleUrl) + "\">" + HtmlUtils.htmlEscape(consoleUrl)
-				+ "</a>. You'll set up an authenticator app on your first sign-in.</p></body></html>";
-		return deliver(email, "You're invited to Theja Admin", html);
+	public Mono<Void> sendDeletionRequest(String to, String businessName, String businessId, String reason, Instant requestedAt) {
+		return send(to, "Deletion requested: " + businessName, "business-deletion-request",
+				Map.of("businessName", businessName, "businessId", businessId, "reason", reason, "requestedAt", format(requestedAt)));
+	}
+
+	@Override
+	public Mono<Void> sendStaffInvite(String email, String name, StaffRole role, String inviterName, String consoleUrl) {
+		return send(email, "You're invited to Theja Admin", "staff-invite",
+				Map.of("name", text(name), "email", email, "roleName", staffRoleName(role), "inviterName",
+						StringUtils.hasText(inviterName) ? inviterName : "Theja", "signInUrl", consoleUrl));
+	}
+
+	@Override
+	public Mono<Void> sendPlanActivated(String email, String displayName, String planName, Long amount, String currency,
+			String billedVia, boolean yearly, int maxAccounts, int maxDevices, Instant renewsAt, String manageUrl) {
+		return send(email, "You're on " + planName, "plan-activated",
+				Map.of("displayName", text(displayName), "planName", planName, "price", price(amount, currency, billedVia, yearly), "maxAccounts",
+						limit(maxAccounts), "maxDevices", limit(maxDevices), "renewalDate", date(renewsAt), "billedVia", billedVia,
+						"manageHint", "at " + manageUrl));
+	}
+
+	@Override
+	public Mono<Void> sendPlanChanged(String email, String displayName, String oldPlanName, int oldMaxAccounts, String newPlanName,
+			int maxAccounts, int maxDevices, Long amount, String currency, String billedVia, boolean yearly, Instant renewsAt) {
+		return send(email, "Your plan changed to " + newPlanName, "plan-changed",
+				Map.of("displayName", text(displayName), "oldPlanName", oldPlanName, "oldMaxAccounts", limit(oldMaxAccounts),
+						"newPlanName", newPlanName, "maxAccounts", limit(maxAccounts), "maxDevices", limit(maxDevices), "price",
+						price(amount, currency, billedVia, yearly), "renewalDate", date(renewsAt)));
+	}
+
+	@Override
+	public Mono<Void> sendStoreBillingIssue(String email, String displayName, String planName, String storeName, Instant graceEndsAt,
+			String storeManageUrl) {
+		return send(email, "There's a problem with your " + storeName + " payment", "store-billing-issue",
+				Map.of("displayName", text(displayName), "planName", planName, "storeName", storeName, "graceEndDate",
+						date(graceEndsAt), "storeManageUrl", storeManageUrl));
+	}
+
+	@Override
+	public Mono<Void> sendPaymentReceipt(String email, String displayName, String planName, boolean yearly, long amount,
+			String currency, Instant paidAt, Instant periodStart, Instant periodEnd, String paymentMethod, String receiptNumber,
+			String manageUrl) {
+		return send(email, "Receipt for your Dual App payment", "payment-receipt",
+				Map.ofEntries(Map.entry("displayName", text(displayName)), Map.entry("planName", planName),
+						Map.entry("period", yearly ? "yearly" : "monthly"), Map.entry("amount", money(amount, currency)),
+						Map.entry("paidAt", date(paidAt)), Map.entry("periodStart", date(periodStart)),
+						Map.entry("periodEnd", date(periodEnd)), Map.entry("nextChargeDate", date(periodEnd)),
+						Map.entry("paymentMethod", paymentMethod(paymentMethod)), Map.entry("receiptNumber", receiptNumber),
+						Map.entry("manageUrl", manageUrl)));
+	}
+
+	@Override
+	public Mono<Void> sendPaymentFailed(String email, String displayName, String planName, long amount, String currency,
+			Instant nextChargeAt, boolean halted, String manageUrl) {
+		return send(email, "Your Dual App payment didn't go through", "payment-failed",
+				Map.of("displayName", text(displayName), "planName", planName, "amount", money(amount, currency), "retryNote",
+						halted ? "We couldn't charge your payment after several tries, so " + planName + " is paused."
+								: (nextChargeAt == null) ? "We'll try again over the next few days."
+										: "We'll try again on " + date(nextChargeAt) + ".",
+						"manageUrl", manageUrl));
+	}
+
+	@Override
+	public Mono<Void> sendSubscriptionCancelled(String email, String displayName, String planName, Instant endsAt,
+			String manageUrl) {
+		return send(email, "Your " + planName + " plan is cancelled", "subscription-cancelled",
+				Map.of("displayName", text(displayName), "planName", planName, "endDate", date(endsAt), "manageUrl", manageUrl));
+	}
+
+	@Override
+	public Mono<Void> sendBackToFree(String email, String displayName, String oldPlanName, Long lockedCount,
+			String freeAccounts, int freeDevices) {
+		if (lockedCount == null) {
+			return send(email, "You're back on Free", "back-to-free-business",
+					Map.of("displayName", text(displayName), "oldPlanName", oldPlanName, "freeAccounts", freeAccounts, "freeDevices",
+							limit(freeDevices)));
+		}
+		return send(email, "You're back on Free", "back-to-free", Map.of("displayName", text(displayName), "oldPlanName",
+				oldPlanName, "lockedCount", Long.toString(lockedCount), "freeAccounts", freeAccounts, "freeDevices",
+				limit(freeDevices)));
 	}
 
 	/** The template with every placeholder filled: the shared values, then {@code values}. */
@@ -189,6 +281,46 @@ public class SmtpEmailSender implements EmailSender {
 		return DATE_TIME.format(instant.atZone(UserActivityDay.ACTIVITY_ZONE));
 	}
 
+	/** A day in IST, e.g. 19 Dec 2026; "-" when unknown. */
+	private static String date(Instant instant) {
+		return (instant == null) ? "-" : DATE.format(instant.atZone(UserActivityDay.ACTIVITY_ZONE));
+	}
+
+	/** Minor units as money: en-IN for INR (₹50.00), en-US otherwise. */
+	static String money(long minor, String currency) {
+		Currency unit = Currency.getInstance(currency);
+		NumberFormat format = NumberFormat.getCurrencyInstance("INR".equals(currency) ? Locale.of("en", "IN") : Locale.US);
+		format.setCurrency(unit);
+		return format.format(BigDecimal.valueOf(minor, Math.max(unit.getDefaultFractionDigits(), 0)));
+	}
+
+	/** The price per period, or "via <store>" when the store charges (no price known here). */
+	private static String price(Long minor, String currency, String billedVia, boolean yearly) {
+		if (minor == null) {
+			return "via " + billedVia;
+		}
+		return money(minor, currency) + (yearly ? " / year" : " / month");
+	}
+
+	/** Razorpay's method as shown on a receipt; "Razorpay" only when it sent none. */
+	private static String paymentMethod(String method) {
+		if (!StringUtils.hasText(method)) {
+			return "Razorpay";
+		}
+		return switch (method) {
+			case "card" -> "Card";
+			case "upi" -> "UPI";
+			case "netbanking" -> "Net banking";
+			case "wallet" -> "Wallet";
+			case "emandate" -> "eMandate";
+			default -> method;
+		};
+	}
+
+	private static String limit(int value) {
+		return (value < 0) ? "Unlimited" : Integer.toString(value);
+	}
+
 	private static String text(String value) {
 		return StringUtils.hasText(value) ? value : "there";
 	}
@@ -216,6 +348,15 @@ public class SmtpEmailSender implements EmailSender {
 			case OWNER -> "Owner";
 			case ADMIN -> "Admin";
 			case BILLING -> "Billing";
+		};
+	}
+
+	private static String staffRoleName(StaffRole role) {
+		return switch (role) {
+			case OWNER -> "Owner";
+			case SUPPORT -> "Support";
+			case FINANCE -> "Finance";
+			case VIEWER -> "Viewer";
 		};
 	}
 

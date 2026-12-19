@@ -26,6 +26,7 @@ import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.admin.dto.response.AnalyticsSnapshotResponse;
 import app.dual.dual_license_server.admin.mapper.AdminMapper;
+import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.business.BusinessService;
 import app.dual.dual_license_server.business.Workspace;
@@ -55,7 +56,7 @@ public class DailyStatsService {
 
 	private final BusinessService business;
 
-	private final PlanProperties plans;
+	private final PlanCatalog plans;
 
 	private final StaffAccess access;
 
@@ -233,14 +234,15 @@ public class DailyStatsService {
 						.count());
 	}
 
-	/** Businesses by status, seats, non-archived workspaces and those at their linked-account limit. */
+	/** Businesses (not DELETED) by status, seats, non-archived workspaces and those at their linked-account limit. */
 	Mono<DailyStats.Businesses> businesses(Instant now) {
 		Aggregation perWorkspace = Aggregation.newAggregation(
 				Aggregation.match(Criteria.where("deletedAt").is(null).and("workspaceId").ne(null)),
 				Aggregation.group("workspaceId").count().as("count"));
 		Mono<Map<String, Long>> accounts = this.mongo.aggregate(perWorkspace, "linked_accounts", Document.class)
 			.collectMap(row -> row.getString("_id"), DailyStatsService::number);
-		return this.mongo.findAll(Business.class).collectList().zipWhen(_ -> accounts).flatMap(found -> {
+		Query notDeleted = Query.query(Criteria.where("status").ne(Business.Status.DELETED));
+		return this.mongo.find(notDeleted, Business.class).collectList().zipWhen(_ -> accounts).flatMap(found -> {
 			List<Business> all = found.getT1();
 			Map<String, Business> byId = all.stream().collect(Collectors.toMap(Business::id, b -> b));
 			Map<String, Long> byStatus = new TreeMap<>();

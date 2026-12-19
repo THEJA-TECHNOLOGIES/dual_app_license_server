@@ -21,6 +21,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.util.StringUtils;
@@ -30,6 +31,7 @@ import reactor.util.function.Tuple2;
 import reactor.util.function.Tuples;
 
 import app.dual.dual_license_server.auth.EmailCodeService;
+import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.business.dto.request.ChangeRoleRequest;
 import app.dual.dual_license_server.business.dto.request.InviteMembersRequest;
 import app.dual.dual_license_server.business.dto.request.OnboardBusinessRequest;
@@ -51,6 +53,7 @@ import app.dual.dual_license_server.business.dto.response.PendingInviteResponse;
 import app.dual.dual_license_server.business.dto.response.PolicyResponse;
 import app.dual.dual_license_server.business.dto.response.SeatsResponse;
 import app.dual.dual_license_server.business.dto.response.UsageResponse;
+import app.dual.dual_license_server.business.event.BusinessDeletionRequestedEvent;
 import app.dual.dual_license_server.business.event.BusinessOwnerInvitedEvent;
 import app.dual.dual_license_server.business.event.MemberInvitedEvent;
 import app.dual.dual_license_server.business.mapper.BusinessMapper;
@@ -64,6 +67,7 @@ import app.dual.dual_license_server.common.security.DataCipher;
 import app.dual.dual_license_server.device.Device;
 import app.dual.dual_license_server.device.DeviceService;
 import app.dual.dual_license_server.linkedaccount.LinkedAccount;
+import app.dual.dual_license_server.linkedaccount.LinkedAccountDevice;
 import app.dual.dual_license_server.linkedaccount.LinkedAccountRepository;
 import app.dual.dual_license_server.user.User;
 import app.dual.dual_license_server.user.UserActivityDay;
@@ -82,6 +86,9 @@ public class BusinessService {
 
 	static final Duration INVITE_TTL = Duration.ofDays(7);
 
+	/** The plan whose limits members of a RESTRICTED Business get (payment retries exhausted). */
+	public static final String RESTRICTED_PLAN = "business-free";
+
 	private final BusinessRepository businesses;
 
 	private final BusinessMemberRepository members;
@@ -98,7 +105,7 @@ public class BusinessService {
 
 	private final DeviceService devices;
 
-	private final PlanProperties plans;
+	private final PlanCatalog plans;
 
 	private final DataCipher cipher;
 
@@ -175,6 +182,27 @@ public class BusinessService {
 			return this.businesses.save(b.withUpdatedAt(this.clock.instant()))
 				.flatMap(saved -> audit(caller, "business.update", "BUSINESS", saved.id(), saved.name(), Map.of("fields", fields), null)
 					.then(toResponse(saved, caller.role())));
+		});
+	}
+
+	/**
+	 * {@code POST /v1/business/deletion-request}: Owner. Records the request (409
+	 * {@code /problems/deletion-already-requested} while one is pending), audits it and tells support.
+	 */
+	public Mono<Void> requestDeletion(String userId, String reason) {
+		String why = reason.trim();
+		return caller(userId, BusinessRole.OWNER).flatMap(caller -> {
+			Instant now = this.clock.instant();
+			// One conditional update, so two requests at once can't both pass.
+			Query pending = Query.query(Criteria.where("_id").is(caller.business().id()).and("deletionRequestedAt").isNull()
+				.and("status").ne(Business.Status.DELETED));
+			return this.mongo.updateFirst(pending, new Update().set("deletionRequestedAt", now).set("deletionRequestReason", why)
+				.set("updatedAt", now), Business.class)
+				.flatMap(result -> (result.getModifiedCount() == 0)
+						? Mono.<Void>error(new ApiException(ErrorCode.DELETION_ALREADY_REQUESTED))
+						: audit(caller, "business.deletion-request", "BUSINESS", caller.business().id(), caller.business().name(), null, why))
+				.doOnSuccess(_ -> this.events.publishEvent(new BusinessDeletionRequestedEvent(caller.business().id(),
+						caller.business().name(), why, now)));
 		});
 	}
 
@@ -301,7 +329,7 @@ public class BusinessService {
 		return caller(userId, BusinessRole.OWNER, BusinessRole.ADMIN).flatMap(caller -> {
 			Business b = caller.business();
 			Integer max = request.maxDevicesPerMember();
-			int planMax = this.plans.maxDevices(b.planCode());
+			int planMax = this.plans.maxDevices(effectivePlanCode(b));
 			if (max != null && (max < 1 || (planMax != PlanProperties.UNLIMITED && max > planMax))) {
 				return Mono.error(badField("maxDevicesPerMember",
 						(planMax == PlanProperties.UNLIMITED) ? "must be 1 or more" : "must be between 1 and " + planMax));
@@ -442,7 +470,7 @@ public class BusinessService {
 					.collectMap(Workspace::id)
 					.flatMap(live -> workspaceRoles(targetUserId, live))
 					.zipWith(this.devices.memberDevices(targetUserId))
-					.zipWith(this.devices.deviceLimit(targetUserId, caller.business().planCode()))
+					.zipWith(this.devices.deviceLimit(targetUserId, effectivePlanCode(caller.business())))
 					.zipWith(lastActiveDay(targetUserId).defaultIfEmpty(""))
 					.map(t -> this.mapper.toMemberDetail(target, user, t.getT2().isEmpty() ? null : t.getT2(), t.getT1().getT1().getT1(),
 							this.mapper.toMemberDevices(t.getT1().getT1().getT2()), t.getT1().getT2())))));
@@ -552,6 +580,68 @@ public class BusinessService {
 				.flatMap(user -> this.users.save(user.withStatus(User.Status.DISABLED).withBusinessId(null))))
 			.then(this.devices.wipeAppDevices(targetUserId))
 			.then(this.devices.revokeAll(targetUserId));
+	}
+
+	/**
+	 * Sets the Business's plan and seats and every member's {@code planCode}, in one transaction
+	 * (admin plan change and billing). {@code accessChangedAt} is not touched. Members of a
+	 * RESTRICTED Business get {@code business-free} instead (see {@link #effectivePlanCode}).
+	 */
+	public Mono<Business> applyPlan(Business before, String planCode, int seats) {
+		Business after = before.withPlanCode(planCode).withSeats(seats).withUpdatedAt(this.clock.instant());
+		return this.transactional.transactional(this.businesses.save(after)
+			.flatMap(saved -> setMembersPlan(saved.id(), effectivePlanCode(saved)).thenReturn(saved)));
+	}
+
+	/** Sets every member's {@code planCode}. */
+	public Mono<Void> setMembersPlan(String businessId, String planCode) {
+		return this.mongo.find(Query.query(Criteria.where("businessId").is(businessId)), BusinessMember.class)
+			.map(BusinessMember::userId)
+			.collectList()
+			.flatMap(ids -> this.mongo.updateMulti(Query.query(Criteria.where("_id").in(ids)), new Update().set("planCode", planCode),
+					User.class))
+			.then();
+	}
+
+	/** The plan whose limits a Business's members get: {@code business-free} while RESTRICTED, else its own. */
+	public static String effectivePlanCode(Business business) {
+		return (business.status() == Business.Status.RESTRICTED) ? RESTRICTED_PLAN : business.planCode();
+	}
+
+	/**
+	 * Theja Admin deletes {@code business}, in an order that is safe to repeat: pending and used
+	 * invites first (so no one joins meanwhile); then each member, devices wiped and revoked before
+	 * the usual removal (a failure there leaves the membership, so a retry finds it again); then the
+	 * workspaces' linked accounts as tombstones, their device rows, workspace roles and workspaces;
+	 * and last the Business as a DELETED tombstone (invoice and tax fields kept; contact phone, logo
+	 * and policy cleared). Not one transaction: after a failure part-way the Business is not DELETED
+	 * yet and a second call finishes the job. Not audited (the caller audits).
+	 */
+	public Mono<Business> deleteBusiness(Business business) {
+		String id = business.id();
+		return this.mongo.remove(ofBusiness(id), BusinessInvite.class)
+			.thenMany(this.members.findByBusinessId(id))
+			.concatMap(member -> this.devices.wipeAppDevices(member.userId())
+				.then(this.devices.revokeAll(member.userId()))
+				.then(removeMember(member)))
+			.then(Mono.defer(() -> {
+				Instant now = this.clock.instant();
+				return this.mongo.updateMulti(Query.query(Criteria.where("businessId").is(id).and("deletedAt").isNull()),
+						new Update().set("deletedAt", now).set("updatedAt", now).inc("version", 1), LinkedAccount.class)
+					.then(this.mongo.remove(ofBusiness(id), LinkedAccountDevice.class))
+					.then(this.mongo.remove(ofBusiness(id), WorkspaceMember.class))
+					.then(this.mongo.remove(ofBusiness(id), Workspace.class))
+					.then(this.businesses.save(business.withStatus(Business.Status.DELETED)
+						.withDeletedAt(now)
+						.withUpdatedAt(now)
+						.withContactPhoneEnc(null)
+						.withLogoUrl(null)
+						.withPolicy(null)));
+			}));
+	}
+
+	private static Query ofBusiness(String businessId) {
+		return Query.query(Criteria.where("businessId").is(businessId));
 	}
 
 	/**
@@ -699,6 +789,11 @@ public class BusinessService {
 	}
 
 	/** The caller's membership and Business, requiring one of {@code roles} (none: any member). */
+	/** The caller's Business when their Business role is one of {@code roles}; else 403 {@code /problems/business-role-required}. */
+	public Mono<Business> businessFor(String userId, BusinessRole... roles) {
+		return caller(userId, roles).map(Caller::business);
+	}
+
 	Mono<Caller> caller(String userId, BusinessRole... roles) {
 		Set<BusinessRole> allowed = Set.of(roles);
 		return this.members.findByUserId(userId)
@@ -714,7 +809,7 @@ public class BusinessService {
 
 	/** The plan's limits with the Business's overrides applied. */
 	public BusinessLimitsResponse limits(Business business) {
-		BusinessLimitsResponse limits = this.mapper.toLimits(this.plans.limits(business.planCode()));
+		BusinessLimitsResponse limits = this.mapper.toLimits(this.plans.limits(effectivePlanCode(business)));
 		Business.LimitOverrides overrides = business.limitOverrides();
 		if (overrides != null && overrides.maxWorkspaces() != null) {
 			limits = limits.withWorkspaces(overrides.maxWorkspaces());

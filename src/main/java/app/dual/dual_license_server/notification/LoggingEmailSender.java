@@ -9,6 +9,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.admin.StaffRole;
 import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.device.Device.Platform;
 
@@ -60,7 +61,7 @@ class LoggingEmailSender implements EmailSender {
 	}
 
 	@Override
-	public Mono<Void> sendAccountDeleted(String email, String displayName, Instant deletedAt) {
+	public Mono<Void> sendAccountDeleted(String email, String displayName, Instant deletedAt, boolean storeSubscriptionActive) {
 		return Mono.fromRunnable(() -> log.debug("Account deleted email for {}", mask(email)));
 	}
 
@@ -70,8 +71,56 @@ class LoggingEmailSender implements EmailSender {
 	}
 
 	@Override
-	public Mono<Void> sendStaffInvite(String email, String name, String consoleUrl) {
+	public Mono<Void> sendDeletionRequest(String to, String businessName, String businessId, String reason, Instant requestedAt) {
+		return Mono.fromRunnable(() -> log.debug("Business deletion request for {} sent to {}", businessId, mask(to)));
+	}
+
+	@Override
+	public Mono<Void> sendStaffInvite(String email, String name, StaffRole role, String inviterName, String consoleUrl) {
 		return Mono.fromRunnable(() -> log.debug("Theja Admin invite for {}: sign in with this email at {}", mask(email), consoleUrl));
+	}
+
+	@Override
+	public Mono<Void> sendPlanActivated(String email, String displayName, String planName, Long amount, String currency,
+			String billedVia, boolean yearly, int maxAccounts, int maxDevices, Instant renewsAt, String manageUrl) {
+		return Mono.fromRunnable(() -> log.debug("Plan activated for {}: {}", mask(email), planName));
+	}
+
+	@Override
+	public Mono<Void> sendPlanChanged(String email, String displayName, String oldPlanName, int oldMaxAccounts, String newPlanName,
+			int maxAccounts, int maxDevices, Long amount, String currency, String billedVia, boolean yearly, Instant renewsAt) {
+		return Mono.fromRunnable(() -> log.debug("Plan changed for {}: {} to {}", mask(email), oldPlanName, newPlanName));
+	}
+
+	@Override
+	public Mono<Void> sendStoreBillingIssue(String email, String displayName, String planName, String storeName, Instant graceEndsAt,
+			String storeManageUrl) {
+		return Mono.fromRunnable(() -> log.debug("Store billing issue for {}: {} in {}", mask(email), planName, storeName));
+	}
+
+	@Override
+	public Mono<Void> sendPaymentReceipt(String email, String displayName, String planName, boolean yearly, long amount,
+			String currency, Instant paidAt, Instant periodStart, Instant periodEnd, String paymentMethod, String receiptNumber,
+			String manageUrl) {
+		return Mono.fromRunnable(() -> log.debug("Payment receipt for {}: {} {} {}", mask(email), planName, amount, currency));
+	}
+
+	@Override
+	public Mono<Void> sendPaymentFailed(String email, String displayName, String planName, long amount, String currency,
+			Instant nextChargeAt, boolean halted, String manageUrl) {
+		return Mono.fromRunnable(() -> log.debug("Payment failed for {}: {}", mask(email), planName));
+	}
+
+	@Override
+	public Mono<Void> sendSubscriptionCancelled(String email, String displayName, String planName, Instant endsAt,
+			String manageUrl) {
+		return Mono.fromRunnable(() -> log.debug("Subscription cancelled for {}: {} until {}", mask(email), planName, endsAt));
+	}
+
+	@Override
+	public Mono<Void> sendBackToFree(String email, String displayName, String oldPlanName, Long lockedCount,
+			String freeAccounts, int freeDevices) {
+		return Mono.fromRunnable(() -> log.debug("Back to free for {}: was {}", mask(email), oldPlanName));
 	}
 
 }

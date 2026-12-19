@@ -79,7 +79,7 @@ public class AdminStaffService {
 				.onErrorMap(DuplicateKeyException.class, _ -> new ApiException(ErrorCode.EMAIL_IN_USE, "This email is already staff."))
 				.flatMap(invited -> record(caller, "staff.invite", invited, request.reason(), Map.of("role", invited.role().name()))
 					.doOnSuccess(_ -> this.events.publishEvent(new StaffInvitedEvent(invited.email(), invited.name(),
-							this.mail.siteUrl() + "/admin")))
+							this.mail.siteUrl() + "/admin", invited.role(), caller.name())))
 					.thenReturn(this.mapper.toStaff(invited))));
 	}
 

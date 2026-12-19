@@ -17,6 +17,7 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 
+import app.dual.dual_license_server.admin.StaffRole;
 import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.device.Device.Platform;
 
@@ -38,7 +39,7 @@ class SmtpEmailSenderTests {
 	static final MailProperties PROPERTIES = new MailProperties("Dual App <no-reply@example.com>", "https://cdn.example.com/logo.png",
 			"https://example.com/support", "https://example.com/privacy", "https://example.com/terms", "https://example.com/open",
 			"https://example.com/download", "https://example.com/devices", "https://example.com/pricing", "https://console.example.com",
-			"https://site.example.com");
+			"https://site.example.com", "support@example.com");
 
 	static final Instant WHEN = Instant.parse("2026-12-18T05:00:00Z");
 
@@ -79,7 +80,7 @@ class SmtpEmailSenderTests {
 		this.sender.sendBusinessInvite("m@example.com", "Acme", "Ravi", BusinessRole.ADMIN, List.of("Client A", "Client B"), "tok123",
 				WHEN).block();
 		assertRendered("m@example.com", "Ravi invited you to Acme on Dual App");
-		assertThat(html(last())).contains("https://example.com/download?invite=tok123").contains("Client A, Client B").contains("Admin");
+		assertThat(html(last())).contains("https://console.example.com/invite/tok123").contains("Client A, Client B").contains("Admin");
 
 		this.sender.sendOwnerInvite("o@example.com", "Owner", "Acme", "business-plus", 5, "tok456", WHEN).block();
 		assertRendered("o@example.com", "Set up Acme on Dual App");
@@ -91,14 +92,36 @@ class SmtpEmailSenderTests {
 		this.sender.sendAccountDeleted("a@example.com", "Ann", WHEN).block();
 		assertRendered("a@example.com", "Your Dual App account is deleted");
 
-		this.sender.sendStaffInvite("s@theja.in", "Sam", "https://admin.example.com").block();
-		assertThat(last().getSubject()).isEqualTo("You're invited to Theja Admin");
-		assertThat(html(last())).contains("https://admin.example.com");
+		this.sender.sendDeletionRequest("support@example.com", "Acme", "biz-1", "<i>Closing</i>", WHEN).block();
+		assertRendered("support@example.com", "Deletion requested: Acme");
+		assertThat(html(last())).contains("biz-1").contains("&lt;i&gt;Closing&lt;/i&gt;").contains("18 Dec 2026, 10:30 AM IST");
+
+		this.sender.sendStaffInvite("s@theja.in", "Sam", StaffRole.SUPPORT, "Priya", "https://admin.example.com").block();
+		assertRendered("s@theja.in", "You're invited to Theja Admin");
+		assertThat(html(last())).contains("https://admin.example.com").contains("Hi Sam,").contains("Priya added you to Theja Admin as <b>Support</b>")
+			.contains("Sign in to Theja Admin").contains("authenticator app");
+	}
+
+	@Test
+	void consoleRolesGetTheConsoleLinkAndOthersTheDownloadLink() throws Exception {
+		for (BusinessRole role : List.of(BusinessRole.OWNER, BusinessRole.ADMIN, BusinessRole.BILLING)) {
+			this.sender.sendBusinessInvite("m@example.com", "Acme", "Ravi", role, List.of(), "tok-" + role, WHEN).block();
+			assertRendered("m@example.com", "Ravi invited you to Acme on Dual App");
+			assertThat(html(last())).contains("href=\"https://console.example.com/invite/tok-" + role + "\"")
+				.contains("Open the invite").doesNotContain("Install Dual App").doesNotContain("download?invite");
+		}
+		// A plain member, and a member who only manages a workspace: the app.
+		for (List<String> workspaces : List.of(List.<String>of(), List.of("Client A"))) {
+			this.sender.sendBusinessInvite("m@example.com", "Acme", "Ravi", null, workspaces, "tok-app", WHEN).block();
+			assertRendered("m@example.com", "Ravi invited you to Acme on Dual App");
+			assertThat(html(last())).contains("href=\"https://example.com/download?invite=tok-app\"").contains("Get Dual App")
+				.contains("Install Dual App").doesNotContain("/invite/tok-app");
+		}
 	}
 
 	@Test
 	void aMissingValueFailsTheSendAndSendsNothing() {
-		MailProperties noLogo = new MailProperties("Dual App <no-reply@example.com>", null, "s", "p", "t", "o", "d", "v", "r", "c", "w");
+		MailProperties noLogo = new MailProperties("Dual App <no-reply@example.com>", null, "s", "p", "t", "o", "d", "v", "r", "c", "w", "");
 		SmtpEmailSender broken = new SmtpEmailSender(this.mail, noLogo, "", Clock.systemUTC());
 		assertThatThrownBy(() -> broken.sendWelcome("a@example.com", "Ann").block()).isInstanceOf(IllegalStateException.class)
 			.hasMessageContaining("welcome")

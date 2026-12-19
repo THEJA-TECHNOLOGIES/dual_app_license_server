@@ -9,6 +9,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -21,6 +22,7 @@ import app.dual.dual_license_server.common.ProblemDoc;
 import app.dual.dual_license_server.common.web.ClientAddress;
 import app.dual.dual_license_server.common.security.CurrentPrincipal;
 import app.dual.dual_license_server.user.dto.request.DeletionConfirmRequest;
+import app.dual.dual_license_server.user.dto.response.AccountDeletionResponse;
 
 /** Deleting the signed-in account (app or console), confirmed with an emailed code. */
 @RestController
@@ -44,15 +46,18 @@ public class AccountDeletionController {
 	}
 
 	@Operation(summary = "Delete the account", description = "With the emailed code, deletes the account at once: a Business member leaves their Business (workspace linked accounts stay), every device is signed out, Personal linked accounts and sign-in data are removed, and the email can sign up again as a new account. An email confirms it.")
+	@ApiResponse(responseCode = "200", description = "Deleted, but an App Store or Google Play subscription still renews: the user must cancel it in the store (`storeSubscriptionActive: true`).")
 	@ApiResponse(responseCode = "204", description = "Deleted.", content = @Content)
 	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "`/problems/invalid-code`, `/problems/code-expired`, or a missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "409", description = "`/problems/owner-must-transfer`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "429", description = "`/problems/too-many-attempts` (5 wrong codes).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@PostMapping("/v1/me/deletion/confirm")
-	@ResponseStatus(HttpStatus.NO_CONTENT)
-	Mono<Void> confirmAccountDeletion(@AuthenticationPrincipal CurrentPrincipal principal, @Valid @RequestBody DeletionConfirmRequest body) {
-		return this.deletion.confirm(principal.userId(), body.code());
+	Mono<ResponseEntity<AccountDeletionResponse>> confirmAccountDeletion(@AuthenticationPrincipal CurrentPrincipal principal,
+			@Valid @RequestBody DeletionConfirmRequest body) {
+		return this.deletion.confirm(principal.userId(), body.code())
+			.map(storeActive -> storeActive ? ResponseEntity.ok(new AccountDeletionResponse(true))
+					: ResponseEntity.noContent().<AccountDeletionResponse>build());
 	}
 
 }

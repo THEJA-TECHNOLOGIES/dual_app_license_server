@@ -55,7 +55,8 @@ app:
   admin:
     # Local runs use plain http; application-test.yaml and application-prod.yaml set true.
     cookie-secure: false
-  # Limits per plan (also in licenses and /v1/me); -1 means unlimited.
+  # Limits per plan (also in licenses and /v1/me); -1 means unlimited. Only the seed: a plan
+  # missing from the plans collection is inserted at startup; after that the database wins.
   plans:
     free:
       max-devices: 1
@@ -102,6 +103,27 @@ app:
       login-sync: false
       max-workspaces: -1
       max-linked-accounts-per-workspace: -1
+  # Razorpay (desktop, web and every Business plan). The key id is not secret (Checkout gets it);
+  # the key secret and webhook secret come only from APP_RAZORPAY_KEY_SECRET and
+  # APP_RAZORPAY_WEBHOOK_SECRET. All three are required under prod and test.
+  razorpay:
+    key-id: ""
+    key-secret: ""
+    webhook-secret: ""
+    base-url: https://api.razorpay.com
+  # RevenueCat (Personal Plus and Pro bought in the App Store and Google Play). The API v2 secret
+  # key, project id and webhook Authorization value come only from APP_REVENUECAT_SECRET_KEY,
+  # APP_REVENUECAT_PROJECT_ID and APP_REVENUECAT_WEBHOOK_AUTH; all three are required under prod
+  # and test. entitlements: RevenueCat entitlement lookup key -> plan code.
+  revenuecat:
+    secret-key: ""
+    project-id: ""
+    webhook-auth: ""
+    allow-sandbox: false
+    base-url: https://api.revenuecat.com
+    entitlements:
+      "[personal_plus]": plus
+      "[personal_pro]": pro
   # POST /dev/businesses (temporary Business onboarding). Off by default; local runs turn it on
   # with APP_DEV_TOOLS_ENABLED=true in the run configuration. Never true under prod.
   dev-tools:
@@ -116,6 +138,9 @@ app:
       - /v1/auth/**
       - /.well-known/jwks.json
       - /v1/business/invites/*
+      - /v1/plans
+      - /v1/webhooks/razorpay
+      - /v1/webhooks/revenuecat
       # Only served when app.dev-tools.enabled (never under prod).
       - /dev/**
     # Need a token even though they match a public pattern.
@@ -148,6 +173,8 @@ app:
     # The one site (website, Business console, Theja Admin at /admin); staff invites link to
     # <site-url>/admin. Each server's profile file sets its own (APP_MAIL_SITE_URL overrides).
     site-url: http://localhost:3000
+    # Where Business deletion requests are emailed (APP_MAIL_SUPPORT_EMAIL); empty: no email.
+    support-email: ""
   # Theja Admin (/admin/v1): app.admin.allowed-domain (staff email domain) is set by the test
   # and prod profile files (APP_ADMIN_ALLOWED_DOMAIN overrides) and is required there.
   # Browser clients only (mobile and desktop apps don't use CORS). Deployed servers take theirs from

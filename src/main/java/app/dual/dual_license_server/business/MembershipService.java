@@ -86,16 +86,18 @@ public class MembershipService {
 		return expiredToken
 			.then(this.invites.findByEmailHashAndUsedAtIsNullAndExpiresAtAfterOrderByCreatedAtDesc(emailHash, now).next())
 			.flatMap(invite -> this.businesses.findById(invite.businessId())
-				.flatMap(business -> (business.status() == Business.Status.SUSPENDED)
-						? Mono.error(new ApiException(ErrorCode.BUSINESS_SUSPENDED))
-						: Mono.just(new Join(invite, business))));
+				.flatMap(business -> switch (business.status()) {
+					case DELETED -> Mono.<Join>error(new ApiException(ErrorCode.BUSINESS_DELETED));
+					case SUSPENDED -> Mono.<Join>error(new ApiException(ErrorCode.BUSINESS_SUSPENDED));
+					default -> Mono.just(new Join(invite, business));
+				}));
 	}
 
 	/** The user as a member of the joining Business (not saved). */
 	public static User asMember(User user, Join join) {
 		return user.withEdition(User.Edition.BUSINESS)
 			.withBusinessId(join.business().id())
-			.withPlanCode(join.business().planCode());
+			.withPlanCode(BusinessService.effectivePlanCode(join.business()));
 	}
 
 	/**
@@ -274,6 +276,9 @@ public class MembershipService {
 	}
 
 	private static Mono<Void> refusal(Business business, BusinessMember member) {
+		if (business.status() == Business.Status.DELETED) {
+			return Mono.error(new ApiException(ErrorCode.BUSINESS_DELETED));
+		}
 		if (business.status() == Business.Status.SUSPENDED) {
 			return Mono.error(withReason(new ApiException(ErrorCode.BUSINESS_SUSPENDED), business.suspendedReason()));
 		}

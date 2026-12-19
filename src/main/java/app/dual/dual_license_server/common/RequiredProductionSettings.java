@@ -32,7 +32,13 @@ public class RequiredProductionSettings implements EnvironmentPostProcessor, Ord
 			new Setting("app.admin.allowed-domain", "APP_ADMIN_ALLOWED_DOMAIN"),
 			new Setting("app.mail.from", "APP_MAIL_FROM"),
 			new Setting("app.mail.site-url", "APP_MAIL_SITE_URL"),
-			new Setting("spring.mail.host", "SPRING_MAIL_HOST"));
+			new Setting("spring.mail.host", "SPRING_MAIL_HOST"),
+			new Setting("app.razorpay.key-id", "APP_RAZORPAY_KEY_ID"),
+			new Setting("app.razorpay.key-secret", "APP_RAZORPAY_KEY_SECRET"),
+			new Setting("app.razorpay.webhook-secret", "APP_RAZORPAY_WEBHOOK_SECRET"),
+			new Setting("app.revenuecat.secret-key", "APP_REVENUECAT_SECRET_KEY"),
+			new Setting("app.revenuecat.project-id", "APP_REVENUECAT_PROJECT_ID"),
+			new Setting("app.revenuecat.webhook-auth", "APP_REVENUECAT_WEBHOOK_AUTH"));
 
 	@Override
 	public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {

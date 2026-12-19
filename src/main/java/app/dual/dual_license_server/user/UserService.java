@@ -13,9 +13,9 @@ import org.springframework.transaction.reactive.TransactionalEventPublisher;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.business.MembershipService;
 import app.dual.dual_license_server.common.Ids;
-import app.dual.dual_license_server.common.PlanProperties;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.user.dto.response.MeResponse;
@@ -39,7 +39,7 @@ public class UserService {
 
 	private final UserMapper mapper;
 
-	private final PlanProperties plans;
+	private final PlanCatalog plans;
 
 	private final MembershipService memberships;
 

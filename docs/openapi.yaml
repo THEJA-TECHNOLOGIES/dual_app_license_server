@@ -631,6 +631,13 @@ paths:
           - GRACE
           - RESTRICTED
           - SUSPENDED
+          - DELETED
+      - description: "`true`: only Businesses whose Owner asked for deletion."
+        in: query
+        name: deletionRequested
+        required: false
+        schema:
+          type: boolean
       - description: "Page, from 0."
         in: query
         name: page
@@ -726,6 +733,59 @@ paths:
       tags:
       - Theja Admin
   /admin/v1/businesses/{id}:
+    delete:
+      description: "Removes every member (devices wiped and signed out), invites,\
+        \ workspaces and their linked accounts, and keeps the Business as a DELETED\
+        \ tombstone (read-only; invoice and tax fields kept). `confirmName` must be\
+        \ the Business name. Safe to call again after a failure part-way. OWNER, with\
+        \ step-up. Audited `business.delete`."
+      operationId: deleteAdminBusiness
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminDeleteBusinessRequest"
+        required: true
+      responses:
+        "204":
+          description: Deleted.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body or `confirmName` not the Business name\
+            \ (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/step-up-required`, or a missing or invalid admin\
+            \ access token (`about:blank`)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-not-found` (also when already deleted).'
+      security:
+      - bearer-jwt: []
+      summary: Delete a Business (Theja Admin)
+      tags:
+      - Theja Admin
     get:
       description: "Profile (contact phone masked), Owner or pending Owner invite,\
         \ plan, seats, limits (plan, override, effective), policy, status and counts.\
@@ -3403,6 +3463,51 @@ paths:
       summary: Export audit events as CSV
       tags:
       - Audit
+  /v1/business/deletion-request:
+    post:
+      description: "Owner only. Records the request (shown as `deletionRequestedAt`),\
+        \ audits `business.deletion-request` and emails Theja support. Theja deletes\
+        \ the Business; nothing is removed yet."
+      operationId: requestBusinessDeletion
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeletionRequest"
+        required: true
+      responses:
+        "204":
+          description: Requested.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid body, with field errors (`about:blank`): `reason`\
+            \ 5 to 500 characters."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-role-required`.'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/deletion-already-requested`.'
+      security:
+      - bearer-jwt: []
+      summary: Ask for the Business to be deleted
+      tags:
+      - Business
   /v1/business/invites:
     post:
       description: Owner or Admin; ADMIN and BILLING only by the Owner. Personal emails
@@ -5776,6 +5881,23 @@ components:
         createdAt:
           type: string
           format: date-time
+        deletedAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+          description: When Theja deleted it (status DELETED).
+        deletionRequestReason:
+          type:
+          - string
+          - "null"
+          description: The Owner's reason for asking.
+        deletionRequestedAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+          description: When the Owner asked for deletion.
         gstin:
           type:
           - string
@@ -5813,6 +5935,7 @@ components:
           - GRACE
           - RESTRICTED
           - SUSPENDED
+          - DELETED
         suspendedReason:
           type:
           - string
@@ -5888,6 +6011,18 @@ components:
         createdAt:
           type: string
           format: date-time
+        deletedAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+          description: When Theja deleted it (status DELETED).
+        deletionRequestedAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+          description: When the Owner asked for deletion.
         id:
           type: string
         linkedAccounts:
@@ -5916,6 +6051,7 @@ components:
           - GRACE
           - RESTRICTED
           - SUSPENDED
+          - DELETED
         workspaces:
           type: integer
           format: int64
@@ -5939,6 +6075,30 @@ components:
             is null until billing exists.
         personal:
           $ref: "#/components/schemas/Edition"
+    AdminDeleteBusinessRequest:
+      type: object
+      description: "Why (5 to 500 characters), a current authenticator code (step-up)\
+        \ and the Business name typed again."
+      properties:
+        confirmName:
+          type: string
+          description: Must equal the Business name.
+          example: Acme Digital
+          maxLength: 200
+          minLength: 0
+        reason:
+          type: string
+          example: Owner asked on ticket 4821
+          maxLength: 500
+          minLength: 5
+        totpCode:
+          type: string
+          example: "492039"
+          maxLength: 10
+          minLength: 0
+      required:
+      - confirmName
+      - reason
     AdminDeviceResponse:
       type: object
       description: "A device of a user, signed out (`revokedAt`) or not, with its\
@@ -6732,6 +6892,13 @@ components:
           - string
           - "null"
           example: IN
+        deletionRequestedAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+          description: When the Owner asked for the Business to be deleted; null when
+            not asked.
         gstin:
           type:
           - string
@@ -6782,6 +6949,7 @@ components:
           - GRACE
           - RESTRICTED
           - SUSPENDED
+          - DELETED
           example: ACTIVE
         teamSize:
           type:
@@ -7187,6 +7355,7 @@ components:
           - GRACE
           - RESTRICTED
           - SUSPENDED
+          - DELETED
           example: ACTIVE
     BusinessUpdate:
       type: object
@@ -7337,6 +7506,18 @@ components:
           minLength: 0
       required:
       - code
+    DeletionRequest:
+      type: object
+      description: Why the Business should be deleted (5 to 500 characters); sent
+        to Theja support.
+      properties:
+        reason:
+          type: string
+          example: We are closing the company
+          maxLength: 500
+          minLength: 5
+      required:
+      - reason
     Device:
       type: object
       description: An active device of the user.
@@ -8427,6 +8608,7 @@ components:
           - GRACE
           - RESTRICTED
           - SUSPENDED
+          - DELETED
     SearchDeviceHit:
       type: object
       description: A device and its user.

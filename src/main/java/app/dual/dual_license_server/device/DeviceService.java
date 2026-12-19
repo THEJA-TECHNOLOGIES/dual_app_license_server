@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.business.MembershipService;
 import app.dual.dual_license_server.common.Ids;
@@ -37,7 +38,7 @@ public class DeviceService {
 
 	private final DeviceRepository devices;
 
-	private final PlanProperties plans;
+	private final PlanCatalog plans;
 
 	private final TokenService tokens;
 

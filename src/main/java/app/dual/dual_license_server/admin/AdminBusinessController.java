@@ -13,6 +13,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -28,6 +29,7 @@ import reactor.core.publisher.Mono;
 import app.dual.dual_license_server.admin.dto.request.AdminLimitsRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminOnboardBusinessRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminPlanRequest;
+import app.dual.dual_license_server.admin.dto.request.AdminDeleteBusinessRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminReasonRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminResendOwnerInviteRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminTransferOwnerRequest;
@@ -62,9 +64,10 @@ public class AdminBusinessController {
 			@Parameter(description = "Name prefix or Business id.") @RequestParam(required = false) String q,
 			@Parameter(description = "Plan code, e.g. `business-plus`.") @RequestParam(required = false) String plan,
 			@RequestParam(required = false) Business.Status status,
+			@Parameter(description = "`true`: only Businesses whose Owner asked for deletion.") @RequestParam(required = false) Boolean deletionRequested,
 			@Parameter(description = "Page, from 0.") @RequestParam(defaultValue = "0") int page,
 			@Parameter(description = "Page size, 1 to 100.") @RequestParam(defaultValue = "50") int size) {
-		return this.businesses.list(principal, q, plan, status, page, size);
+		return this.businesses.list(principal, q, plan, status, deletionRequested, page, size);
 	}
 
 	@Operation(summary = "Onboard a Business (Theja Admin)", description = "Creates an ACTIVE Business and emails its Owner an invite (7 days). The invite link is never returned. OWNER, SUPPORT. Audited `business.onboard`.")
@@ -166,6 +169,20 @@ public class AdminBusinessController {
 	Mono<AdminBusinessDetailResponse> changeAdminBusinessLimits(@AuthenticationPrincipal StaffPrincipal principal, @PathVariable String id,
 			@Valid @RequestBody AdminLimitsRequest body) {
 		return this.businesses.changeLimits(principal, id, body);
+	}
+
+	@Operation(summary = "Delete a Business (Theja Admin)", description = "Removes every member (devices wiped and signed out), invites, workspaces and their linked accounts, and keeps the Business as a DELETED tombstone (read-only; invoice and tax fields kept). `confirmName` must be the Business name. Safe to call again after a failure part-way. OWNER, with step-up. Audited `business.delete`.")
+	@ApiResponse(responseCode = "204", description = "Deleted.", content = @Content)
+	@ApiResponse(responseCode = "400", description = "Invalid request body or `confirmName` not the Business name (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "`/problems/step-up-required`, or a missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/business-not-found` (also when already deleted).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@DeleteMapping("/{id}")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	Mono<Void> deleteAdminBusiness(@AuthenticationPrincipal StaffPrincipal principal, @PathVariable String id,
+			@Valid @RequestBody AdminDeleteBusinessRequest body) {
+		return this.businesses.delete(principal, id, body.reason(), body.totpCode(), body.confirmName());
 	}
 
 	@Operation(summary = "Suspend a Business (Theja Admin)", description = "Its members can't sign in, refresh or use their tokens (403). Devices are not signed out or wiped. OWNER, SUPPORT. Audited `business.suspend`.")
