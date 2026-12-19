@@ -13,6 +13,7 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.auth.dto.request.ConsoleTotpRequest;
 import app.dual.dual_license_server.auth.dto.request.EmailVerifyRequest;
 import app.dual.dual_license_server.auth.dto.request.IdTokenRequest;
 import app.dual.dual_license_server.auth.dto.request.SocialSignUpRequest;
@@ -54,6 +55,8 @@ public class AuthService {
 
 	private final RateLimiter rateLimiter;
 
+	private final ConsoleTwoStepService consoleTwoStep;
+
 	private final ReactiveMongoTemplate mongo;
 
 	private final Clock clock;
@@ -91,10 +94,10 @@ public class AuthService {
 							.then(this.users.findAndLink(identity)
 								.switchIfEmpty(Mono.defer(() -> this.users.create(identity,
 										UserService.requireDisplayName(request.displayName()), request.inviteToken()))));
-						return startSession(joined, web, request.inviteToken());
+						return consoleSession(joined, web, request.inviteToken());
 					}
 					return this.memberships.consoleCheck(verified.email())
-						.then(startSession(this.users.findAndLink(identity), web, null));
+						.then(consoleSession(this.users.findAndLink(identity), web, null));
 				}
 				Mono<User> user = this.users.findAndLink(identity)
 					.switchIfEmpty(Mono.defer(() -> verified.maySignUp()
@@ -188,6 +191,19 @@ public class AuthService {
 	private Mono<SignInResponse> startSession(Mono<User> user, DeviceInfo device, String inviteToken) {
 		return user.flatMap(found -> found.isActive() ? Mono.just(found) : this.memberships.rejoin(found, inviteToken))
 			.flatMap(active -> this.sessions.signIn(active, device));
+	}
+
+	/** Console sign-in: with 2-step on, a pending token for {@link #completeConsoleTotp} instead of tokens. */
+	private Mono<SignInResponse> consoleSession(Mono<User> user, DeviceInfo device, String inviteToken) {
+		return user.flatMap(found -> Boolean.TRUE.equals(found.consoleTotpEnabled())
+				? this.consoleTwoStep.start(found, device, inviteToken).map(SignInResponse::totpRequired)
+				: startSession(Mono.just(found), device, inviteToken));
+	}
+
+	/** {@code POST /v1/auth/console/totp}: the authenticator code for a console sign-in with 2-step on. */
+	public Mono<SignInResponse> completeConsoleTotp(ConsoleTotpRequest request, String clientIp) {
+		return limit(SignInBudget.CODE_CHECK, clientIp).then(this.consoleTwoStep.verify(request.pendingToken(), request.code()))
+			.flatMap(pending -> startSession(this.users.findById(pending.userId()), pending.device(), pending.inviteToken()));
 	}
 
 	/** Platform WEB is only for the console: an app sign-in sending it is 400. */

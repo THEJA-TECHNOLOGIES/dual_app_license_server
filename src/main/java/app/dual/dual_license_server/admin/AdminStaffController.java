@@ -43,7 +43,7 @@ public class AdminStaffController {
 	@Operation(summary = "List staff (Theja Admin)", description = "Oldest first, including invited and disabled staff. OWNER.")
 	@ApiResponse(responseCode = "200", description = "The staff.")
 	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER) or `/problems/admin-ip-not-allowed`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)
 	@GetMapping
 	Mono<List<StaffResponse>> listStaff(@AuthenticationPrincipal StaffPrincipal principal) {
@@ -54,7 +54,7 @@ public class AdminStaffController {
 	@ApiResponse(responseCode = "201", description = "The invited staff member.")
 	@ApiResponse(responseCode = "400", description = "Invalid request (`about:blank`, with `errors` per field), e.g. an email outside the allowed domain or a missing `reason`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER) or `/problems/admin-ip-not-allowed`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "409", description = "`/problems/email-in-use`: already staff.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)
 	@PostMapping
@@ -67,7 +67,7 @@ public class AdminStaffController {
 	@ApiResponse(responseCode = "200", description = "The staff member.")
 	@ApiResponse(responseCode = "400", description = "Invalid request (`about:blank`, with `errors` per field), e.g. a missing or short `reason`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "`/problems/step-up-required`, or a missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER) or `/problems/admin-ip-not-allowed`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "404", description = "`/problems/staff-not-found`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "409", description = "`/problems/last-owner` (the last active Owner) or `/problems/self-change-not-allowed`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)
@@ -81,7 +81,7 @@ public class AdminStaffController {
 	@ApiResponse(responseCode = "204", description = "Removed.")
 	@ApiResponse(responseCode = "400", description = "Invalid request (`about:blank`, with `errors` per field), e.g. a missing or short `reason`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "`/problems/step-up-required`, or a missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER) or `/problems/admin-ip-not-allowed`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "404", description = "`/problems/staff-not-found`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "409", description = "`/problems/last-owner` or `/problems/self-change-not-allowed`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)

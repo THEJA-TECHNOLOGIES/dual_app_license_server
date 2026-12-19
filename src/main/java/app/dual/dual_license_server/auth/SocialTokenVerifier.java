@@ -41,11 +41,6 @@ public class SocialTokenVerifier {
 		});
 	}
 
-	/** A verified Google ID token of the Theja Admin web client; the caller checks the domain. */
-	public Mono<Jwt> decodeAdminGoogle(String idToken) {
-		return decode(this.decoders.adminGoogle(), idToken);
-	}
-
 	private static Mono<Jwt> decode(ReactiveJwtDecoder decoder, String token) {
 		return decoder.decode(token)
 			.onErrorMap(JwtException.class, _ -> invalidIdToken())

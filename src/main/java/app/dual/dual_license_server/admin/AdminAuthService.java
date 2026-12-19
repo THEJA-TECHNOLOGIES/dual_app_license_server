@@ -12,28 +12,27 @@ import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
-import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
-import app.dual.dual_license_server.admin.dto.response.AdminGoogleSignInResponse;
+import app.dual.dual_license_server.admin.dto.response.AdminPendingSignInResponse;
 import app.dual.dual_license_server.admin.dto.response.AdminSessionResponse;
 import app.dual.dual_license_server.admin.mapper.AdminMapper;
 import app.dual.dual_license_server.auth.EmailCodeService;
 import app.dual.dual_license_server.auth.SignInBudget;
-import app.dual.dual_license_server.auth.SocialTokenVerifier;
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.ratelimit.RateLimiter;
 import app.dual.dual_license_server.common.security.DataCipher;
+import app.dual.dual_license_server.common.security.Totp;
 
 /**
- * Staff sign-in: a Google ID token from the allowed Workspace domain, then a TOTP code (enrolment
- * on the first sign-in); refresh with rotation and logout. Tokens, codes and secrets are never
- * logged; refresh tokens and pending tokens are stored as SHA-256 only.
+ * Staff sign-in: an emailed code (staff emails are in the allowed domain), then a TOTP code
+ * (enrolment on the first sign-in); refresh with rotation and logout. Tokens, codes and secrets
+ * are never logged; refresh tokens and pending tokens are stored as SHA-256 only.
  */
 @Service
 @RequiredArgsConstructor
@@ -49,7 +48,7 @@ public class AdminAuthService {
 
 	private final AdminProperties properties;
 
-	private final SocialTokenVerifier verifier;
+	private final EmailCodeService codes;
 
 	private final StaffRepository staff;
 
@@ -70,29 +69,43 @@ public class AdminAuthService {
 	private final Clock clock;
 
 	/**
-	 * {@code POST /admin/v1/auth/google}: the token's {@code hd} and email domain must be the
-	 * allowed domain and the email verified (else 403 {@code /problems/admin-domain-not-allowed});
-	 * unknown and DISABLED staff get the same 403 {@code /problems/admin-not-staff}.
+	 * {@code POST /admin/v1/auth/email/start}: always completes the same way. A code is sent only
+	 * to an email in the allowed domain that belongs to INVITED or ACTIVE staff, or to the
+	 * bootstrap Owner email while there is no OWNER (which creates the INVITED Owner).
 	 */
-	public Mono<AdminGoogleSignInResponse> google(String idToken, String ip) {
-		SignInBudget budget = SignInBudget.ADMIN_GOOGLE;
+	public Mono<Void> emailStart(String email, String ip) {
+		String normalized = EmailCodeService.normalize(email);
+		Mono<Boolean> eligible = !inAllowedDomain(normalized) ? Mono.just(false)
+				: this.staff.findByEmail(normalized)
+					.switchIfEmpty(Mono.defer(() -> bootstrapOwner(normalized)))
+					.map(member -> member.status() != Staff.Status.DISABLED)
+					.defaultIfEmpty(false);
+		return this.codes.startStaff(normalized, ip, eligible);
+	}
+
+	/**
+	 * {@code POST /admin/v1/auth/email/verify}: a good code (else 401 {@code /problems/invalid-code})
+	 * gives a {@code pendingToken} for the TOTP step: {@code next: TOTP}, or {@code ENROLL} with a
+	 * new secret for INVITED staff. Unknown and DISABLED staff get 403 {@code /problems/admin-not-staff}.
+	 */
+	public Mono<AdminPendingSignInResponse> emailVerify(String email, String code, String ip) {
+		SignInBudget budget = SignInBudget.ADMIN_CODE_CHECK;
 		return this.rateLimiter.check(budget.keyPrefix + ip, budget.perHour, SignInBudget.WINDOW)
-			.then(this.verifier.decodeAdminGoogle(idToken))
-			.flatMap(this::allowedEmail)
-			.flatMap(found -> this.staff.findByEmail(found.email())
-				.switchIfEmpty(Mono.defer(() -> bootstrapOwner(found.email(), found.name()))))
+			.then(this.codes.verifyStaff(email, code))
+			.filter(this::inAllowedDomain)
+			.flatMap(this.staff::findByEmail)
 			.filter(member -> member.status() != Staff.Status.DISABLED)
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.ADMIN_NOT_STAFF)))
 			.flatMap(member -> {
 				if (member.status() == Staff.Status.ACTIVE) {
-					return pending(member).map(token -> new AdminGoogleSignInResponse(token, AdminGoogleSignInResponse.Next.TOTP,
+					return pending(member).map(token -> new AdminPendingSignInResponse(token, AdminPendingSignInResponse.Next.TOTP,
 							null, null));
 				}
 				// INVITED: a new secret each time until they finish, so a half-done enrolment never lingers.
 				String secret = Totp.newSecret();
 				return this.staff.save(member.withTotpSecretEnc(this.cipher.encrypt(secret)).withTotpLastStep(0))
 					.flatMap(this::pending)
-					.map(token -> new AdminGoogleSignInResponse(token, AdminGoogleSignInResponse.Next.ENROLL,
+					.map(token -> new AdminPendingSignInResponse(token, AdminPendingSignInResponse.Next.ENROLL,
 							Totp.otpauthUri(member.email(), secret), secret));
 			});
 	}
@@ -159,23 +172,14 @@ public class AdminAuthService {
 		return this.mongo.updateMulti(query, new Update().set("revokedAt", this.clock.instant()), StaffSession.class).then();
 	}
 
-	private record GoogleStaff(String email, String name) {
-	}
-
-	private Mono<GoogleStaff> allowedEmail(Jwt jwt) {
+	boolean inAllowedDomain(String normalizedEmail) {
 		String domain = (this.properties.allowedDomain() == null) ? ""
 				: this.properties.allowedDomain().trim().toLowerCase(Locale.ROOT);
-		String email = EmailCodeService.normalize(jwt.getClaimAsString("email"));
-		String hd = jwt.getClaimAsString("hd");
-		Object verified = jwt.getClaims().get("email_verified");
-		boolean ok = !domain.isEmpty() && hd != null && hd.toLowerCase(Locale.ROOT).equals(domain)
-				&& email.endsWith("@" + domain) && (Boolean.TRUE.equals(verified) || "true".equals(verified));
-		return ok ? Mono.just(new GoogleStaff(email, jwt.getClaimAsString("name")))
-				: Mono.error(new ApiException(ErrorCode.ADMIN_DOMAIN_NOT_ALLOWED));
+		return !domain.isEmpty() && normalizedEmail.endsWith("@" + domain);
 	}
 
 	/** {@code bootstrap-owner-email} becomes an INVITED OWNER while the staff collection has no OWNER. */
-	private Mono<Staff> bootstrapOwner(String email, String name) {
+	private Mono<Staff> bootstrapOwner(String email) {
 		String bootstrap = this.properties.bootstrapOwnerEmail();
 		if (!StringUtils.hasText(bootstrap) || !EmailCodeService.normalize(bootstrap).equals(email)) {
 			return Mono.empty();
@@ -185,7 +189,7 @@ public class AdminAuthService {
 			.flatMap(_ -> this.staff.insert(Staff.builder()
 				.id(Ids.newId())
 				.email(email)
-				.name(StringUtils.hasText(name) ? name.trim() : email)
+				.name(email)
 				.role(StaffRole.OWNER)
 				.status(Staff.Status.INVITED)
 				.createdAt(this.clock.instant())

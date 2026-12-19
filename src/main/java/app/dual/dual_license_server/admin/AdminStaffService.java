@@ -21,6 +21,7 @@ import app.dual.dual_license_server.auth.EmailCodeService;
 import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
+import app.dual.dual_license_server.notification.MailProperties;
 
 /**
  * Staff management, OWNER only. The last ACTIVE OWNER can't be demoted, disabled or removed, and
@@ -40,6 +41,8 @@ public class AdminStaffService {
 	private final AdminAuthService auth;
 
 	private final AdminProperties properties;
+
+	private final MailProperties mail;
 
 	private final AdminMapper mapper;
 
@@ -76,7 +79,7 @@ public class AdminStaffService {
 				.onErrorMap(DuplicateKeyException.class, _ -> new ApiException(ErrorCode.EMAIL_IN_USE, "This email is already staff."))
 				.flatMap(invited -> record(caller, "staff.invite", invited, request.reason(), Map.of("role", invited.role().name()))
 					.doOnSuccess(_ -> this.events.publishEvent(new StaffInvitedEvent(invited.email(), invited.name(),
-							this.properties.consoleUrl())))
+							this.mail.siteUrl() + "/admin")))
 					.thenReturn(this.mapper.toStaff(invited))));
 	}
 

@@ -29,6 +29,10 @@ public final class CapturingEmailSender implements EmailSender {
 
 	private final Map<String, String> staffInvites = new ConcurrentHashMap<>();
 
+	private final List<String> signedOut = new CopyOnWriteArrayList<>();
+
+	private final List<String> deleted = new CopyOnWriteArrayList<>();
+
 	/** Makes sending a code to {@code email} fail, as an unreachable provider would. */
 	public void failFor(String email) {
 		this.failing.add(email);
@@ -46,19 +50,44 @@ public final class CapturingEmailSender implements EmailSender {
 	}
 
 	@Override
-	public Mono<Void> sendWelcome(String email) {
+	public Mono<Void> sendWelcome(String email, String displayName) {
 		return Mono.fromRunnable(() -> this.welcomed.add(email));
 	}
 
 	@Override
-	public Mono<Void> sendNewDeviceAlert(String email, Platform platform, String model) {
+	public Mono<Void> sendNewDeviceAlert(String email, String displayName, Platform platform, String model, long devicesUsed,
+			int maxDevices, Instant signedInAt) {
 		return Mono.fromRunnable(() -> this.deviceAlerts.add(email));
 	}
 
 	@Override
 	public Mono<Void> sendBusinessInvite(String email, String businessName, String inviterName, BusinessRole role,
-			String token, Instant expiresAt) {
+			List<String> workspaceNames, String token, Instant expiresAt) {
 		return Mono.fromRunnable(() -> this.lastInviteToken.put(email, token));
+	}
+
+	@Override
+	public Mono<Void> sendOwnerInvite(String email, String ownerName, String businessName, String planCode, int seats, String token,
+			Instant expiresAt) {
+		return Mono.fromRunnable(() -> this.lastInviteToken.put(email, token));
+	}
+
+	@Override
+	public Mono<Void> sendSignedOutForSafety(String email, String displayName, Platform platform, String model, Instant revokedAt) {
+		return Mono.fromRunnable(() -> this.signedOut.add(email));
+	}
+
+	@Override
+	public Mono<Void> sendAccountDeleted(String email, String displayName, Instant deletedAt) {
+		return Mono.fromRunnable(() -> this.deleted.add(email));
+	}
+
+	public long signedOutCount(String email) {
+		return this.signedOut.stream().filter(email::equals).count();
+	}
+
+	public long accountDeletedCount(String email) {
+		return this.deleted.stream().filter(email::equals).count();
 	}
 
 	public String lastInviteToken(String email) {

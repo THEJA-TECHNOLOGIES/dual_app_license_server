@@ -30,6 +30,8 @@ class IndexesTests {
 		assertIndex("devices", "userId_installId_unique", true, null);
 		assertIndex("refresh_tokens", "tokenHash_unique", true, null);
 		assertIndex("user_activity_days", "userId_day_unique", true, null);
+		assertIndex("product_events", "userId_type_day_unique", true, null);
+		assertIndex("product_events", "type_day", false, null);
 		assertIndex("business_members", "businessId_userId_unique", true, null);
 		assertIndex("business_members", "userId_unique", true, null);
 		assertIndex("business_invites", "businessId_emailHash_unique", true, null);
@@ -53,15 +55,19 @@ class IndexesTests {
 		assertIndex("staff_sessions", "refreshTokenHash_unique", true, null);
 		assertIndex("staff_sessions", "staffId", false, null);
 		assertIndex("site_failures", "domain_receivedAt", false, null);
+		assertIndex("notes", "targetType_targetId_createdAt", false, null);
+		assertIndex("site_support", "type_unique", true, null);
+		assertIndex("site_support", "domain_unique", true, null);
 	}
 
 	@Test
 	void ttlIndexes() {
 		for (String collection : List.of("refresh_tokens", "otp_codes", "pending_sign_ins", "rate_limits",
-				"sign_up_tokens", "staff_sessions", "staff_pending_sign_ins")) {
+				"sign_up_tokens", "staff_sessions", "staff_pending_sign_ins", "console_totp_pending")) {
 			assertIndex(collection, "expiresAt_ttl", false, 0L);
 		}
 		assertIndex("user_activity_days", "firstSeenAt_ttl", false, 400L * 24 * 60 * 60);
+		assertIndex("product_events", "createdAt_ttl", false, 400L * 24 * 60 * 60);
 		assertIndex("linked_accounts", "deletedAt_ttl", false, 90L * 24 * 60 * 60);
 		assertIndex("site_failures", "receivedAt_ttl", false, 180L * 24 * 60 * 60);
 		assertIndex("business_invites", "expiresAt_ttl", false, 30L * 24 * 60 * 60);

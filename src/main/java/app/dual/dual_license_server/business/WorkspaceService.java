@@ -40,6 +40,8 @@ import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.linkedaccount.LinkedAccount;
 import app.dual.dual_license_server.linkedaccount.LinkedAccountRepository;
+import app.dual.dual_license_server.user.ProductEvent;
+import app.dual.dual_license_server.user.ProductEventService;
 import app.dual.dual_license_server.user.User;
 import app.dual.dual_license_server.user.UserRepository;
 
@@ -75,6 +77,8 @@ public class WorkspaceService {
 	private final ReactiveMongoTemplate mongo;
 
 	private final TransactionalOperator transactional;
+
+	private final ProductEventService productEvents;
 
 	private final AuditService audit;
 
@@ -138,7 +142,7 @@ public class WorkspaceService {
 				.build();
 			Mono<Optional<BusinessMember>> manager = (request.managerUserId() == null) ? Mono.just(Optional.empty())
 					: assignable(b.id(), request.managerUserId()).map(Optional::of);
-			return nameFree(b.id(), name, null).then(withinWorkspaceLimit(b))
+			return nameFree(b.id(), name, null).then(withinWorkspaceLimit(b, userId))
 				.then(manager)
 				.flatMap(found -> this.transactional.transactional(this.workspaces.insert(workspace)
 					.then(found.map(m -> grant(workspace, m.userId(), WorkspaceRole.MANAGER, userId, now)).orElse(Mono.empty())))
@@ -226,7 +230,7 @@ public class WorkspaceService {
 				return Mono.error(new ApiException(ErrorCode.RESTORE_WINDOW_PASSED));
 			}
 			return nameFree(workspace.businessId(), workspace.name(), workspace.id())
-				.then(withinWorkspaceLimit(found.getT1().business()))
+				.then(withinWorkspaceLimit(found.getT1().business(), userId))
 				.then(this.workspaces.save(workspace.withArchivedAt(null).withUpdatedAt(now)))
 				.then(touchWorkspace(workspace, now))
 				.then(audit(found.getT1(), "workspace.restore", workspace, null));
@@ -484,15 +488,17 @@ public class WorkspaceService {
 	}
 
 	/** 409 {@code /problems/plan-limit} (with {@code limit}) when the non-archived workspaces fill the limit. */
-	private Mono<Void> withinWorkspaceLimit(Business b) {
+	private Mono<Void> withinWorkspaceLimit(Business b, String userId) {
 		int limit = this.business.limits(b).workspaces();
 		if (limit == PlanProperties.UNLIMITED) {
 			return Mono.empty();
 		}
 		return this.workspaces.countByBusinessIdAndArchivedAtIsNull(b.id())
-			.flatMap(count -> (count >= limit) ? Mono.error(new ApiException(ErrorCode.PLAN_LIMIT,
+			.flatMap(count -> (count >= limit)
+					? this.productEvents.limitHit(userId, ProductEvent.Type.PLAN_LIMIT_HIT, "WORKSPACES", null)
+						.then(Mono.error(new ApiException(ErrorCode.PLAN_LIMIT,
 					"Your plan allows " + limit + " workspace(s). Archive one or upgrade to add another.")
-				.with("limit", limit)) : Mono.empty());
+				.with("limit", limit))) : Mono.empty());
 	}
 
 	private Mono<Void> audit(Caller caller, String action, Workspace workspace, Map<String, Object> details) {

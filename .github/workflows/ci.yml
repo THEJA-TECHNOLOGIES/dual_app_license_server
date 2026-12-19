@@ -11,7 +11,7 @@ jobs:
   build:
     name: Build jar and image
     runs-on: ubuntu-latest
-    environment: production
+    # No environment: the build never gets production secrets.
 
     steps:
       - uses: actions/checkout@v7
@@ -23,19 +23,10 @@ jobs:
           distribution: "temurin"
           cache: maven
 
-      # Secrets the build needs go in as -D<spring.property>. Add new ones the same way.
-      # Tests still use Testcontainers MongoDB (@ServiceConnection overrides the URI),
-      # so the build never writes to the real database.
-      # Secrets go through env and are quoted as "$VAR", so values with quotes or other
-      # shell characters (the signing key is JSON) arrive intact and are never run as code.
+      # The build needs no secrets: tests use Testcontainers MongoDB and a signing key they
+      # generate themselves. Production secrets are given only to the container at docker run.
       - name: Build with Maven
-        env:
-          MONGODB_URI: ${{ secrets.MONGODB_URI }}
-          JWT_SIGNING_KEY: ${{ secrets.JWT_SIGNING_KEY }}
-        run: >
-          ./mvnw -B package
-          -Dspring.mongodb.uri="$MONGODB_URI"
-          -Dapp.jwt.signing-key="$JWT_SIGNING_KEY"
+        run: ./mvnw -B package
 
       # The image holds no secrets; pass them with `docker run -e ...` where it runs.
       - name: Build Docker image

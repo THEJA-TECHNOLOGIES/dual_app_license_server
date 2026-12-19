@@ -26,4 +26,4 @@
 ## 7. Docs and tests
 - [x] 7.1 Tests written
 - [x] 7.2 docs/design.md, CLAUDE.md
-- [ ] 7.3 Run the tests; regenerate docs/openapi.yaml (OpenApiDocTests) and the full suite
+- [x] 7.3 Run the tests; regenerate docs/openapi.yaml (OpenApiDocTests) and the full suite

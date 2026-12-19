@@ -28,12 +28,15 @@ public record User(@Id String id,
 		@Indexed(name = "email_unique_when_present", unique = true,
 				partialFilter = "{ 'email': { '$type': 2 } }") String email,
 		Status status, String planCode, Instant createdAt, Instant lastSignInAt, String displayName,
-		Edition edition, String businessId) {
+		Edition edition, String businessId, Instant deletedAt, String consoleTotpSecretEnc, Boolean consoleTotpEnabled,
+		Long consoleTotpLastStep) {
 
 	public static final String DEFAULT_PLAN = "free";
 
 	public enum Status {
-		ACTIVE, DISABLED
+		ACTIVE, DISABLED,
+		/** Account deleted: a tombstone without personal fields, kept for counts. */
+		DELETED
 	}
 
 	public enum Edition {

@@ -49,6 +49,15 @@ public class EmailCodeService {
 
 	static final int CODE_SENDS_PER_IP_PER_HOUR = 100;
 
+	/**
+	 * Theja Admin staff codes are stored and HMAC-bound under this prefix plus the email, so a staff
+	 * code never works on {@code /v1} and a user code never works for staff.
+	 */
+	static final String STAFF = "staff:";
+
+	/** Account deletion codes, kept apart from sign-in codes the same way. */
+	static final String DELETE = "delete:";
+
 	private static final SecureRandom RANDOM = new SecureRandom();
 
 	private final OtpCodeRepository codes;
@@ -136,8 +145,63 @@ public class EmailCodeService {
 	 * before it is deleted; if it throws, that is the error and the code stays usable.
 	 */
 	public Mono<VerifiedEmail> verify(String email, String code, Consumer<SignInIntent> beforeUse) {
+		return verify("", email, code, beforeUse);
+	}
+
+	/**
+	 * Theja Admin staff: sends a code (same limits, storage, pepper and email as users, under
+	 * {@link #STAFF}) only when {@code eligible} is true; always completes empty, so the answer
+	 * never shows who is staff. A failed send is only logged, for the same reason.
+	 */
+	public Mono<Void> startStaff(String email, String clientIp, Mono<Boolean> eligible) {
 		String normalized = normalize(email);
-		String emailKey = Hashes.sha256(normalized);
+		String emailKey = Hashes.sha256(STAFF + normalized);
+		return this.rateLimiter.check("staff-code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
+			.then(this.rateLimiter.check("staff-code-email:" + emailKey, 5, Duration.ofHours(1)))
+			.then(eligible)
+			.filter(Boolean::booleanValue)
+			.flatMap(_ -> {
+				String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
+				OtpCode otp = new OtpCode(emailKey, hmac(STAFF + normalized, code), 0, this.clock.instant().plus(CODE_TTL),
+						SignInIntent.SIGN_IN);
+				return this.codes.save(otp).then(send(normalized, code, emailKey)).onErrorResume(
+						error -> ApiException.is(error, ErrorCode.EMAIL_UNAVAILABLE), _ -> Mono.empty());
+			});
+	}
+
+	/**
+	 * Account deletion: sends a code for the signed-in user's email under {@link #DELETE} (same
+	 * lifetime, tries and limits as sign-in codes); a failed send is 503
+	 * {@code /problems/email-unavailable}.
+	 */
+	public Mono<Void> startDeletion(String email, String clientIp) {
+		String normalized = normalize(email);
+		String emailKey = Hashes.sha256(DELETE + normalized);
+		return this.rateLimiter.check("delete-code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
+			.then(this.rateLimiter.check("delete-code-email:" + emailKey, 5, Duration.ofHours(1)))
+			.then(Mono.defer(() -> {
+				String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
+				OtpCode otp = new OtpCode(emailKey, hmac(DELETE + normalized, code), 0, this.clock.instant().plus(CODE_TTL),
+						SignInIntent.SIGN_IN);
+				return this.codes.save(otp).then(send(normalized, code, emailKey));
+			}));
+	}
+
+	/** Checks an account deletion code like {@link #verify}. */
+	public Mono<Void> verifyDeletion(String email, String code) {
+		return verify(DELETE, email, code, _ -> {
+		}).then();
+	}
+
+	/** Checks a staff code like {@link #verify}; returns the normalized email. */
+	public Mono<String> verifyStaff(String email, String code) {
+		return verify(STAFF, email, code, _ -> {
+		}).map(VerifiedEmail::email);
+	}
+
+	private Mono<VerifiedEmail> verify(String purpose, String email, String code, Consumer<SignInIntent> beforeUse) {
+		String normalized = normalize(email);
+		String emailKey = Hashes.sha256(purpose + normalized);
 		Instant now = this.clock.instant();
 		return this.codes.findById(emailKey).switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_CODE))).flatMap(otp -> {
 			if (!otp.expiresAt().isAfter(now)) {
@@ -146,7 +210,7 @@ public class EmailCodeService {
 			if (otp.attempts() >= MAX_WRONG_ATTEMPTS) {
 				return this.codes.deleteById(emailKey).then(Mono.error(new ApiException(ErrorCode.TOO_MANY_ATTEMPTS)));
 			}
-			String presented = hmac(normalized, code);
+			String presented = hmac(purpose + normalized, code);
 			if (MessageDigest.isEqual(presented.getBytes(StandardCharsets.US_ASCII),
 					otp.codeHash().getBytes(StandardCharsets.US_ASCII))) {
 				beforeUse.accept(otp.intentOrSignIn());

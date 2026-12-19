@@ -1,6 +1,5 @@
 package app.dual.dual_license_server.admin;
 
-import static app.dual.dual_license_server.auth.AuthTestSupport.adminGoogleToken;
 import static app.dual.dual_license_server.auth.AuthTestSupport.device;
 import static app.dual.dual_license_server.auth.AuthTestSupport.googleToken;
 import static app.dual.dual_license_server.auth.AuthTestSupport.randomIp;
@@ -28,19 +27,19 @@ import app.dual.dual_license_server.auth.AuthTestSupport;
 import app.dual.dual_license_server.auth.IdTokenDecoders;
 import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.common.security.DataCipher;
+import app.dual.dual_license_server.common.security.Totp;
 import app.dual.dual_license_server.notification.CapturingEmailSender;
 import app.dual.dual_license_server.notification.EmailSender;
 
 /**
- * Shared setup for the Theja Admin tests: allowed domain {@code theja.in}, admin Google tokens
- * trusted, emails captured, and a clock that moves forward 30 seconds per TOTP code so each code
+ * Shared setup for the Theja Admin tests: allowed domain {@code theja.in}, emails (and so sign-in
+ * codes) captured, and a clock that moves forward 30 seconds per TOTP code so each code
  * falls in a new step.
  */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = { "app.trust-proxy=true",
 		"app.auth.google.client-ids=test-client.apps.googleusercontent.com", "app.auth.apple.audiences=app.dual.test",
-		"app.dev-tools.enabled=true", "app.admin.allowed-domain=theja.in",
-		"app.admin.google-client-ids=" + AuthTestSupport.ADMIN_CLIENT_ID, "app.admin.bootstrap-owner-email=boss@theja.in",
-		"app.admin.console-url=https://admin.theja.in" })
+		"app.dev-tools.enabled=true", "app.admin.allowed-domain=theja.in", "app.admin.bootstrap-owner-email=boss@theja.in",
+		"app.mail.site-url=https://dualapp.theja.in" })
 @AutoConfigureWebTestClient
 @Import(TestcontainersConfiguration.class)
 abstract class AdminTestBase {
@@ -120,14 +119,31 @@ abstract class AdminTestBase {
 		return Totp.code(secret, Totp.step(CLOCK.instant()));
 	}
 
-	WebTestClient.ResponseSpec googleStep(String idToken) {
-		return this.client.post().uri("/admin/v1/auth/google").header("X-Forwarded-For", randomIp())
-			.bodyValue(Map.of("idToken", idToken)).exchange();
+	WebTestClient.ResponseSpec emailStart(String email) {
+		return this.client.post().uri("/admin/v1/auth/email/start").header("X-Forwarded-For", randomIp())
+			.bodyValue(Map.of("email", email)).exchange();
+	}
+
+	WebTestClient.ResponseSpec emailVerify(String email, String code) {
+		return this.client.post().uri("/admin/v1/auth/email/verify").header("X-Forwarded-For", randomIp())
+			.bodyValue(Map.of("email", email, "code", code)).exchange();
+	}
+
+	/** Asks for a code and returns it (null when none was sent). */
+	String emailCode(String email) {
+		String before = sender().lastCode(email);
+		emailStart(email).expectStatus().isAccepted();
+		String after = sender().lastCode(email);
+		return (after == null || after.equals(before)) ? null : after;
+	}
+
+	/** The email step: code requested and verified; returns the response body. */
+	String emailStep(String email) {
+		return emailVerify(email, emailCode(email)).expectStatus().isOk().expectBody(String.class).returnResult().getResponseBody();
 	}
 
 	String pendingToken(String email) {
-		return JsonPath.read(googleStep(adminGoogleToken(email, "theja.in", true)).expectStatus().isOk().expectBody(String.class)
-			.returnResult().getResponseBody(), "$.pendingToken");
+		return JsonPath.read(emailStep(email), "$.pendingToken");
 	}
 
 	WebTestClient.ResponseSpec totpStep(String pendingToken, String code) {
@@ -157,6 +173,10 @@ abstract class AdminTestBase {
 
 	WebTestClient.ResponseSpec post(String uri, Signed s, Object body) {
 		return this.client.post().uri(uri).headers(h -> h.setBearerAuth(s.access())).bodyValue(body).exchange();
+	}
+
+	WebTestClient.ResponseSpec put(String uri, Signed s, Object body) {
+		return this.client.put().uri(uri).headers(h -> h.setBearerAuth(s.access())).bodyValue(body).exchange();
 	}
 
 	WebTestClient.ResponseSpec patch(String uri, Signed s, Object body) {

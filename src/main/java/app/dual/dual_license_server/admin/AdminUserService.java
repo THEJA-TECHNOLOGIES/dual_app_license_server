@@ -44,6 +44,9 @@ import app.dual.dual_license_server.device.DeviceService;
 import app.dual.dual_license_server.license.License;
 import app.dual.dual_license_server.linkedaccount.LinkedAccount;
 import app.dual.dual_license_server.linkedaccount.LinkedAccountRepository;
+import app.dual.dual_license_server.auth.ConsoleTwoStepService;
+import app.dual.dual_license_server.business.BusinessService;
+import app.dual.dual_license_server.user.AccountDeletionService;
 import app.dual.dual_license_server.user.Identity;
 import app.dual.dual_license_server.user.User;
 import app.dual.dual_license_server.user.UserActivityDay;
@@ -86,6 +89,8 @@ public class AdminUserService {
 	private final RateLimiter rateLimiter;
 
 	private final ReactiveMongoTemplate mongo;
+
+	private final AccountDeletionService deletion;
 
 	/** {@code GET /admin/v1/search}: {@code q} of at least 2 characters, else 400. */
 	public Mono<SearchResponse> search(StaffPrincipal principal, String q) {
@@ -273,6 +278,14 @@ public class AdminUserService {
 				.flatMap(user -> this.devices.revokeAppDevices(userId).then(record(caller, "user.sign-out-all", user, reason, null))));
 	}
 
+	/** {@code POST /admin/v1/users/{id}/console-2fa/reset} (OWNER, SUPPORT): removes console 2-step; audited. */
+	public Mono<Void> resetConsoleTwoStep(StaffPrincipal principal, String userId, String reason) {
+		return this.access.caller(principal, StaffRole.OWNER, StaffRole.SUPPORT)
+			.flatMap(caller -> user(userId)
+				.flatMap(user -> this.mongo.save(ConsoleTwoStepService.clear(user))
+					.then(record(caller, "user.console-2fa-reset", user, reason, null))));
+	}
+
 	/** {@code DELETE /admin/v1/users/{id}/devices/{deviceId}} (OWNER, SUPPORT): revokes one active device; else 404. */
 	public Mono<Void> removeDevice(StaffPrincipal principal, String userId, String deviceId, String reason) {
 		return this.access.caller(principal, StaffRole.OWNER, StaffRole.SUPPORT)
@@ -284,6 +297,29 @@ public class AdminUserService {
 						.onErrorMap(error -> ApiException.is(error, ErrorCode.DEVICE_NOT_FOUND),
 								_ -> new ApiException(ErrorCode.DEVICE_NOT_FOUND, "No such device on this account."))
 						.then(record(caller, "user.device-remove", user, reason, Map.of("device", deviceLabel(device)))))));
+	}
+
+	/**
+	 * {@code DELETE /admin/v1/users/{id}} (OWNER, step-up): the same deletion as the user's own
+	 * (a Business Owner is 409 {@code /problems/owner-must-transfer}). Audited {@code user.delete}
+	 * with the email masked; a deleted user is 404.
+	 */
+	public Mono<Void> delete(StaffPrincipal principal, String userId, String reason, String totpCode) {
+		return this.access.caller(principal, StaffRole.OWNER)
+			.flatMap(caller -> user(userId)
+				.filter(user -> user.status() != User.Status.DELETED)
+				.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.USER_NOT_FOUND)))
+				.flatMap(user -> this.deletion.ownerCheck(user)
+					.then(this.access.stepUp(caller, totpCode))
+					.flatMap(actor -> this.deletion.delete(user)
+						.then(this.audit.record(actor, StaffAuditService.Entry.builder()
+							.action("user.delete")
+							.targetType("user")
+							.targetId(user.id())
+							.targetLabel((user.email() == null) ? null : BusinessService.mask(user.email()))
+							.businessId(user.businessId())
+							.reason(reason)
+							.build())))));
 	}
 
 	private Mono<User> user(String userId) {

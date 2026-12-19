@@ -17,6 +17,8 @@ public interface AuthMapper {
 	@Mapping(target = "accessTokenExpiresAt", source = "accessToken.expiresAt")
 	@Mapping(target = "refreshToken", source = "refreshToken.value")
 	@Mapping(target = "refreshTokenExpiresAt", source = "refreshToken.expiresAt")
+	@Mapping(target = "next", ignore = true)
+	@Mapping(target = "pendingToken", ignore = true)
 	SignInResponse toResponse(SignInResult result);
 
 	SignInUserResponse toSignInUser(User user);

@@ -32,7 +32,7 @@ public class AdminSearchController {
 	@ApiResponse(responseCode = "200", description = "Results by kind.")
 	@ApiResponse(responseCode = "400", description = "`q` missing or under 2 characters (`about:blank`, with `errors`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: every role) or `/problems/admin-ip-not-allowed`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: every role).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)
 	@GetMapping
 	Mono<SearchResponse> adminSearch(@AuthenticationPrincipal StaffPrincipal principal,

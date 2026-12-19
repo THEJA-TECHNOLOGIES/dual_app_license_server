@@ -7,6 +7,8 @@ import java.time.Instant;
 
 import org.junit.jupiter.api.Test;
 
+import app.dual.dual_license_server.common.security.Totp;
+
 /** RFC 6238 vectors (SHA1, last 6 digits) and identifier masking; no Spring, no database. */
 class TotpTests {
 

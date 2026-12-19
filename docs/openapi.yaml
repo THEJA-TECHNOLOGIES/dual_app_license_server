@@ -25,6 +25,8 @@ tags:
   name: Business
 - description: The signed-in user.
   name: Me
+- description: Product moments the app reports.
+  name: Events
 - description: "What happened in the Business: who did what, to which member, workspace\
     \ or linked account, from which device and IP. Owner and Admin only; the last\
     \ 365 days."
@@ -32,6 +34,10 @@ tags:
 - description: "Reports from the apps, such as websites that fail to load in Dual\
     \ App."
   name: Reports
+- description: "Theja's internal console for staff (not Dual App users). Admin tokens\
+    \ (`aud: admin`) work only under `/admin/v1`; every write needs a `reason` and\
+    \ is audited."
+  name: Theja Admin
 - description: "The user's synced list of logins inside Dual App (label, type, identifier,\
     \ domain, color, order). Never passwords, cookies or chats. Writes: 600 per hour\
     \ per user."
@@ -58,6 +64,2565 @@ paths:
       summary: Public signing keys (JWKS)
       tags:
       - Licenses
+  /admin/v1/analytics/export:
+    get:
+      description: "The same tab and filters as `GET /admin/v1/analytics/{tab}`, one\
+        \ row per number: `section,period,key,value` (metrics have an empty period).\
+        \ Audited `analytics.export`. OWNER only."
+      operationId: adminAnalyticsExport
+      parameters:
+      - description: The tab to export.
+        in: query
+        name: tab
+        required: true
+        schema:
+          type: string
+      - description: First IST day (inclusive); default 29 days before `to`.
+        example: 2026-11-20
+        in: query
+        name: from
+        required: false
+        schema:
+          type: string
+          format: date
+      - description: Last IST day (inclusive); default today.
+        example: 2026-12-19
+        in: query
+        name: to
+        required: false
+        schema:
+          type: string
+          format: date
+      - description: "`day` (default), `week` or `month`."
+        in: query
+        name: groupBy
+        required: false
+        schema:
+          type: string
+      - description: Only this edition (rows without one are Personal).
+        in: query
+        name: edition
+        required: false
+        schema:
+          type: string
+          enum:
+          - PERSONAL
+          - BUSINESS
+      - description: Only users on this plan code (user-based counts).
+        in: query
+        name: plan
+        required: false
+        schema:
+          type: string
+      - description: "Only this platform (activity, devices, events)."
+        in: query
+        name: platform
+        required: false
+        schema:
+          type: string
+          enum:
+          - ANDROID
+          - IOS
+          - MACOS
+          - WINDOWS
+          - WEB
+      responses:
+        "200":
+          content:
+            text/csv:
+              schema:
+                type: string
+          description: CSV file.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Unknown tab, bad `groupBy`, `from` after `to` or a range over\
+            \ 400 days (`about:blank`, with `errors`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER)."
+      security:
+      - bearer-jwt: []
+      summary: Export an analytics tab as CSV (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/analytics/snapshot:
+    post:
+      description: "Records today's totals in `daily_stats` now, marked `partial`\
+        \ (the nightly write replaces it), for testing. Audited `analytics.snapshot`.\
+        \ OWNER only."
+      operationId: adminAnalyticsSnapshot
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminReasonRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsSnapshotResponse"
+          description: The snapshot written.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request (`about:blank`, with `errors` per field),\
+            \ e.g. a missing or short `reason`."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER)."
+      security:
+      - bearer-jwt: []
+      summary: Write today's snapshot now (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/analytics/{tab}:
+    get:
+      description: "Live numbers are counted from stored rows (reused for up to 5\
+        \ minutes); day totals come from the nightly `daily_stats` snapshots (the\
+        \ last one in each period). Range at most 400 days, default the last 30. Filters\
+        \ a figure can't use are listed in `ignoredFilters`. Every role. Tabs: `overview`:\
+        \ totalUsers (latest snapshot), newUsers, dau, wau, mau (distinct users over\
+        \ the 1, 7 and 30 days ending `to`), stickiness (dau/mau), payingUsers, conversionToPaid,\
+        \ mrr (null). `growth`: signUps, cumulativeUsers (snapshots), signUpsByMethod\
+        \ (first identity: EMAIL, GOOGLE, APPLE), newBusinesses, membersJoined, usersDisabled\
+        \ (audit `user.disable` and `member.remove`), usersDeleted. `engagement`:\
+        \ activeUsers (dau, wau, mau at each period's last day), activeDevices (snapshots),\
+        \ inactiveUsers30d (as of the latest snapshot day). `devices`: platformMix\
+        \ and appVersions (snapshots), deviceLimitHits, devicesRemoved. `linked-accounts`:\
+        \ linkedAccounts by type and atLimit (snapshots), averagePerPersonalUser,\
+        \ averagePerWorkspace, planLimitHits. `businesses`: byStatus, seats, workspacesPerBusiness\
+        \ (snapshots); overdueInvoices and businessMrr null. `revenue`: every figure\
+        \ null until billing. `funnel`: users who signed up in the range: signedUp,\
+        \ addedLinkedAccount, hitLimit, openedUpgrade, payingNow (count and percent\
+        \ of signedUp). `retention`: cohorts by sign-up week (always weeks): users,\
+        \ and the share active exactly 1, 7, 30 and 90 days after sign-up (null until\
+        \ that day has come); paid null."
+      operationId: adminAnalytics
+      parameters:
+      - description: "overview, growth, engagement, devices, linked-accounts, businesses,\
+          \ revenue, funnel or retention."
+        in: path
+        name: tab
+        required: true
+        schema:
+          type: string
+      - description: First IST day (inclusive); default 29 days before `to`.
+        example: 2026-11-20
+        in: query
+        name: from
+        required: false
+        schema:
+          type: string
+          format: date
+      - description: Last IST day (inclusive); default today.
+        example: 2026-12-19
+        in: query
+        name: to
+        required: false
+        schema:
+          type: string
+          format: date
+      - description: "`day` (default), `week` or `month`."
+        in: query
+        name: groupBy
+        required: false
+        schema:
+          type: string
+      - description: Only this edition (rows without one are Personal).
+        in: query
+        name: edition
+        required: false
+        schema:
+          type: string
+          enum:
+          - PERSONAL
+          - BUSINESS
+      - description: Only users on this plan code (user-based counts).
+        in: query
+        name: plan
+        required: false
+        schema:
+          type: string
+      - description: "Only this platform (activity, devices, events)."
+        in: query
+        name: platform
+        required: false
+        schema:
+          type: string
+          enum:
+          - ANDROID
+          - IOS
+          - MACOS
+          - WINDOWS
+          - WEB
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsResponse"
+          description: The tab.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Unknown tab, bad `groupBy`, `from` after `to` or a range over\
+            \ 400 days (`about:blank`, with `errors`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: every role)."
+      security:
+      - bearer-jwt: []
+      summary: Analytics tab (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/audit-events:
+    get:
+      description: "Newest first. OWNER sees every event, Business (USER) and Theja\
+        \ (STAFF); SUPPORT and FINANCE only their own staff actions; VIEWER none.\
+        \ `staffId` limits to one staff member's actions. `page` starts at 0."
+      operationId: listAdminAuditEvents
+      parameters:
+      - description: "A staff id: their actions."
+        in: query
+        name: staffId
+        required: false
+        schema:
+          type: string
+      - description: "An action, e.g. `user.disable`."
+        in: query
+        name: action
+        required: false
+        schema:
+          type: string
+      - description: "e.g. `user`, `staff`, `linked-account`, `member`."
+        in: query
+        name: targetType
+        required: false
+        schema:
+          type: string
+      - description: The target's id.
+        in: query
+        name: targetId
+        required: false
+        schema:
+          type: string
+      - description: A Business id.
+        in: query
+        name: businessId
+        required: false
+        schema:
+          type: string
+      - description: From (inclusive).
+        example: 2026-12-01T00:00:00Z
+        in: query
+        name: from
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - description: To (exclusive).
+        example: 2026-12-18T00:00:00Z
+        in: query
+        name: to
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - description: "Page, from 0."
+        in: query
+        name: page
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 0
+      - description: "Page size, 1 to 100."
+        in: query
+        name: size
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 50
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminAuditPageResponse"
+          description: A page of events and the total.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`page` below 0 or `size` outside 1–100 (`about:blank`, with\
+            \ `errors`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT,\
+            \ FINANCE)."
+      security:
+      - bearer-jwt: []
+      summary: List audit events (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/auth/email/start:
+    post:
+      description: "Always 202 with no body, so it never shows who is staff. A 6-digit\
+        \ code (10 minutes, 5 tries) is emailed only to INVITED or ACTIVE staff in\
+        \ the allowed Google Workspace domain (or the bootstrap Owner email while\
+        \ there is no Owner). Staff codes never work on `/v1`, nor user codes here.\
+        \ Limits: 100 per hour per IP, 5 per hour per email."
+      operationId: adminEmailStart
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminEmailStartRequest"
+        required: true
+      responses:
+        "202":
+          description: Accepted.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      summary: "Staff sign-in: email a code"
+      tags:
+      - Theja Admin
+  /admin/v1/auth/email/verify:
+    post:
+      description: "Returns a `pendingToken` for the TOTP step (5 minutes, single\
+        \ use); on the first sign-in also a new TOTP secret to enrol. Limit: 200 per\
+        \ hour per IP."
+      operationId: adminEmailVerify
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminEmailVerifyRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminPendingSignInResponse"
+          description: "Next step: `TOTP` or `ENROLL`."
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/invalid-code` or `/problems/code-expired`.'
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/admin-not-staff`.'
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/too-many-attempts` (5 wrong codes) or `/problems/rate-limited`
+            (with `Retry-After`).'
+      summary: "Staff sign-in: check the email code"
+      tags:
+      - Theja Admin
+  /admin/v1/auth/logout:
+    post:
+      description: Ends the session of this refresh token; its access tokens stop
+        working at once. Unknown tokens are ignored.
+      operationId: adminLogout
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequest"
+        required: true
+      responses:
+        "204":
+          description: Logged out.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+      summary: Staff logout
+      tags:
+      - Theja Admin
+  /admin/v1/auth/refresh:
+    post:
+      description: "Uses up the refresh token and returns a new pair. The session\
+        \ ends 8 hours after sign-in, after 30 minutes without a refresh, or at logout."
+      operationId: adminRefresh
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSessionResponse"
+          description: New token pair.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/admin-session-expired`.'
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      summary: Refresh the admin token pair
+      tags:
+      - Theja Admin
+  /admin/v1/auth/totp:
+    post:
+      description: "RFC 6238 (6 digits, 30 seconds, one step either side; a step is\
+        \ accepted once). The first good code activates an invited staff member. Five\
+        \ wrong codes end the pending sign-in. Limit: 60 per hour per IP."
+      operationId: adminTotp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminTotpRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSessionResponse"
+          description: Admin tokens and the staff member.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/invalid-totp` or `/problems/invalid-pending-sign-in`\
+            \ (unknown, used, expired or ended by wrong codes)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/admin-not-staff`.'
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      summary: "Staff sign-in: authenticator code"
+      tags:
+      - Theja Admin
+  /admin/v1/businesses:
+    get:
+      description: "Newest first. `q`: name prefix or exact Business id. Owner email,\
+        \ or the pending Owner invite's email masked. Every role."
+      operationId: listAdminBusinesses
+      parameters:
+      - description: Name prefix or Business id.
+        in: query
+        name: q
+        required: false
+        schema:
+          type: string
+      - description: "Plan code, e.g. `business-plus`."
+        in: query
+        name: plan
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: status
+        required: false
+        schema:
+          type: string
+          enum:
+          - ACTIVE
+          - GRACE
+          - RESTRICTED
+          - SUSPENDED
+      - description: "Page, from 0."
+        in: query
+        name: page
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 0
+      - description: "Page size, 1 to 100."
+        in: query
+        name: size
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 50
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminBusinessPageResponse"
+          description: A page of Businesses and the total.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`page` below 0 or `size` outside 1–100 (`about:blank`, with\
+            \ `errors`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: every role)."
+      security:
+      - bearer-jwt: []
+      summary: List Businesses (Theja Admin)
+      tags:
+      - Theja Admin
+    post:
+      description: "Creates an ACTIVE Business and emails its Owner an invite (7 days).\
+        \ The invite link is never returned. OWNER, SUPPORT. Audited `business.onboard`."
+      operationId: onboardAdminBusiness
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminOnboardBusinessRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminOnboardBusinessResponse"
+          description: The Business id and when the invite expires.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT)."
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/email-is-personal` (the email has a Personal account)
+            or `/problems/email-in-use`.'
+      security:
+      - bearer-jwt: []
+      summary: Onboard a Business (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/businesses/{id}:
+    get:
+      description: "Profile (contact phone masked), Owner or pending Owner invite,\
+        \ plan, seats, limits (plan, override, effective), policy, status and counts.\
+        \ Every role."
+      operationId: adminBusiness
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminBusinessDetailResponse"
+          description: The Business.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: every role)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: Get a Business (Theja Admin)
+      tags:
+      - Theja Admin
+    patch:
+      description: "Company fields; null fields stay as they are. OWNER, SUPPORT.\
+        \ Audited `business.update` with before and after (not billing email or phone)."
+      operationId: updateAdminBusiness
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminUpdateBusinessRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminBusinessDetailResponse"
+          description: The Business.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: Update a Business profile (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/businesses/{id}/audit:
+    get:
+      description: "Business and Theja events, newest first. OWNER, SUPPORT, FINANCE."
+      operationId: adminBusinessAudit
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      - description: "Page, from 0."
+        in: query
+        name: page
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 0
+      - description: "Page size, 1 to 100."
+        in: query
+        name: size
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 50
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminAuditPageResponse"
+          description: A page of events and the total.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`page` below 0 or `size` outside 1–100 (`about:blank`, with\
+            \ `errors`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT,\
+            \ FINANCE)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: List a Business's audit events (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/businesses/{id}/limits:
+    put:
+      description: "null clears an override, -1 is unlimited. Lowering a limit deletes\
+        \ nothing. OWNER, FINANCE. Audited `business.limits-change`."
+      operationId: changeAdminBusinessLimits
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminLimitsRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminBusinessDetailResponse"
+          description: The Business.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, FINANCE)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: Change a Business's limit overrides (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/businesses/{id}/members:
+    get:
+      description: "As the Business console lists them, with workspace roles and pending\
+        \ invites. Every role."
+      operationId: adminBusinessMembers
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BusinessMembers"
+          description: Members and pending invites.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: every role)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: List a Business's members (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/businesses/{id}/notes:
+    get:
+      description: "Newest first, the latest 200. Every role."
+      operationId: listBusinessNotes
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/NoteResponse"
+          description: The notes.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: every role)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: List notes on a Business (Theja Admin)
+      tags:
+      - Theja Admin
+    post:
+      description: "Internal; can't be edited or deleted; no reason needed. OWNER,\
+        \ SUPPORT, FINANCE."
+      operationId: addBusinessNote
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NoteRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NoteResponse"
+          description: The note.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT,\
+            \ FINANCE)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: Add a note on a Business (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/businesses/{id}/plan:
+    put:
+      description: "Seats must be at least those in use. Members' plan changes with\
+        \ the Business, in one transaction. OWNER, FINANCE. Audited `business.plan-change`."
+      operationId: changeAdminBusinessPlan
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminPlanRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminBusinessDetailResponse"
+          description: The Business.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, FINANCE)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-not-found`.'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/not-enough-seats` (with `inUse`).'
+      security:
+      - bearer-jwt: []
+      summary: Change a Business's plan and seats (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/businesses/{id}/resend-owner-invite:
+    post:
+      description: "Only while the Owner hasn't joined. With `ownerEmail` (checked\
+        \ like onboarding), or when no Owner invite is left, a new Owner invite for\
+        \ that email replaces the pending one; otherwise the pending one gets a new\
+        \ link for 7 more days. Emailed; the old link stops working. OWNER, SUPPORT.\
+        \ Audited `owner.invite-resend` with the old and new email masked."
+      operationId: resendAdminBusinessOwnerInvite
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminResendOwnerInviteRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminOnboardBusinessResponse"
+          description: The Business id and the new expiry.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body, or no `ownerEmail` when no Owner invite\
+            \ is left (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-not-found`.'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/owner-already-joined`, `/problems/email-is-personal`\
+            \ or `/problems/email-in-use`."
+      security:
+      - bearer-jwt: []
+      summary: Resend the Owner invite (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/businesses/{id}/resume:
+    post:
+      description: "Back to ACTIVE. OWNER, SUPPORT. Audited `business.resume`."
+      operationId: resumeAdminBusiness
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminReasonRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminBusinessDetailResponse"
+          description: The Business.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: Resume a Business (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/businesses/{id}/suspend:
+    post:
+      description: "Its members can't sign in, refresh or use their tokens (403).\
+        \ Devices are not signed out or wiped. OWNER, SUPPORT. Audited `business.suspend`."
+      operationId: suspendAdminBusiness
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminReasonRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminBusinessDetailResponse"
+          description: The Business.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: Suspend a Business (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/businesses/{id}/transfer-owner:
+    post:
+      description: "To an ACTIVE Admin or Billing member (a Billing member needs a\
+        \ free seat); the old Owner becomes Admin. OWNER, SUPPORT. Audited `owner.transfer`."
+      operationId: transferAdminBusinessOwner
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminTransferOwnerRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminBusinessDetailResponse"
+          description: The Business.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-not-found` or `/problems/member-not-found`.'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/owner-not-joined` (resend the Owner invite instead),\
+            \ `/problems/invalid-transfer-target` or `/problems/not-enough-seats`."
+      security:
+      - bearer-jwt: []
+      summary: Transfer a Business's Owner (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/businesses/{id}/workspaces:
+    get:
+      description: Archived ones included. Linked accounts (identifiers masked) only
+        for OWNER and SUPPORT. Every role.
+      operationId: adminBusinessWorkspaces
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AdminWorkspaceResponse"
+          description: The workspaces.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: every role)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/business-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: List a Business's workspaces (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/dashboard:
+    get:
+      description: "Personal and Business at a glance (users, sign-ups today and in\
+        \ the last 7 IST days, active today, active app devices, paying users by plan;\
+        \ Businesses by status and seats), the five most failing domains of the last\
+        \ 24 hours and today's device-limit and plan-limit hits. Counted live, reused\
+        \ for up to 5 minutes. `money` is for OWNER and FINANCE and every field in\
+        \ it is null until billing. Every role."
+      operationId: adminDashboard
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminDashboardResponse"
+          description: The dashboard.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: every role)."
+      security:
+      - bearer-jwt: []
+      summary: Dashboard (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/linked-accounts/{id}/reveal:
+    post:
+      description: "Returns the full phone number or username once, with a reason\
+        \ and a current authenticator code (step-up). Audited as `identifier.reveal`\
+        \ with the label, never the identifier. Limit: 20 per hour per staff member.\
+        \ OWNER and SUPPORT."
+      operationId: revealIdentifier
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminStepUpRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RevealResponse"
+          description: The identifier.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request (`about:blank`, with `errors` per field),\
+            \ e.g. a missing or short `reason`."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/step-up-required` (missing or wrong code), or a\
+            \ missing or invalid admin access token (`about:blank`)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/linked-account-not-found`.'
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      security:
+      - bearer-jwt: []
+      summary: Reveal a linked account's identifier (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/search:
+    get:
+      description: "Up to 10 of each: users by email prefix or exact id, Businesses\
+        \ by name prefix (case-insensitive) or exact id, devices by exact id or install\
+        \ id (with their user). Every role."
+      operationId: adminSearch
+      parameters:
+      - description: At least 2 characters.
+        in: query
+        name: q
+        required: false
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchResponse"
+          description: Results by kind.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`q` missing or under 2 characters (`about:blank`, with `errors`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: every role)."
+      security:
+      - bearer-jwt: []
+      summary: Search (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/site-health:
+    get:
+      description: "Failure reports per domain in the window (by receipt; default\
+        \ the last 7 days, at most 90), most reported first, at most 200 domains:\
+        \ count, distinct users, by kind and platform, top app versions, last seen\
+        \ and the site support status. Every role."
+      operationId: adminSiteHealth
+      parameters:
+      - description: "Start (inclusive), ISO-8601."
+        in: query
+        name: from
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - description: "End (exclusive), ISO-8601; default now."
+        in: query
+        name: to
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - in: query
+        name: platform
+        required: false
+        schema:
+          type: string
+          enum:
+          - ANDROID
+          - IOS
+          - MACOS
+          - WINDOWS
+          - WEB
+      - description: Only this app version.
+        in: query
+        name: appVersion
+        required: false
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteHealthResponse"
+          description: The domains.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`from` not before `to`, or a window over 90 days (`about:blank`,\
+            \ with `errors`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: every role)."
+      security:
+      - bearer-jwt: []
+      summary: Site health (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/site-health/{domain}:
+    get:
+      description: "Totals and breakdowns, a daily trend (IST days) and the latest\
+        \ 20 reports (no user). Every role."
+      operationId: adminSiteHealthDomain
+      parameters:
+      - in: path
+        name: domain
+        required: true
+        schema:
+          type: string
+      - description: "Start (inclusive), ISO-8601."
+        in: query
+        name: from
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - description: "End (exclusive), ISO-8601; default now."
+        in: query
+        name: to
+        required: false
+        schema:
+          type: string
+          format: date-time
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteHealthDomainResponse"
+          description: The domain's health.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`from` not before `to`, or a window over 90 days (`about:blank`,\
+            \ with `errors`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: every role)."
+      security:
+      - bearer-jwt: []
+      summary: Site health of one domain (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/site-support:
+    put:
+      description: "Creates or replaces the entry for exactly one of a linked account\
+        \ type or a domain; the apps read them at `GET /v1/site-support`. OWNER, SUPPORT.\
+        \ Audited `site-support.update`."
+      operationId: putAdminSiteSupport
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SiteSupportRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteSupportResponse"
+          description: The entry.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid body, or not exactly one of `type` and `domain` (`about:blank`,\
+            \ with `errors`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT)."
+      security:
+      - bearer-jwt: []
+      summary: Set site support (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/staff:
+    get:
+      description: "Oldest first, including invited and disabled staff. OWNER."
+      operationId: listStaff
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/StaffResponse"
+          description: The staff.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER)."
+      security:
+      - bearer-jwt: []
+      summary: List staff (Theja Admin)
+      tags:
+      - Theja Admin
+    post:
+      description: Creates an INVITED staff member (email in the allowed Google Workspace
+        domain) and emails where to sign in; they enrol TOTP on their first sign-in.
+        Audited `staff.invite`. OWNER.
+      operationId: createStaff
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StaffInviteRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffResponse"
+          description: The invited staff member.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request (`about:blank`, with `errors` per field),\
+            \ e.g. an email outside the allowed domain or a missing `reason`."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER)."
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/email-in-use`: already staff."
+      security:
+      - bearer-jwt: []
+      summary: Invite a staff member (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/staff/{id}:
+    delete:
+      description: Deletes an INVITED staff member; disables an ACTIVE one (kept for
+        the audit) and ends their sessions. Needs a current authenticator code (step-up).
+        Audited `staff.remove`. OWNER.
+      operationId: removeStaff
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminStepUpRequest"
+        required: true
+      responses:
+        "204":
+          description: Removed.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request (`about:blank`, with `errors` per field),\
+            \ e.g. a missing or short `reason`."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/step-up-required`, or a missing or invalid admin\
+            \ access token (`about:blank`)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/staff-not-found`.'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/last-owner` or `/problems/self-change-not-allowed`.'
+      security:
+      - bearer-jwt: []
+      summary: Remove a staff member (Theja Admin)
+      tags:
+      - Theja Admin
+    patch:
+      description: "A new `role` and/or `status` (ACTIVE or DISABLED), with a current\
+        \ authenticator code (step-up). Disabling ends their sessions at once. Audited\
+        \ `staff.role-change`, `staff.disable`, `staff.enable`. OWNER."
+      operationId: updateStaff
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StaffUpdateRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffResponse"
+          description: The staff member.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request (`about:blank`, with `errors` per field),\
+            \ e.g. a missing or short `reason`."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/step-up-required`, or a missing or invalid admin\
+            \ access token (`about:blank`)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/staff-not-found`.'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/last-owner` (the last active Owner) or `/problems/self-change-not-allowed`.'
+      security:
+      - bearer-jwt: []
+      summary: Change a staff member (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/users:
+    get:
+      description: "Newest first. `q`: email prefix or exact user id. Every role."
+      operationId: listAdminUsers
+      parameters:
+      - description: Email prefix or user id.
+        in: query
+        name: q
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: edition
+        required: false
+        schema:
+          type: string
+          enum:
+          - PERSONAL
+          - BUSINESS
+      - description: "Plan code, e.g. `pro` or `business-plus`."
+        in: query
+        name: plan
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: status
+        required: false
+        schema:
+          type: string
+          enum:
+          - ACTIVE
+          - DISABLED
+          - DELETED
+      - description: "Page, from 0."
+        in: query
+        name: page
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 0
+      - description: "Page size, 1 to 100."
+        in: query
+        name: size
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 50
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserPageResponse"
+          description: A page of users and the total.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`page` below 0 or `size` outside 1–100 (`about:blank`, with\
+            \ `errors`)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: every role)."
+      security:
+      - bearer-jwt: []
+      summary: List users (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/users/{id}:
+    delete:
+      description: "The same deletion as the user's own: a Business member leaves\
+        \ their Business, devices are signed out, Personal data is removed and the\
+        \ user stays as a DELETED tombstone. A Business Owner must transfer first.\
+        \ Needs a current authenticator code. Audited `user.delete` with the email\
+        \ masked. OWNER only."
+      operationId: deleteAdminUser
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminStepUpRequest"
+        required: true
+      responses:
+        "204":
+          description: Deleted.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/step-up-required`, or a missing or invalid admin\
+            \ access token (`about:blank`)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/user-not-found` (also an already deleted user).'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/owner-must-transfer`.'
+      security:
+      - bearer-jwt: []
+      summary: Delete a user (Theja Admin)
+      tags:
+      - Theja Admin
+    get:
+      description: "The list fields, sign-in providers (never their subject) and Business\
+        \ membership. Every role."
+      operationId: adminUser
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserDetailResponse"
+          description: The user.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: every role)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/user-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: Get a user (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/users/{id}/activity:
+    get:
+      description: "The last 90 days (IST) the user signed in or refreshed, newest\
+        \ first. Every role."
+      operationId: adminUserActivity
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AdminActivityDayResponse"
+          description: The days.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: every role)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/user-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: List a user's activity days (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/users/{id}/console-2fa/reset:
+    post:
+      description: "Turns off the user's console 2-step sign-in and removes the secret,\
+        \ for someone who lost their authenticator. Audited `user.console-2fa-reset`.\
+        \ OWNER and SUPPORT."
+      operationId: resetAdminUserConsoleTwoStep
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminReasonRequest"
+        required: true
+      responses:
+        "204":
+          description: Reset.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request (`about:blank`, with `errors` per field),\
+            \ e.g. a missing or short `reason`."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/user-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: Reset console 2-step sign-in (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/users/{id}/devices:
+    get:
+      description: "Every device, newest first, including signed-out ones and remote-wipe\
+        \ state. Every role."
+      operationId: adminUserDevices
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AdminDeviceResponse"
+          description: The devices.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: every role)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/user-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: List a user's devices (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/users/{id}/devices/{deviceId}:
+    delete:
+      description: Signs out one active device and frees its slot. Audited `user.device-remove`.
+        OWNER and SUPPORT.
+      operationId: removeUserDevice
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: deviceId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminReasonRequest"
+        required: true
+      responses:
+        "204":
+          description: Removed.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request (`about:blank`, with `errors` per field),\
+            \ e.g. a missing or short `reason`."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/user-not-found` or `/problems/device-not-found`
+            (not an active device of this user).'
+      security:
+      - bearer-jwt: []
+      summary: Remove a user's device (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/users/{id}/disable:
+    post:
+      description: Status DISABLED and every device signed out; their sign-in and
+        refresh then answer 403 `/problems/account-disabled`. A Business Owner can't
+        be disabled (transfer first). Audited `user.disable`. OWNER and SUPPORT.
+      operationId: disableUser
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminReasonRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserResponse"
+          description: The user.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request (`about:blank`, with `errors` per field),\
+            \ e.g. a missing or short `reason`."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/user-not-found`.'
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/owner-change-not-allowed`: the user owns a Business."
+      security:
+      - bearer-jwt: []
+      summary: Disable a user (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/users/{id}/enable:
+    post:
+      description: Status ACTIVE. Audited `user.enable`. OWNER and SUPPORT.
+      operationId: enableUser
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminReasonRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserResponse"
+          description: The user.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request (`about:blank`, with `errors` per field),\
+            \ e.g. a missing or short `reason`."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/user-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: Enable a user (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/users/{id}/licenses:
+    get:
+      description: "The 50 most recent, newest first. Every role."
+      operationId: adminUserLicenses
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AdminLicenseResponse"
+          description: The licenses.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: every role)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/user-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: List a user's licenses (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/users/{id}/linked-accounts:
+    get:
+      description: "The user's own and, for a Business member, their workspaces';\
+        \ deleted ones included. Identifiers masked: a phone keeps its country code\
+        \ and last 3 digits, anything else its first 2 characters. OWNER and SUPPORT."
+      operationId: adminUserLinkedAccounts
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AdminLinkedAccountResponse"
+          description: The linked accounts.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/user-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: List a user's linked accounts (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/users/{id}/notes:
+    get:
+      description: "Newest first, the latest 200. Every role."
+      operationId: listUserNotes
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/NoteResponse"
+          description: The notes.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: every role)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/user-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: List notes on a user (Theja Admin)
+      tags:
+      - Theja Admin
+    post:
+      description: "Internal; can't be edited or deleted; no reason needed. OWNER,\
+        \ SUPPORT, FINANCE."
+      operationId: addUserNote
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NoteRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NoteResponse"
+          description: The note.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT,\
+            \ FINANCE)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/user-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: Add a note on a user (Theja Admin)
+      tags:
+      - Theja Admin
+  /admin/v1/users/{id}/sign-out-all:
+    post:
+      description: Signs out every Dual App device; Business console sessions stay.
+        Audited `user.sign-out-all`. OWNER and SUPPORT.
+      operationId: adminSignOutUser
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminReasonRequest"
+        required: true
+      responses:
+        "204":
+          description: Signed out.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request (`about:blank`, with `errors` per field),\
+            \ e.g. a missing or short `reason`."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid admin access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/admin-role-required` (allowed: OWNER, SUPPORT)."
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/user-not-found`.'
+      security:
+      - bearer-jwt: []
+      summary: Sign a user out everywhere (Theja Admin)
+      tags:
+      - Theja Admin
   /v1/auth/complete:
     post:
       description: "After a 409 `/problems/device-limit`: revokes the chosen device\
@@ -120,6 +2685,55 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: '`/problems/rate-limited` (with `Retry-After`).'
       summary: Finish a sign-in by removing a device
+      tags:
+      - Auth
+  /v1/auth/console/totp:
+    post:
+      description: "After console email sign-in answered `next: TOTP`, exchanges its\
+        \ `pendingToken` and a current authenticator code for tokens. The pending\
+        \ token is single use, lasts 5 minutes and allows 5 wrong codes. Limit: 200\
+        \ per hour per IP."
+      operationId: consoleTotp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConsoleTotpRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInResult"
+          description: "Signed in: token pair, user and device."
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/invalid-totp` (wrong code) or `/problems/invalid-pending-sign-in`\
+            \ (unknown, expired, used, or 5 wrong codes)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/account-disabled`, `/problems/member-suspended`\
+            \ or `/problems/business-suspended`."
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      summary: Finish a console sign-in with 2-step on
       tags:
       - Auth
   /v1/auth/email/start:
@@ -2269,6 +4883,44 @@ paths:
       summary: Remove a device
       tags:
       - Devices
+  /v1/events/upgrade-viewed:
+    post:
+      description: "Kept once per user per India day; later reports that day are ignored.\
+        \ Limit: 60 per hour per user."
+      operationId: upgradeViewed
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpgradeViewedRequest"
+        required: true
+      responses:
+        "204":
+          description: Noted.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field),\
+            \ e.g. an unknown `source`."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+      security:
+      - bearer-jwt: []
+      summary: Report that the upgrade offer was shown
+      tags:
+      - Events
   /v1/licenses:
     post:
       description: "Signs a license for the calling user and device with the user's\
@@ -2699,6 +5351,203 @@ paths:
       summary: Change the signed-in user's name
       tags:
       - Me
+  /v1/me/console-2fa/disable:
+    post:
+      description: "With a current code, turns it off and removes the secret. Console\
+        \ sessions only."
+      operationId: disableConsoleTwoStep
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TotpCodeRequest"
+        required: true
+      responses:
+        "204":
+          description: Disabled (or was off).
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/invalid-totp`, or a missing or invalid access token\
+            \ (`about:blank`)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/console-only`: not a console session."
+      security:
+      - bearer-jwt: []
+      summary: Disable console 2-step sign-in
+      tags:
+      - Me
+  /v1/me/console-2fa/enable:
+    post:
+      description: "With a current code from the set-up secret, console email sign-in\
+        \ then also asks for an authenticator code. Console sessions only."
+      operationId: enableConsoleTwoStep
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TotpCodeRequest"
+        required: true
+      responses:
+        "204":
+          description: Enabled.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/invalid-totp` (wrong code, or not set up), or a\
+            \ missing or invalid access token (`about:blank`)."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/console-only`: not a console session."
+      security:
+      - bearer-jwt: []
+      summary: Enable console 2-step sign-in
+      tags:
+      - Me
+  /v1/me/console-2fa/setup:
+    post:
+      description: Returns a new authenticator secret (replacing one not yet enabled).
+        Nothing changes at sign-in until it is enabled with a code. Console sessions
+        only.
+      operationId: setupConsoleTwoStep
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleTotpSetupResponse"
+          description: The secret and its `otpauth://` URI.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid access token (`about:blank`).
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/console-only`: not a console session."
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/console-2fa-enabled`: already on; disable it first."
+      security:
+      - bearer-jwt: []
+      summary: Set up console 2-step sign-in
+      tags:
+      - Me
+  /v1/me/deletion/confirm:
+    post:
+      description: "With the emailed code, deletes the account at once: a Business\
+        \ member leaves their Business (workspace linked accounts stay), every device\
+        \ is signed out, Personal linked accounts and sign-in data are removed, and\
+        \ the email can sign up again as a new account. An email confirms it."
+      operationId: confirmAccountDeletion
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeletionConfirmRequest"
+        required: true
+      responses:
+        "204":
+          description: Deleted.
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Invalid request body (`about:blank`, with `errors` per field)."
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/invalid-code`, `/problems/code-expired`, or a missing\
+            \ or invalid access token (`about:blank`)."
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/owner-must-transfer`.'
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/too-many-attempts` (5 wrong codes).'
+      security:
+      - bearer-jwt: []
+      summary: Delete the account
+      tags:
+      - Me
+  /v1/me/deletion/start:
+    post:
+      description: "Emails a 6-digit code (10 minutes, 5 tries) to the account's address.\
+        \ A Business Owner must transfer ownership first. Limits: 5 per hour per email,\
+        \ 100 per hour per IP."
+      operationId: startAccountDeletion
+      responses:
+        "202":
+          description: Code sent.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Missing or invalid access token, removed device or disabled\
+            \ account (`about:blank`)."
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/owner-must-transfer`.'
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/rate-limited` (with `Retry-After`).'
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: '`/problems/email-unavailable`.'
+      security:
+      - bearer-jwt: []
+      summary: Start deleting the account
+      tags:
+      - Me
   /v1/reports/site-failures:
     post:
       description: "1 to 50 reports per call; domains are bare lower-case hosts. Limit:\
@@ -2738,8 +5587,1033 @@ paths:
       summary: Report sites that failed to load
       tags:
       - Reports
+  /v1/site-support:
+    get:
+      description: "How well Dual App supports each linked account type and known\
+        \ domain, kept by Theja. Send the last `ETag` as `If-None-Match` to get 304\
+        \ when nothing changed."
+      operationId: siteSupport
+      parameters:
+      - description: The `ETag` of the last list.
+        in: header
+        name: If-None-Match
+        required: false
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteSupportListResponse"
+          description: "Every entry, with an `ETag`."
+        "304":
+          description: Not modified.
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Missing or invalid access token, removed device or disabled\
+            \ account (`about:blank`)."
+      security:
+      - bearer-jwt: []
+      summary: Site support list
+      tags:
+      - Reports
 components:
   schemas:
+    AdminActivityDayResponse:
+      type: object
+      description: "A day (IST) the user signed in or refreshed, with the first device\
+        \ platform and app version that day."
+      properties:
+        appVersion:
+          type:
+          - string
+          - "null"
+        day:
+          type: string
+          example: 2026-12-17
+        firstSeenAt:
+          type: string
+          format: date-time
+        platform:
+          type:
+          - string
+          - "null"
+          enum:
+          - ANDROID
+          - IOS
+          - MACOS
+          - WINDOWS
+          - WEB
+    AdminAuditEventResponse:
+      type: object
+      description: "An audit event: a Business user's action (USER, BUSINESS) or a\
+        \ Theja staff action (STAFF, THEJA). `actorUserId` is a user id or a staff\
+        \ id."
+      properties:
+        action:
+          type: string
+          example: user.disable
+        actorName:
+          type:
+          - string
+          - "null"
+        actorRole:
+          type: string
+        actorType:
+          type: string
+          enum:
+          - USER
+          - STAFF
+        actorUserId:
+          type: string
+        businessId:
+          type:
+          - string
+          - "null"
+        createdAt:
+          type: string
+          format: date-time
+        details:
+          type:
+          - object
+          - "null"
+          additionalProperties: {}
+        deviceLabel:
+          type:
+          - string
+          - "null"
+        id:
+          type: string
+        ip:
+          type:
+          - string
+          - "null"
+        reason:
+          type:
+          - string
+          - "null"
+        scope:
+          type: string
+          enum:
+          - BUSINESS
+          - THEJA
+        targetId:
+          type:
+          - string
+          - "null"
+        targetLabel:
+          type:
+          - string
+          - "null"
+        targetType:
+          type:
+          - string
+          - "null"
+        workspaceId:
+          type:
+          - string
+          - "null"
+    AdminAuditPageResponse:
+      type: object
+      description: "A page of audit events, newest first, and how many match."
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminAuditEventResponse"
+        total:
+          type: integer
+          format: int64
+    AdminBusinessCounts:
+      type: object
+      properties:
+        linkedAccounts:
+          type: integer
+          format: int64
+        members:
+          type: integer
+          format: int64
+        pendingInvites:
+          type: integer
+          format: int64
+        workspaces:
+          type: integer
+          format: int64
+    AdminBusinessDetailResponse:
+      type: object
+      description: One Business for Theja Admin. The contact phone is masked.
+      properties:
+        address:
+          type:
+          - string
+          - "null"
+        billingEmail:
+          type:
+          - string
+          - "null"
+        contactName:
+          type:
+          - string
+          - "null"
+        contactPhoneMasked:
+          type:
+          - string
+          - "null"
+          example: +91 ••••• ••118
+        country:
+          type:
+          - string
+          - "null"
+        counts:
+          $ref: "#/components/schemas/AdminBusinessCounts"
+        createdAt:
+          type: string
+          format: date-time
+        gstin:
+          type:
+          - string
+          - "null"
+        id:
+          type: string
+        industry:
+          type:
+          - string
+          - "null"
+        legalName:
+          type:
+          - string
+          - "null"
+        limits:
+          $ref: "#/components/schemas/AdminBusinessLimits"
+        logoUrl:
+          type:
+          - string
+          - "null"
+        name:
+          type: string
+        owner:
+          $ref: "#/components/schemas/AdminBusinessOwner"
+        planCode:
+          type: string
+        policy:
+          $ref: "#/components/schemas/Policy"
+        seats:
+          $ref: "#/components/schemas/Seats"
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - GRACE
+          - RESTRICTED
+          - SUSPENDED
+        suspendedReason:
+          type:
+          - string
+          - "null"
+        teamSize:
+          type:
+          - string
+          - "null"
+        updatedAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+        website:
+          type:
+          - string
+          - "null"
+    AdminBusinessLimits:
+      type: object
+      description: "The plan's limits, the Business's overrides (null: none) and the\
+        \ limits that apply."
+      properties:
+        effective:
+          $ref: "#/components/schemas/BusinessLimits"
+        override:
+          type: "null"
+          $ref: "#/components/schemas/LimitOverrides"
+        plan:
+          $ref: "#/components/schemas/BusinessLimits"
+    AdminBusinessOwner:
+      type: object
+      description: "The Owner once joined; before that, the pending invite (email\
+        \ masked)."
+      properties:
+        email:
+          type:
+          - string
+          - "null"
+        inviteEmailMasked:
+          type:
+          - string
+          - "null"
+        inviteExpiresAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+        joined:
+          type: boolean
+        name:
+          type:
+          - string
+          - "null"
+        userId:
+          type:
+          - string
+          - "null"
+    AdminBusinessPageResponse:
+      type: object
+      description: "A page of Businesses, newest first, and how many match."
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminBusinessResponse"
+        total:
+          type: integer
+          format: int64
+    AdminBusinessResponse:
+      type: object
+      description: A Business in the Theja Admin list.
+      properties:
+        createdAt:
+          type: string
+          format: date-time
+        id:
+          type: string
+        linkedAccounts:
+          type: integer
+          format: int64
+          description: Workspace linked accounts not deleted.
+        name:
+          type: string
+        ownerEmail:
+          type:
+          - string
+          - "null"
+          description: "The Owner's email, or the pending Owner invite's email masked."
+          example: o***@acme.example
+        ownerJoined:
+          type: boolean
+          description: Whether the Owner has joined.
+        planCode:
+          type: string
+        seats:
+          $ref: "#/components/schemas/Seats"
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - GRACE
+          - RESTRICTED
+          - SUSPENDED
+        workspaces:
+          type: integer
+          format: int64
+          description: Workspaces not archived.
+    AdminDashboardResponse:
+      type: object
+      description: "Theja Admin home: Personal and Business at a glance, latest problems,\
+        \ and money (null until billing)."
+      properties:
+        business:
+          $ref: "#/components/schemas/BusinessEdition"
+        generatedAt:
+          type: string
+          format: date-time
+        latestProblems:
+          $ref: "#/components/schemas/LatestProblems"
+        money:
+          type: "null"
+          $ref: "#/components/schemas/Money"
+          description: OWNER and FINANCE only (null for other roles); every field
+            is null until billing exists.
+        personal:
+          $ref: "#/components/schemas/Edition"
+    AdminDeviceResponse:
+      type: object
+      description: "A device of a user, signed out (`revokedAt`) or not, with its\
+        \ remote-wipe state."
+      properties:
+        appVersion:
+          type:
+          - string
+          - "null"
+        createdAt:
+          type: string
+          format: date-time
+        id:
+          type: string
+        installId:
+          type: string
+        lastSeenAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+        model:
+          type:
+          - string
+          - "null"
+        osVersion:
+          type:
+          - string
+          - "null"
+        platform:
+          type: string
+          enum:
+          - ANDROID
+          - IOS
+          - MACOS
+          - WINDOWS
+          - WEB
+        revokedAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+        wipeDeliveredAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+        wipeRequestedAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+    AdminEmailStartRequest:
+      type: object
+      description: A staff email (in the allowed Google Workspace domain).
+      properties:
+        email:
+          type: string
+          format: email
+          example: ravi@theja.in
+          maxLength: 254
+          minLength: 0
+      required:
+      - email
+    AdminEmailVerifyRequest:
+      type: object
+      description: The staff email and the 6-digit code emailed to it.
+      properties:
+        code:
+          type: string
+          example: "482913"
+          maxLength: 10
+          minLength: 0
+        email:
+          type: string
+          format: email
+          example: ravi@theja.in
+          maxLength: 254
+          minLength: 0
+      required:
+      - code
+      - email
+    AdminLicenseResponse:
+      type: object
+      description: A license issued to the user (the token's `jti`).
+      properties:
+        deviceId:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+        issuedAt:
+          type: string
+          format: date-time
+        jti:
+          type: string
+        planCode:
+          type: string
+        revokedAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+    AdminLimitsRequest:
+      type: object
+      description: "Limit overrides for one Business: null clears an override (the\
+        \ plan's value applies), -1 is unlimited."
+      properties:
+        maxLinkedAccountsPerWorkspace:
+          type:
+          - integer
+          - "null"
+          format: int32
+          example: -1
+          minimum: -1
+        maxWorkspaces:
+          type:
+          - integer
+          - "null"
+          format: int32
+          example: 10
+          minimum: -1
+        reason:
+          type: string
+          example: "Pilot agreement, 3 months"
+          maxLength: 500
+          minLength: 5
+      required:
+      - reason
+    AdminLinkedAccountResponse:
+      type: object
+      description: "A linked account the user has (their own, or a workspace's they\
+        \ can use). The identifier is masked; reveal it with a reason and a code."
+      properties:
+        businessName:
+          type:
+          - string
+          - "null"
+        createdAt:
+          type: string
+          format: date-time
+        deleted:
+          type: boolean
+        domain:
+          type:
+          - string
+          - "null"
+        id:
+          type: string
+        identifierMasked:
+          type:
+          - string
+          - "null"
+          example: +91 ••••• ••118
+        label:
+          type: string
+        type:
+          type: string
+          enum:
+          - WHATSAPP
+          - INSTAGRAM
+          - FACEBOOK
+          - TELEGRAM
+          - CUSTOM
+        workspaceId:
+          type:
+          - string
+          - "null"
+        workspaceName:
+          type:
+          - string
+          - "null"
+    AdminMembershipResponse:
+      type: object
+      description: The user's Business membership.
+      properties:
+        businessId:
+          type: string
+        businessName:
+          type: string
+        businessRole:
+          type:
+          - string
+          - "null"
+          description: Null for a plain member.
+          enum:
+          - OWNER
+          - ADMIN
+          - BILLING
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - SUSPENDED
+    AdminOnboardBusinessRequest:
+      type: object
+      description: "A new Business: the company, its Owner to invite, the plan and\
+        \ why."
+      properties:
+        address:
+          type: string
+          maxLength: 500
+          minLength: 0
+        billingEmail:
+          type: string
+          format: email
+          maxLength: 254
+          minLength: 0
+        contactName:
+          type: string
+          maxLength: 100
+          minLength: 0
+        contactPhone:
+          type: string
+          description: Stored encrypted.
+          maxLength: 32
+          minLength: 0
+        country:
+          type: string
+          maxLength: 64
+          minLength: 0
+        gstin:
+          type: string
+          pattern: "^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$"
+        industry:
+          type: string
+          maxLength: 100
+          minLength: 0
+        legalName:
+          type: string
+          maxLength: 200
+          minLength: 0
+        limitOverrides:
+          $ref: "#/components/schemas/LimitOverrides"
+        name:
+          type: string
+          example: Acme Digital
+          maxLength: 120
+          minLength: 0
+        ownerEmail:
+          type: string
+          format: email
+          example: owner@acme.example
+          maxLength: 254
+          minLength: 0
+        ownerName:
+          type: string
+          maxLength: 80
+          minLength: 0
+        ownerUsesSeat:
+          type: boolean
+          description: Whether the Owner uses Dual App (takes a seat); default true.
+        planCode:
+          type: string
+          example: business-plus
+          minLength: 1
+          pattern: business-(free|plus|pro)
+        reason:
+          type: string
+          example: Signed order form 2026-118
+          maxLength: 500
+          minLength: 5
+        seats:
+          type: integer
+          format: int32
+          minimum: 0
+        teamSize:
+          type: string
+          maxLength: 32
+          minLength: 0
+        website:
+          type: string
+          maxLength: 200
+          minLength: 0
+      required:
+      - name
+      - ownerEmail
+      - ownerName
+      - planCode
+      - reason
+    AdminOnboardBusinessResponse:
+      type: object
+      description: The new Business. The Owner gets the invite by email; its link
+        is never returned.
+      properties:
+        businessId:
+          type: string
+        inviteExpiresAt:
+          type: string
+          format: date-time
+    AdminPendingSignInResponse:
+      type: object
+      description: "The email code was right. Send an authenticator code with `pendingToken`\
+        \ to `/admin/v1/auth/totp` within 5 minutes. `ENROLL`: first sign-in, add\
+        \ `secret` (or scan `otpauthUri`) to an authenticator app first."
+      properties:
+        next:
+          type: string
+          enum:
+          - TOTP
+          - ENROLL
+        otpauthUri:
+          type:
+          - string
+          - "null"
+          description: '`ENROLL` only.'
+        pendingToken:
+          type: string
+        secret:
+          type:
+          - string
+          - "null"
+          description: "`ENROLL` only: Base32 TOTP secret."
+    AdminPlanRequest:
+      type: object
+      description: "The Business's plan and bought seats, and why."
+      properties:
+        planCode:
+          type: string
+          example: business-pro
+          minLength: 1
+          pattern: business-(free|plus|pro)
+        reason:
+          type: string
+          example: "Upgrade, invoice INV-2026-0412"
+          maxLength: 500
+          minLength: 5
+        seats:
+          type: integer
+          format: int32
+          description: At least the seats in use (members using a seat and pending
+            invites).
+          example: 25
+          minimum: 0
+      required:
+      - planCode
+      - reason
+      - seats
+    AdminReasonRequest:
+      type: object
+      description: "Why, for the audit log (5 to 500 characters)."
+      properties:
+        reason:
+          type: string
+          example: User asked on ticket 4821
+          maxLength: 500
+          minLength: 5
+      required:
+      - reason
+    AdminResendOwnerInviteRequest:
+      type: object
+      description: "Why, and optionally a new Owner email (needed when no Owner invite\
+        \ is left; also fixes a mistyped one)."
+      properties:
+        ownerEmail:
+          type:
+          - string
+          - "null"
+          format: email
+          example: owner@acme.example
+          maxLength: 254
+          minLength: 0
+        ownerName:
+          type:
+          - string
+          - "null"
+          maxLength: 80
+          minLength: 0
+        reason:
+          type: string
+          example: "Owner never got the email, ticket 5402"
+          maxLength: 500
+          minLength: 5
+      required:
+      - reason
+    AdminSessionResponse:
+      type: object
+      description: "An admin access token (10 minutes, `aud: admin`) and a refresh\
+        \ token (the session lasts 8 hours and ends after 30 minutes without a refresh)."
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+        staff:
+          $ref: "#/components/schemas/SignedInStaffResponse"
+    AdminStepUpRequest:
+      type: object
+      description: Why (5 to 500 characters) and a current authenticator code (step-up).
+      properties:
+        reason:
+          type: string
+          example: User asked on ticket 4821
+          maxLength: 500
+          minLength: 5
+        totpCode:
+          type: string
+          example: "492039"
+          maxLength: 10
+          minLength: 0
+      required:
+      - reason
+    AdminTotpRequest:
+      type: object
+      description: The `pendingToken` from the Google step and a code from the authenticator
+        app.
+      properties:
+        code:
+          type: string
+          example: "492039"
+          maxLength: 10
+          minLength: 0
+        pendingToken:
+          type: string
+          maxLength: 128
+          minLength: 0
+      required:
+      - code
+      - pendingToken
+    AdminTransferOwnerRequest:
+      type: object
+      description: The new Owner (an active Admin or Billing member) and why.
+      properties:
+        reason:
+          type: string
+          example: "Owner left the company, ticket 5301"
+          maxLength: 500
+          minLength: 5
+        userId:
+          type: string
+          minLength: 1
+      required:
+      - reason
+      - userId
+    AdminUpdateBusinessRequest:
+      type: object
+      description: "Company fields to change (null fields stay as they are), and why."
+      properties:
+        address:
+          type:
+          - string
+          - "null"
+          maxLength: 500
+          minLength: 0
+        billingEmail:
+          type:
+          - string
+          - "null"
+          format: email
+          maxLength: 254
+          minLength: 0
+        contactName:
+          type:
+          - string
+          - "null"
+          maxLength: 100
+          minLength: 0
+        contactPhone:
+          type:
+          - string
+          - "null"
+          description: Stored encrypted.
+          maxLength: 32
+          minLength: 0
+        country:
+          type:
+          - string
+          - "null"
+          maxLength: 64
+          minLength: 0
+        gstin:
+          type:
+          - string
+          - "null"
+          pattern: "^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$"
+        industry:
+          type:
+          - string
+          - "null"
+          maxLength: 100
+          minLength: 0
+        legalName:
+          type:
+          - string
+          - "null"
+          maxLength: 200
+          minLength: 0
+        name:
+          type:
+          - string
+          - "null"
+          maxLength: 120
+          minLength: 1
+        reason:
+          type: string
+          example: Customer asked on ticket 5120
+          maxLength: 500
+          minLength: 5
+        teamSize:
+          type:
+          - string
+          - "null"
+          maxLength: 32
+          minLength: 0
+        website:
+          type:
+          - string
+          - "null"
+          maxLength: 200
+          minLength: 0
+      required:
+      - reason
+    AdminUserDetailResponse:
+      type: object
+      description: A user with their sign-in providers (never the provider's subject)
+        and Business membership.
+      properties:
+        identities:
+          type: array
+          items:
+            type: string
+            enum:
+            - EMAIL
+            - GOOGLE
+            - APPLE
+        membership:
+          type: "null"
+          $ref: "#/components/schemas/AdminMembershipResponse"
+        user:
+          $ref: "#/components/schemas/AdminUserResponse"
+    AdminUserPageResponse:
+      type: object
+      description: "A page of users, newest first, and how many match."
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminUserResponse"
+        total:
+          type: integer
+          format: int64
+    AdminUserResponse:
+      type: object
+      description: A Dual App user as staff see them. `activeDevices` counts signed-in
+        Dual App devices (not console sessions); `linkedAccounts` counts the user's
+        own live linked accounts.
+      properties:
+        activeDevices:
+          type: integer
+          format: int64
+        businessId:
+          type:
+          - string
+          - "null"
+        businessName:
+          type:
+          - string
+          - "null"
+        createdAt:
+          type: string
+          format: date-time
+        displayName:
+          type:
+          - string
+          - "null"
+        edition:
+          type: string
+          enum:
+          - PERSONAL
+          - BUSINESS
+        email:
+          type:
+          - string
+          - "null"
+        id:
+          type: string
+        lastSignInAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+        linkedAccounts:
+          type: integer
+          format: int64
+        planCode:
+          type: string
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - DISABLED
+          - DELETED
+    AdminWorkspaceResponse:
+      type: object
+      description: A workspace of a Business. `linkedAccounts` (identifiers masked)
+        only for OWNER and SUPPORT; null otherwise.
+      properties:
+        archivedAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        id:
+          type: string
+        linkedAccountCount:
+          type: integer
+          format: int64
+        linkedAccounts:
+          type:
+          - array
+          - "null"
+          items:
+            $ref: "#/components/schemas/AdminLinkedAccountResponse"
+        name:
+          type: string
+    AnalyticsResponse:
+      type: object
+      description: One analytics tab. Days are IST. Billing figures are null until
+        billing exists.
+      properties:
+        filters:
+          type: object
+          additionalProperties:
+            type: string
+          description: The filters given.
+        from:
+          type: string
+          format: date
+        groupBy:
+          type: string
+          description: "`day`, `week` (period = the Monday) or `month` (period = `yyyy-MM`)."
+          example: day
+        ignoredFilters:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+          description: "Each given filter that some figures don't support, with those\
+            \ figures."
+        metrics:
+          type: object
+          additionalProperties: {}
+          description: "Single numbers by name; null when not available (billing figures,\
+            \ or nothing to divide by)."
+        series:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: object
+              additionalProperties: {}
+          description: "Series by name: rows of `{period, value}` or `{period, <keys>}`\
+            \ (funnel rows use `step`)."
+        tab:
+          type: string
+          example: growth
+        to:
+          type: string
+          format: date
+    AnalyticsSnapshotResponse:
+      type: object
+      description: The snapshot written.
+      properties:
+        createdAt:
+          type: string
+          format: date-time
+        day:
+          type: string
+          description: IST day.
+          example: 2026-12-19
+        partial:
+          type: boolean
+          description: Always true for a hand-written snapshot; the nightly write
+            replaces it.
     AuditEvent:
       type: object
       description: One audit log entry.
@@ -2911,6 +6785,41 @@ components:
           - string
           - "null"
           example: https://acme.example
+    BusinessEdition:
+      type: object
+      description: "As `personal`, plus Businesses by status and seats."
+      properties:
+        activeAppDevices:
+          type: integer
+          format: int64
+        businessesByStatus:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        dau:
+          type: integer
+          format: int64
+        newLast7Days:
+          type: integer
+          format: int64
+        newToday:
+          type: integer
+          format: int64
+        payingUsersByPlan:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        seatsBought:
+          type: integer
+          format: int64
+        seatsUsed:
+          type: integer
+          format: int64
+        usersTotal:
+          type: integer
+          format: int64
     BusinessLimits:
       type: object
       description: "What the Business's plan allows, with any overrides applied. -1\
@@ -3380,6 +7289,46 @@ components:
       required:
       - pendingSignIn
       - removeDeviceId
+    ConsoleTotpRequest:
+      type: object
+      description: The `pendingToken` from console email sign-in and the authenticator
+        app's current code.
+      properties:
+        code:
+          type: string
+          example: "123456"
+          maxLength: 10
+          minLength: 0
+        pendingToken:
+          type: string
+          maxLength: 200
+          minLength: 0
+      required:
+      - code
+      - pendingToken
+    ConsoleTotpSetupResponse:
+      type: object
+      description: "Add this to an authenticator app (QR code of `otpauthUri`, or\
+        \ type `secret`), then enable with a code."
+      properties:
+        otpauthUri:
+          type: string
+          example: otpauth://totp/Dual%20App%20Console:asha%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=Dual%20App%20Console&algorithm=SHA1&digits=6&period=30
+        secret:
+          type: string
+          description: Base32.
+          example: JBSWY3DPEHPK3PXP
+    DeletionConfirmRequest:
+      type: object
+      description: The 6-digit code emailed by `POST /v1/me/deletion/start`.
+      properties:
+        code:
+          type: string
+          example: "482913"
+          maxLength: 10
+          minLength: 0
+      required:
+      - code
     Device:
       type: object
       description: An active device of the user.
@@ -3497,6 +7446,29 @@ components:
           - WINDOWS
           - WEB
           example: ANDROID
+    Edition:
+      type: object
+      properties:
+        activeAppDevices:
+          type: integer
+          format: int64
+        dau:
+          type: integer
+          format: int64
+        newLast7Days:
+          type: integer
+          format: int64
+        newToday:
+          type: integer
+          format: int64
+        payingUsersByPlan:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        usersTotal:
+          type: integer
+          format: int64
     EmailStartRequest:
       type: object
       description: "Address to send a 6-digit code to (trimmed and lower-cased), and\
@@ -3579,6 +7551,17 @@ components:
       - code
       - device
       - email
+    FailingDomain:
+      type: object
+      properties:
+        domain:
+          type: string
+        failures:
+          type: integer
+          format: int64
+        users:
+          type: integer
+          format: int64
     FieldError:
       type: object
       description: An invalid request field.
@@ -3726,6 +7709,19 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/InviteResult"
+    LatestProblems:
+      type: object
+      properties:
+        deviceLimitHitsToday:
+          type: integer
+          format: int64
+        failingDomains:
+          type: array
+          items:
+            $ref: "#/components/schemas/FailingDomain"
+        planLimitHitsToday:
+          type: integer
+          format: int64
     License:
       type: object
       description: "A signed license for this device, plus its main claims for convenience.\
@@ -3760,6 +7756,15 @@ components:
           description: "Server time when issued, so the app can notice a clock set\
             \ backwards."
           example: 2026-12-17T10:00:00Z
+    LimitOverrides:
+      type: object
+      properties:
+        maxLinkedAccountsPerWorkspace:
+          type: integer
+          format: int32
+        maxWorkspaces:
+          type: integer
+          format: int32
     Limits:
       type: object
       description: What the plan allows. -1 means unlimited.
@@ -3967,6 +7972,12 @@ components:
           type: "null"
           $ref: "#/components/schemas/BusinessSummary"
           description: The user's Business; null for Personal users.
+        console2fa:
+          type:
+          - boolean
+          - "null"
+          description: "Business members only: whether console 2-step sign-in is on\
+            \ (absent for Personal users)."
         displayName:
           type:
           - string
@@ -4119,6 +8130,69 @@ components:
         workspaceId:
           type: string
           example: 01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f
+    Money:
+      type: object
+      description: "Available after billing: every field is null."
+      properties:
+        churnedMrr:
+          type:
+          - integer
+          - "null"
+          format: int64
+        failedRenewals:
+          type:
+          - integer
+          - "null"
+          format: int64
+        latestPayments:
+          type:
+          - array
+          - "null"
+          items: {}
+        mrr:
+          type:
+          - integer
+          - "null"
+          format: int64
+        overdueInvoices:
+          type:
+          - integer
+          - "null"
+          format: int64
+    NoteRequest:
+      type: object
+      description: An internal note (1 to 2000 characters). Staff only; never shown
+        to the customer.
+      properties:
+        text:
+          type: string
+          example: Called the Owner; renewal expected next week.
+          maxLength: 2000
+          minLength: 0
+      required:
+      - text
+    NoteResponse:
+      type: object
+      description: An internal note by Theja staff.
+      properties:
+        createdAt:
+          type: string
+          format: date-time
+        id:
+          type: string
+        staffId:
+          type: string
+        staffName:
+          type: string
+        targetId:
+          type: string
+        targetType:
+          type: string
+          enum:
+          - USER
+          - BUSINESS
+        text:
+          type: string
     PendingInvite:
       type: object
       description: An invite not yet used or expired.
@@ -4320,6 +8394,106 @@ components:
           minLength: 0
       required:
       - refreshToken
+    RevealResponse:
+      type: object
+      description: The full identifier (phone number or username). Shown once; the
+        reveal is audited without it.
+      properties:
+        identifier:
+          type:
+          - string
+          - "null"
+    SearchBusinessHit:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        planCode:
+          type: string
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - GRACE
+          - RESTRICTED
+          - SUSPENDED
+    SearchDeviceHit:
+      type: object
+      description: A device and its user.
+      properties:
+        id:
+          type: string
+        installId:
+          type: string
+        model:
+          type:
+          - string
+          - "null"
+        platform:
+          type: string
+          enum:
+          - ANDROID
+          - IOS
+          - MACOS
+          - WINDOWS
+          - WEB
+        revokedAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+        userEmail:
+          type:
+          - string
+          - "null"
+        userId:
+          type: string
+    SearchResponse:
+      type: object
+      description: "Up to 10 of each: users (email prefix or id), Businesses (name\
+        \ prefix or id), devices (id or install id)."
+      properties:
+        businesses:
+          type: array
+          items:
+            $ref: "#/components/schemas/SearchBusinessHit"
+        devices:
+          type: array
+          items:
+            $ref: "#/components/schemas/SearchDeviceHit"
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/SearchUserHit"
+    SearchUserHit:
+      type: object
+      description: A user; Business members show their Business.
+      properties:
+        businessId:
+          type:
+          - string
+          - "null"
+        businessName:
+          type:
+          - string
+          - "null"
+        displayName:
+          type:
+          - string
+          - "null"
+        edition:
+          type: string
+          enum:
+          - PERSONAL
+          - BUSINESS
+        email:
+          type:
+          - string
+          - "null"
+        id:
+          type: string
     Seats:
       type: object
       description: "Seats: members using Dual App (suspended ones included) and pending\
@@ -4362,6 +8536,19 @@ components:
           example: 2026-12-16T10:15:00Z
         device:
           $ref: "#/components/schemas/SignInDevice"
+        next:
+          type:
+          - string
+          - "null"
+          description: "Console sign-in with 2-step on: `TOTP`, and only `pendingToken`\
+            \ is set; send it with an authenticator code to `/v1/auth/console/totp`.\
+            \ Absent otherwise."
+          example: TOTP
+        pendingToken:
+          type:
+          - string
+          - "null"
+          description: "With `next: TOTP`: single use, 5 minutes."
         refreshToken:
           type: string
           description: "Opaque, single use; exchange at `/v1/auth/refresh`."
@@ -4394,6 +8581,23 @@ components:
           type: string
           description: "`free`, `plus` or `pro`."
           example: free
+    SignedInStaffResponse:
+      type: object
+      description: The signed-in staff member.
+      properties:
+        email:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        role:
+          type: string
+          enum:
+          - OWNER
+          - SUPPORT
+          - FINANCE
+          - VIEWER
     SiteFailureReport:
       type: object
       description: "One website that failed to load. Only the host is sent, never\
@@ -4485,6 +8689,246 @@ components:
           minItems: 1
       required:
       - reports
+    SiteHealthDay:
+      type: object
+      properties:
+        count:
+          type: integer
+          format: int64
+        day:
+          type: string
+          example: 2026-12-18
+    SiteHealthDomain:
+      type: object
+      description: "One domain's failures: how many, from how many users, by kind,\
+        \ platform and app version."
+      properties:
+        byKind:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        byPlatform:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        count:
+          type: integer
+          format: int64
+        domain:
+          type: string
+        lastSeen:
+          type: string
+          format: date-time
+        supportStatus:
+          type:
+          - string
+          - "null"
+          description: "The domain's site support status, if any."
+          enum:
+          - SUPPORTED
+          - KNOWN_ISSUES
+          - NOT_SUPPORTED
+        topAppVersions:
+          type: array
+          description: The five most reported app versions.
+          items:
+            $ref: "#/components/schemas/SiteHealthVersionCount"
+        users:
+          type: integer
+          format: int64
+    SiteHealthDomainResponse:
+      type: object
+      description: "One domain's failures in a window: the totals, a daily trend (IST\
+        \ days) and the latest 20 reports (no user)."
+      properties:
+        from:
+          type: string
+          format: date-time
+        latest:
+          type: array
+          items:
+            $ref: "#/components/schemas/SiteHealthReport"
+        summary:
+          $ref: "#/components/schemas/SiteHealthDomain"
+        to:
+          type: string
+          format: date-time
+        trend:
+          type: array
+          items:
+            $ref: "#/components/schemas/SiteHealthDay"
+    SiteHealthReport:
+      type: object
+      properties:
+        appVersion:
+          type: string
+        engineVersion:
+          type: string
+        errorCode:
+          type: string
+        kind:
+          type: string
+          enum:
+          - RENDER_CRASH
+          - LOAD_ERROR
+          - BLANK_PAGE
+          - SCRIPT_ERRORS
+          - UNSUPPORTED_BROWSER
+          - RELOAD_LOOP
+        occurredAt:
+          type: string
+          format: date-time
+        osVersion:
+          type: string
+        platform:
+          type: string
+          enum:
+          - ANDROID
+          - IOS
+          - MACOS
+          - WINDOWS
+          - WEB
+        receivedAt:
+          type: string
+          format: date-time
+    SiteHealthResponse:
+      type: object
+      description: "Site failures per domain in a window, most reported first."
+      properties:
+        domains:
+          type: array
+          items:
+            $ref: "#/components/schemas/SiteHealthDomain"
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+    SiteHealthVersionCount:
+      type: object
+      properties:
+        appVersion:
+          type: string
+        count:
+          type: integer
+          format: int64
+    SiteSupportListResponse:
+      type: object
+      description: Every site support entry.
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SiteSupportResponse"
+    SiteSupportRequest:
+      type: object
+      description: "Support for exactly one of a linked account type or a domain,\
+        \ and why."
+      properties:
+        domain:
+          type:
+          - string
+          - "null"
+          example: web.whatsapp.com
+          maxLength: 253
+          minLength: 0
+          pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+        loginSync:
+          type:
+          - string
+          - "null"
+          description: Default OFF.
+          enum:
+          - "ON"
+          - BETA
+          - "OFF"
+        note:
+          type:
+          - string
+          - "null"
+          maxLength: 1000
+          minLength: 0
+        reason:
+          type: string
+          example: Login works again after their update
+          maxLength: 500
+          minLength: 5
+        status:
+          type: string
+          enum:
+          - SUPPORTED
+          - KNOWN_ISSUES
+          - NOT_SUPPORTED
+        type:
+          type:
+          - string
+          - "null"
+          enum:
+          - WHATSAPP
+          - INSTAGRAM
+          - FACEBOOK
+          - TELEGRAM
+          - CUSTOM
+        unsupportedTextPatterns:
+          type: array
+          description: "At most 20, each at most 200 characters."
+          items:
+            type: string
+            maxLength: 200
+            minLength: 0
+          maxItems: 20
+          minItems: 0
+      required:
+      - reason
+      - status
+    SiteSupportResponse:
+      type: object
+      description: Support for a linked account type or a domain (exactly one is set).
+      properties:
+        domain:
+          type:
+          - string
+          - "null"
+          example: web.whatsapp.com
+        id:
+          type: string
+        loginSync:
+          type: string
+          enum:
+          - "ON"
+          - BETA
+          - "OFF"
+        note:
+          type:
+          - string
+          - "null"
+        status:
+          type: string
+          enum:
+          - SUPPORTED
+          - KNOWN_ISSUES
+          - NOT_SUPPORTED
+        type:
+          type:
+          - string
+          - "null"
+          enum:
+          - WHATSAPP
+          - INSTAGRAM
+          - FACEBOOK
+          - TELEGRAM
+          - CUSTOM
+        unsupportedTextPatterns:
+          type: array
+          description: Page texts that mean the site refused Dual App.
+          items:
+            type: string
+        updatedAt:
+          type: string
+          format: date-time
     SocialSignUpRequest:
       type: object
       description: Creates the account offered by a 404 `/problems/account-not-found`
@@ -4516,6 +8960,108 @@ components:
       required:
       - device
       - signUpToken
+    StaffInviteRequest:
+      type: object
+      description: "A new staff member: an email in the allowed Google Workspace domain,\
+        \ a name and a role."
+      properties:
+        email:
+          type: string
+          format: email
+          example: ravi@theja.in
+          maxLength: 254
+          minLength: 0
+        name:
+          type: string
+          example: Ravi Kumar
+          maxLength: 80
+          minLength: 0
+        reason:
+          type: string
+          example: Joining support
+          maxLength: 500
+          minLength: 5
+        role:
+          type: string
+          enum:
+          - OWNER
+          - SUPPORT
+          - FINANCE
+          - VIEWER
+      required:
+      - email
+      - name
+      - reason
+      - role
+    StaffResponse:
+      type: object
+      description: A staff member.
+      properties:
+        createdAt:
+          type: string
+          format: date-time
+        email:
+          type: string
+        id:
+          type: string
+        invitedBy:
+          type:
+          - string
+          - "null"
+        lastActiveAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+        name:
+          type: string
+        role:
+          type: string
+          enum:
+          - OWNER
+          - SUPPORT
+          - FINANCE
+          - VIEWER
+        status:
+          type: string
+          enum:
+          - INVITED
+          - ACTIVE
+          - DISABLED
+    StaffUpdateRequest:
+      type: object
+      description: "A new role and/or status (ACTIVE or DISABLED), why, and a current\
+        \ authenticator code (step-up)."
+      properties:
+        reason:
+          type: string
+          example: Moved to finance
+          maxLength: 500
+          minLength: 5
+        role:
+          type:
+          - string
+          - "null"
+          enum:
+          - OWNER
+          - SUPPORT
+          - FINANCE
+          - VIEWER
+        status:
+          type:
+          - string
+          - "null"
+          enum:
+          - INVITED
+          - ACTIVE
+          - DISABLED
+        totpCode:
+          type: string
+          example: "492039"
+          maxLength: 10
+          minLength: 0
+      required:
+      - reason
     SyncWorkspace:
       type: object
       description: A workspace whose linked accounts the Business member can use.
@@ -4541,6 +9087,17 @@ components:
         name:
           type: string
           example: Sunrise Bakery
+    TotpCodeRequest:
+      type: object
+      description: The authenticator app's current 6-digit code.
+      properties:
+        code:
+          type: string
+          example: "123456"
+          maxLength: 10
+          minLength: 0
+      required:
+      - code
     TransferOwner:
       type: object
       description: The active Admin or Billing member who becomes the Owner.
@@ -4559,6 +9116,20 @@ components:
           type: string
           description: "Trimmed, 1 to 80 characters."
           example: Asha Rao
+    UpgradeViewedRequest:
+      type: object
+      description: Which screen showed the upgrade offer.
+      properties:
+        source:
+          type: string
+          enum:
+          - LIMIT_SHEET
+          - SETTINGS
+          - ACCOUNTS_BANNER
+          - PLANS
+          example: LIMIT_SHEET
+      required:
+      - source
     Usage:
       type: object
       description: How many are used and the limit (-1 = unlimited).

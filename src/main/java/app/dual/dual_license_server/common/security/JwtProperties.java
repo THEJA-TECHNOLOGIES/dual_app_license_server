@@ -9,10 +9,11 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *
  * @param signingKey EC P-256 private JWK as JSON ({@code kty EC, crv P-256, x, y, d, kid});
  * its {@code kid} goes in every token header. Required under {@code prod}.
- * @param issuer value of the {@code iss} claim, checked on every request
+ * @param issuer value of the {@code iss} claim, checked on every request; required under {@code prod}
+ * ({@code APP_JWT_ISSUER}), {@code http://localhost:8080} elsewhere
  */
 @ConfigurationProperties("app.jwt")
-public record JwtProperties(String signingKey, @DefaultValue("https://api.dual.app") String issuer) {
+public record JwtProperties(String signingKey, @DefaultValue("http://localhost:8080") String issuer) {
 
 	@Override
 	public String toString() {

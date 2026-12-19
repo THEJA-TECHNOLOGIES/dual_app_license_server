@@ -1,9 +1,11 @@
 package app.dual.dual_license_server.admin;
 
-import static app.dual.dual_license_server.auth.AuthTestSupport.adminGoogleToken;
+import static app.dual.dual_license_server.auth.AuthTestSupport.device;
+import static app.dual.dual_license_server.auth.AuthTestSupport.randomIp;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Instant;
+import java.util.Map;
 
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
@@ -12,43 +14,81 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 
 import app.dual.dual_license_server.common.Hashes;
+import app.dual.dual_license_server.common.Ids;
 
-/** Staff sign-in: Google domain checks, enrolment, TOTP, pending sign-ins and the bootstrap Owner. */
+/** Staff sign-in: email codes, enrolment, TOTP, pending sign-ins and the bootstrap Owner. */
 class AdminSignInTests extends AdminTestBase {
 
 	@Test
-	void googleMustBeTheAllowedDomainWithHdAndAVerifiedEmail() {
-		Staff member = insertStaff(StaffRole.SUPPORT, Staff.Status.ACTIVE);
-		String other = "someone@gmail.com";
-		googleStep(adminGoogleToken(member.email(), null, true)).expectStatus().isForbidden().expectBody()
-			.jsonPath("$.type").isEqualTo("/problems/admin-domain-not-allowed");
-		googleStep(adminGoogleToken(member.email(), "other.in", true)).expectStatus().isForbidden().expectBody()
-			.jsonPath("$.type").isEqualTo("/problems/admin-domain-not-allowed");
-		googleStep(adminGoogleToken(other, "theja.in", true)).expectStatus().isForbidden().expectBody()
-			.jsonPath("$.type").isEqualTo("/problems/admin-domain-not-allowed");
-		googleStep(adminGoogleToken(member.email(), "theja.in", false)).expectStatus().isForbidden().expectBody()
-			.jsonPath("$.type").isEqualTo("/problems/admin-domain-not-allowed");
-		googleStep(adminGoogleToken(member.email(), "theja.in", true)).expectStatus().isOk().expectBody()
-			.jsonPath("$.next").isEqualTo("TOTP")
-			.jsonPath("$.secret").doesNotExist();
+	void emailStartAnswersTheSameForStaffAndEveryoneElse() {
+		Staff active = insertStaff(StaffRole.SUPPORT, Staff.Status.ACTIVE);
+		Staff disabled = insertStaff(StaffRole.SUPPORT, Staff.Status.DISABLED);
+		// Staff in the list but not in the allowed domain.
+		Staff outside = this.staff.insert(Staff.builder().id(Ids.newId()).email("viewer-" + Ids.newId() + "@gmail.com")
+			.name("Outside").role(StaffRole.VIEWER).status(Staff.Status.ACTIVE).createdAt(Instant.now()).build()).block();
+		emailStart(active.email()).expectStatus().isAccepted().expectBody().isEmpty();
+		assertThat(sender().lastCode(active.email())).isNotNull();
+		for (String other : new String[] { staffEmail(), "someone@gmail.com", disabled.email(), outside.email() }) {
+			emailStart(other).expectStatus().isAccepted().expectBody().isEmpty();
+			assertThat(sender().lastCode(other)).as(other).isNull();
+		}
 	}
 
 	@Test
-	void unknownAndDisabledStaffGetTheSameAnswer() {
-		Staff disabled = insertStaff(StaffRole.SUPPORT, Staff.Status.DISABLED);
-		String unknown = new String(googleStep(adminGoogleToken(staffEmail(), "theja.in", true)).expectStatus().isForbidden()
-			.expectBody().returnResult().getResponseBody());
-		String off = new String(googleStep(adminGoogleToken(disabled.email(), "theja.in", true)).expectStatus().isForbidden()
-			.expectBody().returnResult().getResponseBody());
-		assertThat(off).isEqualTo(unknown).contains("/problems/admin-not-staff");
+	void verifyThenTotpAndWrongCodes() {
+		Staff member = insertStaff(StaffRole.SUPPORT, Staff.Status.ACTIVE);
+		String code = emailCode(member.email());
+		String wrong = code.equals("000000") ? "111111" : "000000";
+		emailVerify(member.email(), wrong).expectStatus().isUnauthorized().expectBody()
+			.jsonPath("$.type").isEqualTo("/problems/invalid-code");
+		String body = emailVerify(member.email(), code).expectStatus().isOk().expectBody(String.class).returnResult().getResponseBody();
+		assertThat((String) JsonPath.read(body, "$.next")).isEqualTo("TOTP");
+		totpStep(JsonPath.read(body, "$.pendingToken"), nextCode(secretOf(member))).expectStatus().isOk().expectBody()
+			.jsonPath("$.staff.id").isEqualTo(member.id());
+		// Used once.
+		emailVerify(member.email(), code).expectStatus().isUnauthorized();
+	}
+
+	@Test
+	void staffCodesAndUserCodesNeverCross() {
+		Staff member = insertStaff(StaffRole.SUPPORT, Staff.Status.ACTIVE);
+		String staffCode = emailCode(member.email());
+		this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", randomIp())
+			.bodyValue(Map.of("email", member.email(), "code", staffCode, "device", device("install-x"), "displayName", "X"))
+			.exchange().expectStatus().isUnauthorized().expectBody().jsonPath("$.type").isEqualTo("/problems/invalid-code");
+
+		// A user who happens to share the address gets a user code; it doesn't work for staff.
+		this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", randomIp())
+			.bodyValue(Map.of("email", member.email(), "intent", "SIGN_UP")).exchange().expectStatus().isAccepted();
+		String userCode = sender().lastCode(member.email());
+		emailVerify(member.email(), userCode).expectStatus().isUnauthorized();
+		// The staff code is still there and still works.
+		emailVerify(member.email(), staffCode).expectStatus().isOk();
+	}
+
+	@Test
+	void codeRequestsAreRateLimitedPerEmail() {
+		Staff member = insertStaff(StaffRole.SUPPORT, Staff.Status.ACTIVE);
+		for (int i = 0; i < 5; i++) {
+			emailStart(member.email()).expectStatus().isAccepted();
+		}
+		emailStart(member.email()).expectStatus().isEqualTo(429).expectBody().jsonPath("$.type").isEqualTo("/problems/rate-limited");
+	}
+
+	@Test
+	void disabledStaffCantVerify() {
+		Staff member = insertStaff(StaffRole.SUPPORT, Staff.Status.ACTIVE);
+		String code = emailCode(member.email());
+		this.staff.save(member.withStatus(Staff.Status.DISABLED)).block();
+		emailVerify(member.email(), code).expectStatus().isForbidden().expectBody()
+			.jsonPath("$.type").isEqualTo("/problems/admin-not-staff");
 	}
 
 	@Test
 	void invitedStaffEnrolThenTheFirstGoodCodeActivatesThem() {
-		Staff invited = this.staff.insert(Staff.builder().id(app.dual.dual_license_server.common.Ids.newId()).email(staffEmail())
+		Staff invited = this.staff.insert(Staff.builder().id(Ids.newId()).email(staffEmail())
 			.name("New Staff").role(StaffRole.VIEWER).status(Staff.Status.INVITED).createdAt(Instant.now()).build()).block();
-		String body = googleStep(adminGoogleToken(invited.email(), "theja.in", true)).expectStatus().isOk().expectBody(String.class)
-			.returnResult().getResponseBody();
+		String body = emailStep(invited.email());
 		assertThat((String) JsonPath.read(body, "$.next")).isEqualTo("ENROLL");
 		String secret = JsonPath.read(body, "$.secret");
 		assertThat((String) JsonPath.read(body, "$.otpauthUri")).startsWith("otpauth://totp/").contains("secret=" + secret);
@@ -59,8 +99,7 @@ class AdminSignInTests extends AdminTestBase {
 			.jsonPath("$.staff.role").isEqualTo("VIEWER");
 		assertThat(this.staff.findById(invited.id()).block().status()).isEqualTo(Staff.Status.ACTIVE);
 		assertThat(this.staff.findById(invited.id()).block().totpSecretEnc()).doesNotContain(secret);
-		googleStep(adminGoogleToken(invited.email(), "theja.in", true)).expectStatus().isOk().expectBody()
-			.jsonPath("$.next").isEqualTo("TOTP");
+		assertThat((String) JsonPath.read(emailStep(invited.email()), "$.next")).isEqualTo("TOTP");
 	}
 
 	@Test
@@ -102,16 +141,14 @@ class AdminSignInTests extends AdminTestBase {
 	@Test
 	void theBootstrapOwnerIsCreatedOnlyWhileThereIsNoOwner() {
 		this.mongo.remove(new Query(), Staff.class).block();
-		googleStep(adminGoogleToken("boss@theja.in", "theja.in", true)).expectStatus().isOk().expectBody()
-			.jsonPath("$.next").isEqualTo("ENROLL");
+		assertThat((String) JsonPath.read(emailStep("boss@theja.in"), "$.next")).isEqualTo("ENROLL");
 		Staff boss = this.staff.findByEmail("boss@theja.in").block();
 		assertThat(boss.role()).isEqualTo(StaffRole.OWNER);
 		assertThat(boss.status()).isEqualTo(Staff.Status.INVITED);
 		// Another Owner exists: the bootstrap email is just an unknown email again.
 		this.staff.delete(boss).block();
 		insertStaff(StaffRole.OWNER, Staff.Status.ACTIVE);
-		googleStep(adminGoogleToken("boss@theja.in", "theja.in", true)).expectStatus().isForbidden().expectBody()
-			.jsonPath("$.type").isEqualTo("/problems/admin-not-staff");
+		assertThat(emailCode("boss@theja.in")).isNull();
 		assertThat(this.staff.findByEmail("boss@theja.in").blockOptional()).isEmpty();
 	}
 

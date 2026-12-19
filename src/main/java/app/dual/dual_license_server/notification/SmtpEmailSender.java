@@ -1,0 +1,233 @@
+package app.dual.dual_license_server.notification;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import jakarta.mail.MessagingException;
+import jakarta.mail.internet.MimeMessage;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.MimeMessageHelper;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+import org.springframework.web.util.HtmlUtils;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
+
+import app.dual.dual_license_server.business.BusinessRole;
+import app.dual.dual_license_server.device.Device.Platform;
+import app.dual.dual_license_server.user.UserActivityDay;
+
+/**
+ * Sends email over SMTP ({@code spring.mail.*}) with the HTML templates in
+ * {@code templates/<name>.html}. Each {@code ${key}} is replaced with its HTML-escaped value; a
+ * key without a value fails the send (logged with the template and key, never the values).
+ * Active only when {@code spring.mail.host} is set.
+ */
+@Slf4j
+@Component
+@ConditionalOnExpression("!'${spring.mail.host:}'.isBlank()")
+public class SmtpEmailSender implements EmailSender {
+
+	private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{([A-Za-z]+)}");
+
+	private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("d MMM yyyy, h:mm a 'IST'", Locale.ENGLISH);
+
+	private final JavaMailSender mail;
+
+	private final MailProperties properties;
+
+	private final String from;
+
+	private final Clock clock;
+
+	private final Map<String, String> templates = new ConcurrentHashMap<>();
+
+	public SmtpEmailSender(JavaMailSender mail, MailProperties properties, @Value("${spring.mail.username:}") String username,
+			Clock clock) {
+		this.mail = mail;
+		this.properties = properties;
+		this.from = StringUtils.hasText(properties.from()) ? properties.from() : username;
+		this.clock = clock;
+	}
+
+	@Override
+	public Mono<Void> sendSignInCode(String email, String code) {
+		return send(email, "Your Dual App sign-in code: " + code, "sign-in-code", Map.of("code", code, "expiresMinutes", "10"));
+	}
+
+	@Override
+	public Mono<Void> sendWelcome(String email, String displayName) {
+		return send(email, "Welcome to Dual App", "welcome", Map.of("displayName", text(displayName)));
+	}
+
+	@Override
+	public Mono<Void> sendNewDeviceAlert(String email, String displayName, Platform platform, String model, long devicesUsed,
+			int maxDevices, Instant signedInAt) {
+		String device = deviceName(platform, model);
+		return send(email, "New sign-in on " + device, "new-device",
+				Map.of("displayName", text(displayName), "deviceName", device, "platform", platformName(platform), "signedInAt",
+						format(signedInAt), "devicesUsed", Long.toString(devicesUsed), "maxDevices",
+						(maxDevices < 0) ? "unlimited" : Integer.toString(maxDevices)));
+	}
+
+	@Override
+	public Mono<Void> sendBusinessInvite(String email, String businessName, String inviterName, BusinessRole role,
+			List<String> workspaceNames, String token, Instant expiresAt) {
+		String inviter = StringUtils.hasText(inviterName) ? inviterName : businessName;
+		return send(email, inviter + " invited you to " + businessName + " on Dual App", "member-invite",
+				Map.of("email", email, "businessName", businessName, "inviterName", inviter, "roleName", roleName(role),
+						"workspaceNames", workspaceNames.isEmpty() ? "None yet" : String.join(", ", workspaceNames), "downloadUrl",
+						this.properties.downloadUrl() + "?invite=" + token, "expiresAt", format(expiresAt)));
+	}
+
+	@Override
+	public Mono<Void> sendOwnerInvite(String email, String ownerName, String businessName, String planCode, int seats, String token,
+			Instant expiresAt) {
+		return send(email, "Set up " + businessName + " on Dual App", "business-owner-invite",
+				Map.of("email", email, "ownerName", text(ownerName), "businessName", businessName, "planName", planName(planCode),
+						"seats", Integer.toString(seats), "billingCycle", "Monthly", "inviteUrl",
+						this.properties.consoleUrl() + "/invite/" + token, "expiresAt", format(expiresAt)));
+	}
+
+	@Override
+	public Mono<Void> sendSignedOutForSafety(String email, String displayName, Platform platform, String model, Instant revokedAt) {
+		String device = deviceName(platform, model);
+		return send(email, "We signed you out of Dual App on " + device, "signed-out-for-safety",
+				Map.of("displayName", text(displayName), "deviceName", device, "revokedAt", format(revokedAt)));
+	}
+
+	@Override
+	public Mono<Void> sendAccountDeleted(String email, String displayName, Instant deletedAt) {
+		return send(email, "Your Dual App account is deleted", "account-deleted",
+				Map.of("displayName", text(displayName), "deletedAt", format(deletedAt)));
+	}
+
+	@Override
+	public Mono<Void> sendStaffInvite(String email, String name, String consoleUrl) {
+		String html = "<!DOCTYPE html><html><body style=\"font-family: Arial, sans-serif; color: #1a1a1a;\"><p>Hi "
+				+ HtmlUtils.htmlEscape(text(name)) + ",</p><p>You're invited to Theja Admin. Sign in with this email at <a href=\""
+				+ HtmlUtils.htmlEscape(consoleUrl) + "\">" + HtmlUtils.htmlEscape(consoleUrl)
+				+ "</a>. You'll set up an authenticator app on your first sign-in.</p></body></html>";
+		return deliver(email, "You're invited to Theja Admin", html);
+	}
+
+	/** The template with every placeholder filled: the shared values, then {@code values}. */
+	String render(String template, Map<String, String> values) {
+		Map<String, String> all = new HashMap<>();
+		all.put("logoUrl", this.properties.logoUrl());
+		all.put("supportUrl", this.properties.supportUrl());
+		all.put("privacyUrl", this.properties.privacyUrl());
+		all.put("termsUrl", this.properties.termsUrl());
+		all.put("openAppUrl", this.properties.openAppUrl());
+		all.put("downloadUrl", this.properties.downloadUrl());
+		all.put("devicesUrl", this.properties.devicesUrl());
+		all.put("pricingUrl", this.properties.pricingUrl());
+		all.put("year", Integer.toString(ZonedDateTime.now(this.clock.withZone(UserActivityDay.ACTIVITY_ZONE)).getYear()));
+		all.putAll(values);
+		Matcher matcher = PLACEHOLDER.matcher(this.templates.computeIfAbsent(template, SmtpEmailSender::load));
+		StringBuilder html = new StringBuilder();
+		while (matcher.find()) {
+			String value = all.get(matcher.group(1));
+			if (value == null) {
+				log.error("Email template {} has no value for {}", template, matcher.group(1));
+				throw new IllegalStateException("Email template " + template + " has no value for " + matcher.group(1));
+			}
+			matcher.appendReplacement(html, Matcher.quoteReplacement(HtmlUtils.htmlEscape(value)));
+		}
+		matcher.appendTail(html);
+		return html.toString();
+	}
+
+	private Mono<Void> send(String to, String subject, String template, Map<String, String> values) {
+		return Mono.fromCallable(() -> render(template, values)).flatMap(html -> deliver(to, subject, html));
+	}
+
+	private Mono<Void> deliver(String to, String subject, String html) {
+		// JavaMailSender talks SMTP with blocking I/O, so it runs off the event loop.
+		return Mono.<Void>fromRunnable(() -> {
+			try {
+				MimeMessage message = this.mail.createMimeMessage();
+				MimeMessageHelper helper = new MimeMessageHelper(message, false, StandardCharsets.UTF_8.name());
+				helper.setFrom(this.from);
+				helper.setTo(to);
+				helper.setSubject(subject);
+				helper.setText(html, true);
+				this.mail.send(message);
+			}
+			catch (MessagingException ex) {
+				throw new IllegalStateException("Could not build the email", ex);
+			}
+		}).subscribeOn(Schedulers.boundedElastic());
+	}
+
+	private static String load(String template) {
+		try (InputStream in = new ClassPathResource("templates/" + template + ".html").getInputStream()) {
+			return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+		}
+		catch (IOException ex) {
+			throw new IllegalStateException("Missing email template " + template, ex);
+		}
+	}
+
+	private String format(Instant instant) {
+		return DATE_TIME.format(instant.atZone(UserActivityDay.ACTIVITY_ZONE));
+	}
+
+	private static String text(String value) {
+		return StringUtils.hasText(value) ? value : "there";
+	}
+
+	static String platformName(Platform platform) {
+		return switch (platform) {
+			case ANDROID -> "Android";
+			case IOS -> "iOS";
+			case WINDOWS -> "Windows";
+			case MACOS -> "macOS";
+			case WEB -> "Web";
+			default -> platform.name();
+		};
+	}
+
+	private static String deviceName(Platform platform, String model) {
+		return StringUtils.hasText(model) ? model : platformName(platform);
+	}
+
+	private static String roleName(BusinessRole role) {
+		if (role == null) {
+			return "Member";
+		}
+		return switch (role) {
+			case OWNER -> "Owner";
+			case ADMIN -> "Admin";
+			case BILLING -> "Billing";
+		};
+	}
+
+	/** {@code business-plus} → {@code Business Plus}. */
+	static String planName(String planCode) {
+		StringBuilder name = new StringBuilder();
+		for (String part : planCode.split("-")) {
+			if (!part.isEmpty()) {
+				name.append(name.isEmpty() ? "" : " ").append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
+			}
+		}
+		return name.toString();
+	}
+
+}

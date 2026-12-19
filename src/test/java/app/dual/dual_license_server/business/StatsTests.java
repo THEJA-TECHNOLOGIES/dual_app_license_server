@@ -16,6 +16,7 @@ import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.test.context.bean.override.convention.TestBean;
 
+import app.dual.dual_license_server.user.User;
 import app.dual.dual_license_server.user.UserActivityDay;
 
 /** {@code GET /v1/business/stats} for a seeded Business. */
@@ -36,6 +37,21 @@ class StatsTests extends BusinessTestBase {
 	}
 
 	@Test
+	void businessMembersActivityRowsCarryTheBusiness() throws InterruptedException {
+		Session owner = ownerOf("business-plus", 10);
+		String businessId = this.mongo.findById(owner.userId(), User.class).block().businessId();
+		Query rows = Query.query(Criteria.where("userId").is(owner.userId()));
+		long deadline = System.nanoTime() + 5_000_000_000L;
+		while (!this.mongo.exists(rows, UserActivityDay.class).block()) {
+			assertThat(System.nanoTime()).as("no activity row within 5s").isLessThan(deadline);
+			Thread.sleep(50);
+		}
+		UserActivityDay row = this.mongo.findOne(rows, UserActivityDay.class).block();
+		assertThat(row.edition()).isEqualTo(User.Edition.BUSINESS);
+		assertThat(row.businessId()).isEqualTo(businessId);
+	}
+
+	@Test
 	void numbersForASeededBusiness() {
 		Session owner = ownerOf("business-plus", 10);
 		Session plain = member(owner, null);
@@ -51,7 +67,7 @@ class StatsTests extends BusinessTestBase {
 		// The plain member was also active 3 days ago.
 		LocalDate today = LocalDate.now(UserActivityDay.ACTIVITY_ZONE);
 		this.mongo.insert(new UserActivityDay("old-" + plain.userId(), plain.userId(), today.minusDays(3).toString(), null, null,
-				Instant.now())).block();
+				Instant.now(), null, null)).block();
 
 		String stats = get("/v1/business/stats", owner).expectStatus().isOk().expectBody(String.class).returnResult()
 			.getResponseBody();

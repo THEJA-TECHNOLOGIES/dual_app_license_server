@@ -48,6 +48,8 @@ import app.dual.dual_license_server.linkedaccount.dto.response.LinkedAccountList
 import app.dual.dual_license_server.linkedaccount.dto.response.LinkedAccountResponse;
 import app.dual.dual_license_server.linkedaccount.dto.response.SyncWorkspaceResponse;
 import app.dual.dual_license_server.linkedaccount.mapper.LinkedAccountMapper;
+import app.dual.dual_license_server.user.ProductEvent;
+import app.dual.dual_license_server.user.ProductEventService;
 import app.dual.dual_license_server.user.User;
 import app.dual.dual_license_server.user.UserService;
 
@@ -90,6 +92,8 @@ public class LinkedAccountService {
 	private final DeviceService devices;
 
 	private final AuditService audit;
+
+	private final ProductEventService productEvents;
 
 	private final Clock clock;
 
@@ -171,9 +175,10 @@ public class LinkedAccountService {
 				.flatMap(count -> {
 					int limit = managed.linkedAccountLimit();
 					if (limit != PlanProperties.UNLIMITED && count >= limit) {
-						return Mono.error(new ApiException(ErrorCode.PLAN_LIMIT,
+						return this.productEvents.limitHit(userId, ProductEvent.Type.PLAN_LIMIT_HIT, "WORKSPACE_LINKED_ACCOUNTS", null)
+							.then(Mono.error(new ApiException(ErrorCode.PLAN_LIMIT,
 								"This workspace allows " + limit + " linked account(s). Upgrade or remove one to add another.")
-							.with("limit", limit));
+							.with("limit", limit)));
 					}
 					Instant now = this.clock.instant();
 					LinkedAccount account = LinkedAccount.builder()
@@ -439,9 +444,10 @@ public class LinkedAccountService {
 				}
 				return this.accounts.countByUserIdAndDeletedAtIsNull(userId)
 					.flatMap(count -> (count >= limit)
-							? Mono.error(new ApiException(ErrorCode.PLAN_LIMIT,
+							? this.productEvents.limitHit(userId, ProductEvent.Type.PLAN_LIMIT_HIT, "LINKED_ACCOUNTS", null)
+								.then(Mono.error(new ApiException(ErrorCode.PLAN_LIMIT,
 									"Your plan allows " + limit + " linked account(s). Upgrade or remove one to add another.")
-								.with("limit", limit))
+								.with("limit", limit)))
 							: Mono.empty());
 			});
 	}

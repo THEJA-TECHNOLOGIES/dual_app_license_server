@@ -3,7 +3,16 @@ package app.dual.dual_license_server.admin.mapper;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 
+import java.util.List;
+
+import app.dual.dual_license_server.admin.DailyStats;
+import app.dual.dual_license_server.admin.Note;
 import app.dual.dual_license_server.admin.Staff;
+import app.dual.dual_license_server.admin.dto.request.AdminOnboardBusinessRequest;
+import app.dual.dual_license_server.admin.dto.request.AdminUpdateBusinessRequest;
+import app.dual.dual_license_server.admin.dto.response.AnalyticsSnapshotResponse;
+import app.dual.dual_license_server.admin.dto.response.AdminBusinessDetailResponse;
+import app.dual.dual_license_server.admin.dto.response.AdminBusinessResponse;
 import app.dual.dual_license_server.admin.dto.response.AdminActivityDayResponse;
 import app.dual.dual_license_server.admin.dto.response.AdminAuditEventResponse;
 import app.dual.dual_license_server.admin.dto.response.AdminDeviceResponse;
@@ -13,8 +22,17 @@ import app.dual.dual_license_server.admin.dto.response.AdminUserResponse;
 import app.dual.dual_license_server.admin.dto.response.SearchResponse;
 import app.dual.dual_license_server.admin.dto.response.SignedInStaffResponse;
 import app.dual.dual_license_server.admin.dto.response.StaffResponse;
+import app.dual.dual_license_server.admin.dto.response.AdminWorkspaceResponse;
+import app.dual.dual_license_server.admin.dto.response.NoteResponse;
+import app.dual.dual_license_server.admin.dto.response.SiteHealthDomainResponse;
+import app.dual.dual_license_server.report.SiteFailure;
 import app.dual.dual_license_server.business.AuditEvent;
 import app.dual.dual_license_server.business.Business;
+import app.dual.dual_license_server.business.Workspace;
+import app.dual.dual_license_server.business.dto.request.OnboardBusinessRequest;
+import app.dual.dual_license_server.business.dto.request.UpdateBusinessRequest;
+import app.dual.dual_license_server.business.dto.response.PolicyResponse;
+import app.dual.dual_license_server.business.dto.response.SeatsResponse;
 import app.dual.dual_license_server.device.Device;
 import app.dual.dual_license_server.license.License;
 import app.dual.dual_license_server.linkedaccount.LinkedAccount;
@@ -25,6 +43,8 @@ import app.dual.dual_license_server.user.UserActivityDay;
 public interface AdminMapper {
 
 	SignedInStaffResponse toSignedIn(Staff staff);
+
+	AnalyticsSnapshotResponse toSnapshot(DailyStats stats);
 
 	StaffResponse toStaff(Staff staff);
 
@@ -61,5 +81,31 @@ public interface AdminMapper {
 	@Mapping(target = "id", source = "device.id")
 	@Mapping(target = "userId", source = "device.userId")
 	SearchResponse.DeviceHit toDeviceHit(Device device, String userEmail);
+
+	OnboardBusinessRequest toOnboard(AdminOnboardBusinessRequest request);
+
+	UpdateBusinessRequest toUpdate(AdminUpdateBusinessRequest request);
+
+	@Mapping(target = "id", source = "business.id")
+	@Mapping(target = "seats", source = "seats")
+	AdminBusinessResponse toBusiness(Business business, String ownerEmail, boolean ownerJoined, SeatsResponse seats, long workspaces,
+			long linkedAccounts);
+
+	@Mapping(target = "id", source = "business.id")
+	@Mapping(target = "seats", source = "seats")
+	@Mapping(target = "name", source = "business.name")
+	@Mapping(target = "status", source = "business.status")
+	@Mapping(target = "policy", source = "policy")
+	AdminBusinessDetailResponse toBusinessDetail(Business business, String contactPhoneMasked, AdminBusinessDetailResponse.Owner owner,
+			SeatsResponse seats, AdminBusinessDetailResponse.Limits limits, PolicyResponse policy,
+			AdminBusinessDetailResponse.Counts counts);
+
+	@Mapping(target = "id", source = "workspace.id")
+	@Mapping(target = "createdAt", source = "workspace.createdAt")
+	AdminWorkspaceResponse toWorkspace(Workspace workspace, long linkedAccountCount, List<AdminLinkedAccountResponse> linkedAccounts);
+
+	NoteResponse toNote(Note note);
+
+	SiteHealthDomainResponse.Report toSiteFailureReport(SiteFailure failure);
 
 }

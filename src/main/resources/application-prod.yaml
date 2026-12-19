@@ -8,3 +8,6 @@ springdoc:
 app:
   cors:
     allowed-origins: ""
+  # No default site under prod: APP_MAIL_SITE_URL must be set.
+  mail:
+    site-url: ""

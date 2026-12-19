@@ -1,4 +1,4 @@
-package app.dual.dual_license_server.admin;
+package app.dual.dual_license_server.common.security;
 
 import java.net.URLEncoder;
 import java.nio.ByteBuffer;
@@ -15,9 +15,9 @@ import javax.crypto.spec.SecretKeySpec;
  * RFC 6238 TOTP as authenticator apps use it: HMAC-SHA1, 6 digits, 30-second steps, secrets as
  * Base32 (RFC 4648, no padding). Checks accept the current step and one either side.
  */
-final class Totp {
+public final class Totp {
 
-	static final long PERIOD_SECONDS = 30;
+	public static final long PERIOD_SECONDS = 30;
 
 	private static final String BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
@@ -27,13 +27,13 @@ final class Totp {
 	}
 
 	/** A new 160-bit secret, Base32. */
-	static String newSecret() {
+	public static String newSecret() {
 		byte[] bytes = new byte[20];
 		RANDOM.nextBytes(bytes);
 		return base32(bytes);
 	}
 
-	static long step(Instant at) {
+	public static long step(Instant at) {
 		return Math.floorDiv(at.getEpochSecond(), PERIOD_SECONDS);
 	}
 
@@ -41,7 +41,7 @@ final class Totp {
 	 * The step {@code code} matches (current or one either side) if it is later than
 	 * {@code lastStep}; otherwise -1.
 	 */
-	static long matchingStep(String secret, String code, Instant now, long lastStep) {
+	public static long matchingStep(String secret, String code, Instant now, long lastStep) {
 		if (code == null || !code.matches("\\d{6}")) {
 			return -1;
 		}
@@ -56,7 +56,7 @@ final class Totp {
 	}
 
 	/** The 6-digit code for {@code step}. */
-	static String code(String secret, long step) {
+	public static String code(String secret, long step) {
 		try {
 			Mac mac = Mac.getInstance("HmacSHA1");
 			mac.init(new SecretKeySpec(unbase32(secret), "HmacSHA1"));
@@ -72,13 +72,18 @@ final class Totp {
 	}
 
 	/** {@code otpauth://totp/Theja%20Admin:email?secret=...&issuer=Theja%20Admin} for the QR code. */
-	static String otpauthUri(String email, String secret) {
-		String issuer = URLEncoder.encode("Theja Admin", StandardCharsets.UTF_8).replace("+", "%20");
+	public static String otpauthUri(String email, String secret) {
+		return otpauthUri("Theja Admin", email, secret);
+	}
+
+	/** {@code otpauth://totp/<issuer>:email?secret=...&issuer=<issuer>} for the QR code. */
+	public static String otpauthUri(String issuerName, String email, String secret) {
+		String issuer = URLEncoder.encode(issuerName, StandardCharsets.UTF_8).replace("+", "%20");
 		return "otpauth://totp/" + issuer + ":" + URLEncoder.encode(email, StandardCharsets.UTF_8) + "?secret=" + secret
 				+ "&issuer=" + issuer + "&algorithm=SHA1&digits=6&period=" + PERIOD_SECONDS;
 	}
 
-	static String base32(byte[] bytes) {
+	public static String base32(byte[] bytes) {
 		StringBuilder out = new StringBuilder();
 		int buffer = 0;
 		int bits = 0;
@@ -96,7 +101,7 @@ final class Totp {
 		return out.toString();
 	}
 
-	static byte[] unbase32(String text) {
+	public static byte[] unbase32(String text) {
 		ByteBuffer out = ByteBuffer.allocate(text.length() * 5 / 8);
 		int buffer = 0;
 		int bits = 0;

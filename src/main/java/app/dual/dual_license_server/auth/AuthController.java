@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.auth.dto.request.CompleteRequest;
+import app.dual.dual_license_server.auth.dto.request.ConsoleTotpRequest;
 import app.dual.dual_license_server.auth.dto.request.EmailStartRequest;
 import app.dual.dual_license_server.auth.dto.request.EmailVerifyRequest;
 import app.dual.dual_license_server.auth.dto.request.IdTokenRequest;
@@ -69,6 +70,17 @@ public class AuthController {
 	@PostMapping("/email/verify")
 	Mono<SignInResponse> verifyEmail(@Valid @RequestBody EmailVerifyRequest body, @ClientAddress String clientIp) {
 		return this.auth.signInWithEmail(body, clientIp);
+	}
+
+	@Operation(summary = "Finish a console sign-in with 2-step on", description = "After console email sign-in answered `next: TOTP`, exchanges its `pendingToken` and a current authenticator code for tokens. The pending token is single use, lasts 5 minutes and allows 5 wrong codes. Limit: 200 per hour per IP.")
+	@ApiResponse(responseCode = "200", description = "Signed in: token pair, user and device.", content = @Content(schema = @Schema(implementation = SignInResponse.class)))
+	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "`/problems/invalid-totp` (wrong code) or `/problems/invalid-pending-sign-in` (unknown, expired, used, or 5 wrong codes).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/account-disabled`, `/problems/member-suspended` or `/problems/business-suspended`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited` (with `Retry-After`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@PostMapping("/console/totp")
+	Mono<SignInResponse> consoleTotp(@Valid @RequestBody ConsoleTotpRequest body, @ClientAddress String clientIp) {
+		return this.auth.completeConsoleTotp(body, clientIp);
 	}
 
 	@Operation(summary = "Sign in or sign up with Google", description = "Verifies a Google ID token (signature, issuer, audience, expiry, verified email). `SIGN_IN` signs in the existing account (linking Google to an account with the same verified email); `SIGN_UP` creates the account. Registers the device and returns tokens. Limit: 200 per hour per IP.")

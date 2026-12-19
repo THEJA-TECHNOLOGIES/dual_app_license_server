@@ -19,7 +19,7 @@ class AdminStaffTests extends AdminTestBase {
 			.jsonPath("$.status").isEqualTo("INVITED")
 			.jsonPath("$.role").isEqualTo("SUPPORT")
 			.jsonPath("$.invitedBy").isEqualTo(owner.staffId());
-		assertThat(sender().staffInviteUrl(email)).isEqualTo("https://admin.theja.in");
+		assertThat(sender().staffInviteUrl(email)).isEqualTo("https://dualapp.theja.in/admin");
 		post("/admin/v1/staff", owner, Map.of("email", email, "name", "Ravi", "role", "SUPPORT", "reason", "Joining support"))
 			.expectStatus().isEqualTo(409);
 		post("/admin/v1/staff", owner, Map.of("email", "ravi@gmail.com", "name", "Ravi", "role", "SUPPORT", "reason", "Joining support"))

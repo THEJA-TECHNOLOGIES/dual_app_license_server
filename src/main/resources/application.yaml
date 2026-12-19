@@ -7,8 +7,9 @@ spring:
     representation:
       uuid: standard
   mail:
-    subject: Dual App
-    host: webmail.genuinematch.io
+    # Empty: local runs and new clones send no real email (the logging sender is used).
+    # Prod sets SPRING_MAIL_HOST.
+    host: ""
     port: 465
     properties:
       mail.smtp.auth: true
@@ -98,9 +99,10 @@ app:
       login-sync: false
       max-workspaces: -1
       max-linked-accounts-per-workspace: -1
-  # POST /dev/businesses (temporary Business onboarding). Never true under prod.
+  # POST /dev/businesses (temporary Business onboarding). Off by default; local runs turn it on
+  # with APP_DEV_TOOLS_ENABLED=true in the run configuration. Never true under prod.
   dev-tools:
-    enabled: true
+    enabled: false
   # License token lifetime (exp) and offline grace after it (grace = exp + grace).
   license:
     valid-for: 7d
@@ -127,11 +129,34 @@ app:
       - /swagger-ui.html
       - /swagger-ui/**
       - /webjars/swagger-ui/**
+  # Shared email values. from is required under prod (APP_MAIL_FROM); the links fill the
+  # templates in src/main/resources/templates/ (APP_MAIL_LOGO_URL and so on).
+  mail:
+    from: "no_reply@jollyjunction.in"
+    logo-url: "https://dualapp.theja.in/logo.png"
+    support-url: "https://dualapp.theja.in/support/"
+    privacy-url: "https://dualapp.theja.in/privacy/"
+    terms-url: "https://dualapp.theja.in/terms/"
+    open-app-url: "https://dualapp.theja.in/"
+    download-url: "https://dualapp.theja.in/"
+    devices-url: "https://dualapp.theja.in"
+    pricing-url: "https://dualapp.theja.in/pricing"
+    console-url: "https://console.dualapp.theja.in"
+    # The one site (website, Business console, Theja Admin at /admin); staff invites link to
+    # <site-url>/admin. Required under prod (APP_MAIL_SITE_URL); application-prod.yaml blanks this.
+    site-url: http://localhost:3000
+  # Theja Admin (/admin/v1): app.admin.allowed-domain (staff email domain) comes from the
+  # environment (APP_ADMIN_ALLOWED_DOMAIN) and is required under prod.
   # Browser clients only (mobile and desktop apps don't use CORS). Production origins come from
   # APP_CORS_ALLOWED_ORIGINS; application-prod.yaml allows none by default.
   cors:
     allowed-origins:
       - http://localhost:3000
+      - http://localhost:3001
+      - https://dualapp.theja.in
+      - https://test-dualapp.theja.in
+      - https://console.dualapp.theja.in
+      - https://test-console.dualapp.theja.in
     allowed-methods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
     allowed-headers: [Authorization, Content-Type]
     allow-credentials: false

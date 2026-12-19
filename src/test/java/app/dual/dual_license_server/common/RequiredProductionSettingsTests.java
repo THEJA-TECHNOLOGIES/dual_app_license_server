@@ -16,7 +16,10 @@ class RequiredProductionSettingsTests {
 			.withProperty("app.auth.google.client-ids", "g")
 			.withProperty("app.auth.apple.audiences", "a")
 			.withProperty("app.admin.allowed-domain", "theja.in")
-			.withProperty("app.admin.google-client-ids", "admin");
+			.withProperty("app.mail.from", "Dual App <no-reply@example.com>")
+			.withProperty("spring.mail.host", "smtp.example.com")
+			.withProperty("app.mail.site-url", "https://dualapp.theja.in")
+			.withProperty("app.jwt.issuer", "https://api.dualapp.theja.in");
 		env.setActiveProfiles("prod");
 		return env;
 	}
@@ -35,6 +38,24 @@ class RequiredProductionSettingsTests {
 		assertThatIllegalStateException()
 			.isThrownBy(() -> new RequiredProductionSettings().postProcessEnvironment(env, new SpringApplication()))
 			.withMessageContaining("APP_ADMIN_ALLOWED_DOMAIN");
+	}
+
+	@Test
+	void prodWithoutTheIssuerFailsNamingIt() {
+		MockEnvironment env = prodWithAllButDataKey().withProperty("app.data-key", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+			.withProperty("app.jwt.issuer", "");
+		assertThatIllegalStateException()
+			.isThrownBy(() -> new RequiredProductionSettings().postProcessEnvironment(env, new SpringApplication()))
+			.withMessageContaining("APP_JWT_ISSUER");
+	}
+
+	@Test
+	void prodWithoutTheSiteUrlFailsNamingIt() {
+		MockEnvironment env = prodWithAllButDataKey().withProperty("app.data-key", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+			.withProperty("app.mail.site-url", "");
+		assertThatIllegalStateException()
+			.isThrownBy(() -> new RequiredProductionSettings().postProcessEnvironment(env, new SpringApplication()))
+			.withMessageContaining("APP_MAIL_SITE_URL");
 	}
 
 	@Test

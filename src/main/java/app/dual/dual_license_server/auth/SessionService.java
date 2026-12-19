@@ -182,7 +182,9 @@ public class SessionService {
 		Update insertOnly = new Update().setOnInsert("_id", Ids.newId())
 			.setOnInsert("platform", result.device().platform())
 			.setOnInsert("appVersion", result.device().appVersion())
-			.setOnInsert("firstSeenAt", now);
+			.setOnInsert("firstSeenAt", now)
+			.setOnInsert("edition", result.user().edition())
+			.setOnInsert("businessId", result.user().businessId());
 		Mono.defer(() -> this.mongo.upsert(today, insertOnly, UserActivityDay.class))
 			.subscribe(null, error -> log.warn("Could not record activity day: {}", error.toString()));
 	}

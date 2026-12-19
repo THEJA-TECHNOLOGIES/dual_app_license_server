@@ -1,0 +1,9 @@
+# Tests never send real email: a blank host keeps LoggingEmailSender (or a test's CapturingEmailSender).
+spring:
+  mail:
+    host: ""
+app:
+  analytics:
+    # No nightly job or startup snapshot in tests, and no reuse of live answers between requests.
+    nightly-enabled: false
+    cache-ttl: 0s

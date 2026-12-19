@@ -97,6 +97,8 @@ class UserActivityDayTests {
 		assertThat(row.platform()).isEqualTo(Platform.ANDROID);
 		assertThat(row.appVersion()).isEqualTo("3.0.0");
 		assertThat(row.firstSeenAt()).isNotNull();
+		assertThat(row.edition()).isEqualTo(User.Edition.PERSONAL);
+		assertThat(row.businessId()).isNull();
 	}
 
 	@Test

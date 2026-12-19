@@ -49,12 +49,12 @@ class RepositoriesTests {
 	@Test
 	void userByEmailAndUniqueEmail() {
 		String email = Ids.newId() + "@example.com";
-		User user = new User(Ids.newId(), email, User.Status.ACTIVE, "free", NOW, null, null, null, null);
+		User user = new User(Ids.newId(), email, User.Status.ACTIVE, "free", NOW, null, null, null, null, null, null, null, null);
 
 		StepVerifier.create(this.users.insert(user).then(this.users.findByEmail(email)))
 			.expectNext(user)
 			.verifyComplete();
-		StepVerifier.create(this.users.insert(new User(Ids.newId(), email, User.Status.ACTIVE, "free", NOW, null, null, null, null)))
+		StepVerifier.create(this.users.insert(new User(Ids.newId(), email, User.Status.ACTIVE, "free", NOW, null, null, null, null, null, null, null, null)))
 			.expectError(DuplicateKeyException.class)
 			.verify();
 	}

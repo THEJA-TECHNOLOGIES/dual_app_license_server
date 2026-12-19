@@ -27,6 +27,8 @@ import app.dual.dual_license_server.device.dto.response.DeviceResponse;
 import app.dual.dual_license_server.device.event.DeviceAddedEvent;
 import app.dual.dual_license_server.device.mapper.DeviceMapper;
 import app.dual.dual_license_server.linkedaccount.LinkedAccountDeviceRepository;
+import app.dual.dual_license_server.user.ProductEvent;
+import app.dual.dual_license_server.user.ProductEventService;
 
 /** Registers devices at sign-in and enforces the plan's device limit on the server. */
 @Service
@@ -48,6 +50,8 @@ public class DeviceService {
 	private final ApplicationEventPublisher events;
 
 	private final ReactiveMongoTemplate mongo;
+
+	private final ProductEventService productEvents;
 
 	private final Clock clock;
 
@@ -187,18 +191,19 @@ public class DeviceService {
 		}
 		return deviceLimit(userId, planCode)
 			.filter(max -> max != PlanProperties.UNLIMITED)
-			.flatMap(max -> countWithin(userId, max));
+			.flatMap(max -> countWithin(userId, max, info.platform()));
 	}
 
-	private Mono<Void> countWithin(String userId, int max) {
+	private Mono<Void> countWithin(String userId, int max, Platform platform) {
 		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
 			.filter(device -> device.platform() != Platform.WEB)
 			.collectList()
 			.flatMap(active -> active.size() < max ? Mono.empty()
-					: Mono.error(new ApiException(ErrorCode.DEVICE_LIMIT,
+					: this.productEvents.limitHit(userId, ProductEvent.Type.DEVICE_LIMIT_HIT, "DEVICES", platform)
+						.then(Mono.error(new ApiException(ErrorCode.DEVICE_LIMIT,
 							"Your plan allows " + max + " device(s). Remove one to sign in here.")
 						.with("maxDevices", max)
-						.with("devices", this.mapper.toSummaries(active))));
+						.with("devices", this.mapper.toSummaries(active)))));
 	}
 
 	private Mono<Device> insertNew(String userId, DeviceInfo info, Instant now) {

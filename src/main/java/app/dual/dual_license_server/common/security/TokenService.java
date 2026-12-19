@@ -12,6 +12,7 @@ import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.ECDSASigner;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -52,14 +53,17 @@ public class TokenService {
 
 	private final Clock clock;
 
+	private final ApplicationEventPublisher events;
+
 	public TokenService(SigningKeys keys, JwtProperties properties, RefreshTokenRepository refreshTokens,
-			ReactiveMongoTemplate mongo, Clock clock) throws JOSEException {
+			ReactiveMongoTemplate mongo, Clock clock, ApplicationEventPublisher events) throws JOSEException {
 		this.keys = keys;
 		this.signer = new ECDSASigner(keys.privateKey());
 		this.properties = properties;
 		this.refreshTokens = refreshTokens;
 		this.mongo = mongo;
 		this.clock = clock;
+		this.events = events;
 	}
 
 	/** Access token: claims {@code iss aud sub did plan iat exp jti}, header {@code kid}, 15 minutes. */
@@ -123,14 +127,14 @@ public class TokenService {
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_REFRESH_TOKEN)))
 			.flatMap(token -> {
 				if (token.usedAt() != null || token.revokedAt() != null) {
-					return revokeFamily(token.familyId()).then(Mono.error(new ApiException(ErrorCode.TOKEN_REUSED)));
+					return revokeReused(token).then(Mono.error(new ApiException(ErrorCode.TOKEN_REUSED)));
 				}
 				if (!token.expiresAt().isAfter(now)) {
 					return Mono.error(new ApiException(ErrorCode.INVALID_REFRESH_TOKEN));
 				}
 				return markUsed(token, now)
 					// Lost a race with another request presenting the same token: treat as reuse.
-					.switchIfEmpty(revokeFamily(token.familyId()).then(Mono.error(new ApiException(ErrorCode.TOKEN_REUSED))))
+					.switchIfEmpty(revokeReused(token).then(Mono.error(new ApiException(ErrorCode.TOKEN_REUSED))))
 					.flatMap(used -> create(used.userId(), used.deviceId(), used.familyId()))
 					.map(next -> new RefreshRotation(token.userId(), token.deviceId(), next));
 			});
@@ -143,6 +147,19 @@ public class TokenService {
 
 	public Mono<Void> revokeFamily(String familyId) {
 		return revokeWhere(Criteria.where("familyId").is(familyId));
+	}
+
+	/**
+	 * Reuse: revokes the family and, only if that revoked live tokens (not a token already
+	 * revoked by sign-out or removal), publishes {@link SignedOutForSafetyEvent}.
+	 */
+	private Mono<Void> revokeReused(RefreshToken token) {
+		Instant now = this.clock.instant();
+		Query live = Query.query(Criteria.where("familyId").is(token.familyId()).and("revokedAt").isNull());
+		return this.mongo.updateMulti(live, new Update().set("revokedAt", now), RefreshToken.class)
+			.filter(result -> result.getModifiedCount() > 0)
+			.doOnNext(_ -> this.events.publishEvent(new SignedOutForSafetyEvent(token.userId(), token.deviceId(), now)))
+			.then();
 	}
 
 	private Mono<IssuedRefreshToken> create(String userId, String deviceId, String familyId) {

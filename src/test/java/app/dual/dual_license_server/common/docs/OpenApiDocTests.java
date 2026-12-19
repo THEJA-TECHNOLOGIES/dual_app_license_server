@@ -69,16 +69,18 @@ class OpenApiDocTests {
 		String doc = json();
 		for (String type : List.of("account-disabled", "account-exists", "account-not-found", "email-required", "email-unavailable", "invalid-sign-up-token", "code-expired", "device-limit", "device-not-found", "invalid-code", "linked-account-not-found", "plan-limit", "personal-only", "not-enough-seats", "invite-not-found", "invite-expired", "business-suspended", "member-suspended", "not-business-admin", "business-role-required", "member-not-found", "owner-change-not-allowed", "invalid-transfer-target", "no-license-for-web", "console-only", "workspace-not-found", "workspace-name-taken", "restore-window-passed", "invalid-workspace-member", "type-not-allowed", "duplicate-identifier", "device-wiped",
 				"invalid-id-token", "invalid-pending-sign-in", "invalid-refresh-token", "rate-limited", "token-reused",
-				"too-many-attempts", "admin-domain-not-allowed", "admin-not-staff", "invalid-totp", "admin-session-expired",
-				"step-up-required", "admin-role-required", "admin-ip-not-allowed", "last-owner", "self-change-not-allowed",
-				"staff-not-found", "user-not-found")) {
+				"too-many-attempts", "admin-not-staff", "invalid-totp", "admin-session-expired",
+				"step-up-required", "admin-role-required", "last-owner", "self-change-not-allowed",
+				"staff-not-found", "user-not-found", "business-not-found", "email-is-personal", "owner-already-joined", "owner-not-joined", "owner-must-transfer", "console-2fa-enabled")) {
 			assertThat(doc).as(type).contains("/problems/" + type);
 		}
 	}
 
 	@Test
 	void committedSpecMatchesTheCode() throws IOException {
-		String generated = this.client.get().uri("/v3/api-docs.yaml").exchange().expectStatus().isOk()
+		// The spec is larger than WebClient's default 256 KB buffer.
+		String generated = this.client.mutate().codecs(codecs -> codecs.defaultCodecs().maxInMemorySize(4 * 1024 * 1024)).build()
+			.get().uri("/v3/api-docs.yaml").exchange().expectStatus().isOk()
 			.expectBody(String.class).returnResult().getResponseBody();
 		assertThat(generated).startsWith("openapi:");
 		String committed = Files.exists(COMMITTED) ? Files.readString(COMMITTED, StandardCharsets.UTF_8) : null;

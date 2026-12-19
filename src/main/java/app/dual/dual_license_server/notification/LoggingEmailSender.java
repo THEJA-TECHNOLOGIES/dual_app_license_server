@@ -1,8 +1,10 @@
 package app.dual.dual_license_server.notification;
 
 import java.time.Instant;
+import java.util.List;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
@@ -13,11 +15,13 @@ import app.dual.dual_license_server.device.Device.Platform;
 /**
  * Development stand-in for a real email provider: logs at DEBUG so a developer can sign in
  * locally (enable with {@code LOGGING_LEVEL_APP_DUAL_DUAL_LICENSE_SERVER_NOTIFICATION=DEBUG}). Never active under {@code prod}, so
- * production never logs codes.
+ * production never logs codes. Only when {@code spring.mail.host} is blank; otherwise
+ * {@link SmtpEmailSender} sends.
  */
 @Slf4j
 @Component
 @Profile("!prod")
+@ConditionalOnExpression("'${spring.mail.host:}'.isBlank()")
 class LoggingEmailSender implements EmailSender {
 
 	@Override
@@ -26,20 +30,38 @@ class LoggingEmailSender implements EmailSender {
 	}
 
 	@Override
-	public Mono<Void> sendWelcome(String email) {
+	public Mono<Void> sendWelcome(String email, String displayName) {
 		return Mono.fromRunnable(() -> log.debug("Welcome email for {}", mask(email)));
 	}
 
 	@Override
-	public Mono<Void> sendNewDeviceAlert(String email, Platform platform, String model) {
+	public Mono<Void> sendNewDeviceAlert(String email, String displayName, Platform platform, String model, long devicesUsed,
+			int maxDevices, Instant signedInAt) {
 		return Mono.fromRunnable(() -> log.debug("New device email for {}: {} {}", mask(email), platform, model));
 	}
 
 	@Override
 	public Mono<Void> sendBusinessInvite(String email, String businessName, String inviterName, BusinessRole role,
-			String token, Instant expiresAt) {
+			List<String> workspaceNames, String token, Instant expiresAt) {
 		return Mono.fromRunnable(() -> log.debug("Business invite for {} to {} as {} (until {}): token {}", mask(email),
 				businessName, role, expiresAt, token));
+	}
+
+	@Override
+	public Mono<Void> sendOwnerInvite(String email, String ownerName, String businessName, String planCode, int seats, String token,
+			Instant expiresAt) {
+		return Mono.fromRunnable(() -> log.debug("Owner invite for {} to {} on {} (until {}): token {}", mask(email), businessName,
+				planCode, expiresAt, token));
+	}
+
+	@Override
+	public Mono<Void> sendSignedOutForSafety(String email, String displayName, Platform platform, String model, Instant revokedAt) {
+		return Mono.fromRunnable(() -> log.debug("Signed out for safety email for {}: {} {}", mask(email), platform, model));
+	}
+
+	@Override
+	public Mono<Void> sendAccountDeleted(String email, String displayName, Instant deletedAt) {
+		return Mono.fromRunnable(() -> log.debug("Account deleted email for {}", mask(email)));
 	}
 
 	static String mask(String email) {
@@ -49,7 +71,7 @@ class LoggingEmailSender implements EmailSender {
 
 	@Override
 	public Mono<Void> sendStaffInvite(String email, String name, String consoleUrl) {
-		return Mono.fromRunnable(() -> log.debug("Theja Admin invite for {}: sign in at {}", mask(email), consoleUrl));
+		return Mono.fromRunnable(() -> log.debug("Theja Admin invite for {}: sign in with this email at {}", mask(email), consoleUrl));
 	}
 
 }

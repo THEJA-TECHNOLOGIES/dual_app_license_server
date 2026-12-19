@@ -13,6 +13,7 @@ import app.dual.dual_license_server.user.dto.response.MeResponse;
 public interface UserMapper {
 
 	@Mapping(target = "id", source = "user.id")
+	@Mapping(target = "console2fa", expression = "java(business == null ? null : Boolean.TRUE.equals(user.consoleTotpEnabled()))")
 	MeResponse toMe(User user, Plan limits, BusinessSummaryResponse business);
 
 }
