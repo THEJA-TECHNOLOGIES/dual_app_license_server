@@ -14,10 +14,10 @@ class ProdProfileTests extends DeployedProfileTestBase {
 	@Test
 	void hidesApiDocsAndUsesTheProductionValues() {
 		this.client.get().uri("/v3/api-docs").exchange().expectStatus().isUnauthorized();
-		assertThat(this.environment.getProperty("app.mail.site-url")).isEqualTo("https://dualapp.theja.in");
-		assertThat(this.environment.getProperty("app.mail.console-url")).isEqualTo("https://console.dualapp.theja.in");
-		assertThat(this.environment.getProperty("app.admin.cookie-secure", Boolean.class)).isTrue();
-		assertThat(this.environment.getProperty("app.cors.allowed-origins[0]")).isEqualTo("https://dualapp.theja.in");
+		assertThat(fromProfileFile("app.mail.site-url")).isEqualTo("https://dualapp.theja.in");
+		assertThat(fromProfileFile("app.mail.console-url")).isEqualTo("https://console.dualapp.theja.in");
+		assertThat(fromProfileFile("app.admin.cookie-secure")).isEqualTo("true");
+		assertThat(fromProfileFile("app.cors.allowed-origins[0]")).isEqualTo("https://dualapp.theja.in");
 		assertThat(this.environment.getProperty("app.mail.support-url")).isEqualTo("https://override.example/support");
 		assertThat(emailSenderName()).isEqualTo("SmtpEmailSender");
 	}
