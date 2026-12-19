@@ -53,7 +53,12 @@ public class MongoConfig {
 		return new TransactionalOperator() {
 			@Override
 			public <T> Flux<T> execute(TransactionCallback<T> action) {
-				return operator.execute(action).retryWhen(TRANSIENT_TRANSACTION_RETRY);
+				// execute(...) emits the body's values before the commit runs. If the commit then
+				// fails as transient, a retry would emit them again (transactional(Mono) then fails
+				// with "Source emitted more than one item"), so only a committed attempt's values
+				// are passed on.
+				return operator.execute(action).collectList().retryWhen(TRANSIENT_TRANSACTION_RETRY)
+					.flatMapIterable(values -> values);
 			}
 		};
 	}

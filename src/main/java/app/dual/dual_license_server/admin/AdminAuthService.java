@@ -17,7 +17,6 @@ import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.admin.dto.response.AdminPendingSignInResponse;
-import app.dual.dual_license_server.admin.dto.response.AdminSessionResponse;
 import app.dual.dual_license_server.admin.mapper.AdminMapper;
 import app.dual.dual_license_server.auth.EmailCodeService;
 import app.dual.dual_license_server.auth.SignInBudget;
@@ -115,7 +114,7 @@ public class AdminAuthService {
 	 * (INVITED staff become ACTIVE). Wrong: 401 {@code /problems/invalid-totp}; the fifth wrong code
 	 * also ends the pending sign-in.
 	 */
-	public Mono<AdminSessionResponse> totp(String pendingToken, String code, String ip) {
+	public Mono<AdminSession> totp(String pendingToken, String code, String ip) {
 		SignInBudget budget = SignInBudget.ADMIN_TOTP;
 		Instant now = this.clock.instant();
 		String id = Hashes.sha256(pendingToken);
@@ -140,7 +139,7 @@ public class AdminAuthService {
 	 * {@code POST /admin/v1/auth/refresh}: rotates the refresh token. A revoked session, one past
 	 * its 8 hours or idle for 30 minutes, or an unknown token is 401 {@code /problems/admin-session-expired}.
 	 */
-	public Mono<AdminSessionResponse> refresh(String refreshToken, String ip) {
+	public Mono<AdminSession> refresh(String refreshToken, String ip) {
 		SignInBudget budget = SignInBudget.ADMIN_REFRESH;
 		Instant now = this.clock.instant();
 		String next = Hashes.randomToken();
@@ -156,8 +155,8 @@ public class AdminAuthService {
 				.filter(member -> member.status() == Staff.Status.ACTIVE)
 				.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.ADMIN_SESSION_EXPIRED)))
 				.flatMap(member -> this.staff.save(member.withLastActiveAt(now)))
-				.map(member -> new AdminSessionResponse(this.tokens.issue(member, session.id()).value(), next,
-						this.mapper.toSignedIn(member))));
+				.map(member -> new AdminSession(this.mapper.toSession(this.tokens.issue(member, session.id()), member), next,
+						session.expiresAt())));
 	}
 
 	/** {@code POST /admin/v1/auth/logout}: revokes the session of this refresh token; unknown tokens are ignored. */
@@ -212,7 +211,7 @@ public class AdminAuthService {
 			.then(Mono.error(new ApiException(ErrorCode.INVALID_TOTP)));
 	}
 
-	private Mono<AdminSessionResponse> startSession(Staff member, String ip, Instant now) {
+	private Mono<AdminSession> startSession(Staff member, String ip, Instant now) {
 		String refresh = Hashes.randomToken();
 		StaffSession session = StaffSession.builder()
 			.id(Ids.newId())
@@ -224,8 +223,8 @@ public class AdminAuthService {
 			.ip(ip)
 			.build();
 		return this.sessions.insert(session)
-			.map(saved -> new AdminSessionResponse(this.tokens.issue(member, saved.id()).value(), refresh,
-					this.mapper.toSignedIn(member)));
+			.map(saved -> new AdminSession(this.mapper.toSession(this.tokens.issue(member, saved.id()), member), refresh,
+					saved.expiresAt()));
 	}
 
 }

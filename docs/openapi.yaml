@@ -493,71 +493,73 @@ paths:
       - Theja Admin
   /admin/v1/auth/logout:
     post:
-      description: Ends the session of this refresh token; its access tokens stop
-        working at once. Unknown tokens are ignored.
+      description: "No body: ends the session of the refresh cookie (its access tokens\
+        \ stop working at once) and always clears the cookie; no or unknown cookie\
+        \ is still 204. Needs an allowed `Origin` and `X-Theja-Admin: 1`, like refresh."
       operationId: adminLogout
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/RefreshRequest"
-        required: true
       responses:
         "204":
-          description: Logged out.
-        "400":
+          description: Logged out; the cookie is cleared (`Max-Age=0`).
+        "403":
           content:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
-          description: "Invalid request body (`about:blank`, with `errors` per field)."
+          description: "`/problems/forbidden`: no allowed `Origin` or no `X-Theja-Admin:\
+            \ 1`."
       summary: Staff logout
       tags:
       - Theja Admin
   /admin/v1/auth/refresh:
     post:
-      description: "Uses up the refresh token and returns a new pair. The session\
-        \ ends 8 hours after sign-in, after 30 minutes without a refresh, or at logout."
+      description: "No body: reads the refresh token from the HttpOnly cookie, uses\
+        \ it up and sets a new cookie (`Max-Age` up to the session's end). Call with\
+        \ `credentials: \"include\"`, an `Origin` in the allowed CORS origins and\
+        \ the header `X-Theja-Admin: 1` (it forces a CORS preflight); otherwise 403.\
+        \ The session ends 8 hours after sign-in, after 30 minutes without a refresh,\
+        \ or at logout."
       operationId: adminRefresh
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/RefreshRequest"
-        required: true
       responses:
         "200":
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/AdminSessionResponse"
-          description: New token pair.
-        "400":
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/Problem"
-          description: "Invalid request body (`about:blank`, with `errors` per field)."
+          description: A new access token and its expiry; the new refresh cookie in
+            `Set-Cookie`.
         "401":
           content:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
-          description: '`/problems/admin-session-expired`.'
+          description: "`/problems/admin-session-expired` (no, unknown or ended session);\
+            \ the cookie is cleared."
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "`/problems/forbidden`: no allowed `Origin` or no `X-Theja-Admin:\
+            \ 1`."
         "429":
           content:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
           description: '`/problems/rate-limited` (with `Retry-After`).'
-      summary: Refresh the admin token pair
+      summary: Refresh the admin access token
       tags:
       - Theja Admin
   /admin/v1/auth/totp:
     post:
       description: "RFC 6238 (6 digits, 30 seconds, one step either side; a step is\
         \ accepted once). The first good code activates an invited staff member. Five\
-        \ wrong codes end the pending sign-in. Limit: 60 per hour per IP."
+        \ wrong codes end the pending sign-in. Limit: 60 per hour per IP. On success\
+        \ the refresh token is set only as a cookie (`__Secure-theja_admin_rt`, or\
+        \ `theja_admin_rt` when `app.admin.cookie-secure` is false; HttpOnly, Secure,\
+        \ `SameSite=Strict`, `Path=/admin/v1/auth`, host-only, `Max-Age` up to the\
+        \ session's end 8 hours after sign-in); the body has the access token, kept\
+        \ in memory only."
       operationId: adminTotp
       requestBody:
         content:
@@ -571,7 +573,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AdminSessionResponse"
-          description: Admin tokens and the staff member.
+          description: "The access token, its expiry and the staff member; the refresh\
+            \ cookie in `Set-Cookie`."
         "400":
           content:
             application/problem+json:
@@ -6313,13 +6316,18 @@ components:
       - reason
     AdminSessionResponse:
       type: object
-      description: "An admin access token (10 minutes, `aud: admin`) and a refresh\
-        \ token (the session lasts 8 hours and ends after 30 minutes without a refresh)."
+      description: "An admin access token (10 minutes, `aud: admin`; keep it in memory\
+        \ only) and the staff member. The refresh token is never in the body: it is\
+        \ set as an HttpOnly cookie (the session lasts 8 hours and ends after 30 minutes\
+        \ without a refresh)."
       properties:
         accessToken:
           type: string
-        refreshToken:
+        accessTokenExpiresAt:
           type: string
+          format: date-time
+          description: When the access token expires; refresh about a minute earlier.
+          example: 2026-12-19T10:10:00Z
         staff:
           $ref: "#/components/schemas/SignedInStaffResponse"
     AdminStepUpRequest:

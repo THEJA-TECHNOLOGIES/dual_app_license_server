@@ -19,7 +19,10 @@ import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseCookie;
 import org.springframework.test.context.bean.override.convention.TestBean;
+import org.springframework.test.web.reactive.server.EntityExchangeResult;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
 import app.dual.dual_license_server.TestcontainersConfiguration;
@@ -80,6 +83,12 @@ abstract class AdminTestBase {
 	DataCipher cipher;
 
 	/** A signed-in staff member: their TOTP secret and admin tokens. */
+	/** {@code app.admin.cookie-secure} is true by default, so the name has the {@code __Secure-} prefix. */
+	static final String REFRESH_COOKIE = "__Secure-theja_admin_rt";
+
+	/** One of the allowed CORS origins in application.yaml. */
+	static final String SITE_ORIGIN = "http://localhost:3000";
+
 	record Signed(String staffId, String email, String secret, String access, String refresh) {
 	}
 
@@ -153,18 +162,30 @@ abstract class AdminTestBase {
 
 	Signed signIn(Staff member) {
 		String secret = secretOf(member);
-		String body = totpStep(pendingToken(member.email()), nextCode(secret)).expectStatus().isOk().expectBody(String.class)
-			.returnResult().getResponseBody();
-		return new Signed(member.id(), member.email(), secret, JsonPath.read(body, "$.accessToken"), JsonPath.read(body, "$.refreshToken"));
+		EntityExchangeResult<String> result = totpStep(pendingToken(member.email()), nextCode(secret)).expectStatus().isOk()
+			.expectBody(String.class).returnResult();
+		return new Signed(member.id(), member.email(), secret, JsonPath.read(result.getResponseBody(), "$.accessToken"),
+				refreshCookie(result).getValue());
+	}
+
+	/** The refresh token cookie a sign-in or refresh set. */
+	static ResponseCookie refreshCookie(EntityExchangeResult<?> result) {
+		return result.getResponseCookies().getFirst(REFRESH_COOKIE);
 	}
 
 	Signed signedIn(StaffRole role) {
 		return signIn(insertStaff(role, Staff.Status.ACTIVE));
 	}
 
+	/** Refresh as the Theja Admin page does: the cookie, an allowed Origin and {@code X-Theja-Admin: 1}. */
 	WebTestClient.ResponseSpec refresh(String refreshToken) {
 		return this.client.post().uri("/admin/v1/auth/refresh").header("X-Forwarded-For", randomIp())
-			.bodyValue(Map.of("refreshToken", refreshToken)).exchange();
+			.header(HttpHeaders.ORIGIN, SITE_ORIGIN).header("X-Theja-Admin", "1").cookie(REFRESH_COOKIE, refreshToken).exchange();
+	}
+
+	WebTestClient.ResponseSpec logout(String refreshToken) {
+		return this.client.post().uri("/admin/v1/auth/logout").header(HttpHeaders.ORIGIN, SITE_ORIGIN)
+			.header("X-Theja-Admin", "1").cookie(REFRESH_COOKIE, refreshToken).exchange();
 	}
 
 	WebTestClient.ResponseSpec get(String uri, Signed s) {

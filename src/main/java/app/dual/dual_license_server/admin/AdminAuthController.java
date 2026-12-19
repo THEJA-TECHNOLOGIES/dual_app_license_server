@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.admin.dto.request.AdminEmailStartRequest;
@@ -20,9 +21,10 @@ import app.dual.dual_license_server.admin.dto.request.AdminEmailVerifyRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminTotpRequest;
 import app.dual.dual_license_server.admin.dto.response.AdminPendingSignInResponse;
 import app.dual.dual_license_server.admin.dto.response.AdminSessionResponse;
-import app.dual.dual_license_server.auth.dto.request.RefreshRequest;
 import app.dual.dual_license_server.common.OpenApiConfig;
 import app.dual.dual_license_server.common.ProblemDoc;
+import app.dual.dual_license_server.common.exception.ApiException;
+import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.web.ClientAddress;
 
 /** Theja Admin sign-in (public). ID tokens, codes, secrets and refresh tokens are never logged. */
@@ -33,6 +35,8 @@ import app.dual.dual_license_server.common.web.ClientAddress;
 public class AdminAuthController {
 
 	private final AdminAuthService auth;
+
+	private final AdminRefreshCookie cookie;
 
 	@Operation(summary = "Staff sign-in: email a code", description = "Always 202 with no body, so it never shows who is staff. A 6-digit code (10 minutes, 5 tries) is emailed only to INVITED or ACTIVE staff in the allowed Google Workspace domain (or the bootstrap Owner email while there is no Owner). Staff codes never work on `/v1`, nor user codes here. Limits: 100 per hour per IP, 5 per hour per email.")
 	@ApiResponse(responseCode = "202", description = "Accepted.")
@@ -55,34 +59,42 @@ public class AdminAuthController {
 		return this.auth.emailVerify(body.email(), body.code(), clientIp);
 	}
 
-	@Operation(summary = "Staff sign-in: authenticator code", description = "RFC 6238 (6 digits, 30 seconds, one step either side; a step is accepted once). The first good code activates an invited staff member. Five wrong codes end the pending sign-in. Limit: 60 per hour per IP.")
-	@ApiResponse(responseCode = "200", description = "Admin tokens and the staff member.")
+	@Operation(summary = "Staff sign-in: authenticator code", description = "RFC 6238 (6 digits, 30 seconds, one step either side; a step is accepted once). The first good code activates an invited staff member. Five wrong codes end the pending sign-in. Limit: 60 per hour per IP. On success the refresh token is set only as a cookie (`__Secure-theja_admin_rt`, or `theja_admin_rt` when `app.admin.cookie-secure` is false; HttpOnly, Secure, `SameSite=Strict`, `Path=/admin/v1/auth`, host-only, `Max-Age` up to the session's end 8 hours after sign-in); the body has the access token, kept in memory only.")
+	@ApiResponse(responseCode = "200", description = "The access token, its expiry and the staff member; the refresh cookie in `Set-Cookie`.")
 	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "`/problems/invalid-totp` or `/problems/invalid-pending-sign-in` (unknown, used, expired or ended by wrong codes).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/admin-not-staff`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited` (with `Retry-After`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@PostMapping("/totp")
-	Mono<AdminSessionResponse> adminTotp(@Valid @RequestBody AdminTotpRequest body, @ClientAddress String clientIp) {
-		return this.auth.totp(body.pendingToken(), body.code(), clientIp);
+	Mono<AdminSessionResponse> adminTotp(@Valid @RequestBody AdminTotpRequest body, @ClientAddress String clientIp,
+			ServerWebExchange exchange) {
+		return this.auth.totp(body.pendingToken(), body.code(), clientIp)
+			.map(session -> this.cookie.set(exchange.getResponse(), session));
 	}
 
-	@Operation(summary = "Refresh the admin token pair", description = "Uses up the refresh token and returns a new pair. The session ends 8 hours after sign-in, after 30 minutes without a refresh, or at logout.")
-	@ApiResponse(responseCode = "200", description = "New token pair.")
-	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "401", description = "`/problems/admin-session-expired`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@Operation(summary = "Refresh the admin access token", description = "No body: reads the refresh token from the HttpOnly cookie, uses it up and sets a new cookie (`Max-Age` up to the session's end). Call with `credentials: \"include\"`, an `Origin` in the allowed CORS origins and the header `X-Theja-Admin: 1` (it forces a CORS preflight); otherwise 403. The session ends 8 hours after sign-in, after 30 minutes without a refresh, or at logout.")
+	@ApiResponse(responseCode = "200", description = "A new access token and its expiry; the new refresh cookie in `Set-Cookie`.")
+	@ApiResponse(responseCode = "401", description = "`/problems/admin-session-expired` (no, unknown or ended session); the cookie is cleared.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/forbidden`: no allowed `Origin` or no `X-Theja-Admin: 1`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited` (with `Retry-After`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@PostMapping("/refresh")
-	Mono<AdminSessionResponse> adminRefresh(@Valid @RequestBody RefreshRequest body, @ClientAddress String clientIp) {
-		return this.auth.refresh(body.refreshToken(), clientIp);
+	Mono<AdminSessionResponse> adminRefresh(@ClientAddress String clientIp, ServerWebExchange exchange) {
+		return this.cookie.read(exchange.getRequest())
+			.switchIfEmpty(Mono.error(this.cookie::sessionExpired))
+			.flatMap(refreshToken -> this.auth.refresh(refreshToken, clientIp))
+			.onErrorMap(error -> ApiException.is(error, ErrorCode.ADMIN_SESSION_EXPIRED), _ -> this.cookie.sessionExpired())
+			.map(session -> this.cookie.set(exchange.getResponse(), session));
 	}
 
-	@Operation(summary = "Staff logout", description = "Ends the session of this refresh token; its access tokens stop working at once. Unknown tokens are ignored.")
-	@ApiResponse(responseCode = "204", description = "Logged out.")
-	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@Operation(summary = "Staff logout", description = "No body: ends the session of the refresh cookie (its access tokens stop working at once) and always clears the cookie; no or unknown cookie is still 204. Needs an allowed `Origin` and `X-Theja-Admin: 1`, like refresh.")
+	@ApiResponse(responseCode = "204", description = "Logged out; the cookie is cleared (`Max-Age=0`).")
+	@ApiResponse(responseCode = "403", description = "`/problems/forbidden`: no allowed `Origin` or no `X-Theja-Admin: 1`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@PostMapping("/logout")
 	@ResponseStatus(HttpStatus.NO_CONTENT)
-	Mono<Void> adminLogout(@Valid @RequestBody RefreshRequest body) {
-		return this.auth.logout(body.refreshToken());
+	Mono<Void> adminLogout(ServerWebExchange exchange) {
+		return this.cookie.read(exchange.getRequest())
+			.flatMap(this.auth::logout)
+			.then(Mono.fromRunnable(() -> this.cookie.clear(exchange.getResponse())));
 	}
 
 }

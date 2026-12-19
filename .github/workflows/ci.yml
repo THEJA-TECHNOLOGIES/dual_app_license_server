@@ -2,7 +2,22 @@ name: Build
 
 on:
   push:
-    branches: [ "dev" ]
+    branches: [ "prod" ]
+env:
+  AWS_REGION: ap-south-1
+  IMAGE: ${{ secrets.IMAGE_TEST }}
+  EC2_HOST: ${{ secrets.EC2_HOST }}
+  SSH_USER: ec2-user
+  SPRING_MONGODB_URI": ${{ secrets.SPRING_MONGODB_URI }}
+  APP_JWT_SIGNING_KEY: ${{ secrets.APP_JWT_SIGNING_KEY }}
+  APP_AUTH_CODE_PEPPER: ${{ secrets.APP_AUTH_CODE_PEPPER }}
+  SPRING_MAIL_USERNAME: ${{ secrets.SPRING_MAIL_USERNAME }}
+  SPRING_MAIL_PASSWORD: ${{ secrets.SPRING_MAIL_PASSWORD }}
+  APP_ADMIN_BOOTSTRAP_OWNER_EMAIL: ${{ secrets.APP_ADMIN_BOOTSTRAP_OWNER_EMAIL }}
+  APP_JWT_ISSUER: ${{ secrets.APP_JWT_ISSUER }}
+  APP_DATA_KEY: ${{ secrets.APP_DATA_KEY }}
+  APP_ADMIN_ALLOWED_DOMAIN: theja.in
+  APP_ADMIN_CONSOLE_URL: https://test-dualapp.theja.in
 
 permissions:
   contents: read
@@ -23,11 +38,26 @@ jobs:
           distribution: "temurin"
           cache: maven
 
-      # The build needs no secrets: tests use Testcontainers MongoDB and a signing key they
-      # generate themselves. Production secrets are given only to the container at docker run.
       - name: Build with Maven
-        run: ./mvnw -B package
+        run: mvn -B package -DAPP_JWT_SIGNING_KEY="${{ env.APP_JWT_SIGNING_KEY }}" -DSPRING_MONGODB_URI="${{ env.SPRING_MONGODB_URI }}"
 
       # The image holds no secrets; pass them with `docker run -e ...` where it runs.
       - name: Build Docker image
-        run: docker build -t dual-license-server:${{ github.sha }} -t dual-license-server:latest .
+        run: |
+          docker build -t dual-license-server:latest .
+          docker tag dual-license-server:latest ${{ env.IMAGE }}
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v1
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v1
+
+      - name: Push image to ECR
+        run: |
+          docker push ${{ env.IMAGE }}

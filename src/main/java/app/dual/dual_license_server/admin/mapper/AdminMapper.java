@@ -19,6 +19,7 @@ import app.dual.dual_license_server.admin.dto.response.AdminDeviceResponse;
 import app.dual.dual_license_server.admin.dto.response.AdminLicenseResponse;
 import app.dual.dual_license_server.admin.dto.response.AdminLinkedAccountResponse;
 import app.dual.dual_license_server.admin.dto.response.AdminUserResponse;
+import app.dual.dual_license_server.admin.dto.response.AdminSessionResponse;
 import app.dual.dual_license_server.admin.dto.response.SearchResponse;
 import app.dual.dual_license_server.admin.dto.response.SignedInStaffResponse;
 import app.dual.dual_license_server.admin.dto.response.StaffResponse;
@@ -26,6 +27,7 @@ import app.dual.dual_license_server.admin.dto.response.AdminWorkspaceResponse;
 import app.dual.dual_license_server.admin.dto.response.NoteResponse;
 import app.dual.dual_license_server.admin.dto.response.SiteHealthDomainResponse;
 import app.dual.dual_license_server.report.SiteFailure;
+import app.dual.dual_license_server.common.security.AccessToken;
 import app.dual.dual_license_server.business.AuditEvent;
 import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.business.Workspace;
@@ -43,6 +45,10 @@ import app.dual.dual_license_server.user.UserActivityDay;
 public interface AdminMapper {
 
 	SignedInStaffResponse toSignedIn(Staff staff);
+
+	@Mapping(target = "accessToken", source = "token.value")
+	@Mapping(target = "accessTokenExpiresAt", source = "token.expiresAt")
+	AdminSessionResponse toSession(AccessToken token, Staff staff);
 
 	AnalyticsSnapshotResponse toSnapshot(DailyStats stats);
 

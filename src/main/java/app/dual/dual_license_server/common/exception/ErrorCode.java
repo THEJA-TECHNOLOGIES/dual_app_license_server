@@ -99,6 +99,8 @@ public enum ErrorCode {
 			"Console 2-step sign-in is already on; disable it first."),
 	INVALID_TOTP(HttpStatus.UNAUTHORIZED, "/problems/invalid-totp", "Invalid code", "The authenticator code is wrong."),
 	ADMIN_SESSION_EXPIRED(HttpStatus.UNAUTHORIZED, "/problems/admin-session-expired", "Session expired", "Sign in again."),
+	ADMIN_COOKIE_REQUEST_REFUSED(HttpStatus.FORBIDDEN, "/problems/forbidden", "Forbidden",
+			"This request must come from the Theja Admin site."),
 	STEP_UP_REQUIRED(HttpStatus.UNAUTHORIZED, "/problems/step-up-required", "Code required",
 			"Enter a current authenticator code to do this."),
 	ADMIN_ROLE_REQUIRED(HttpStatus.FORBIDDEN, "/problems/admin-role-required", "Staff role required",

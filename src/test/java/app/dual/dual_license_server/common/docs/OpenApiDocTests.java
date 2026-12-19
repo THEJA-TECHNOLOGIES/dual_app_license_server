@@ -69,7 +69,7 @@ class OpenApiDocTests {
 		String doc = json();
 		for (String type : List.of("account-disabled", "account-exists", "account-not-found", "email-required", "email-unavailable", "invalid-sign-up-token", "code-expired", "device-limit", "device-not-found", "invalid-code", "linked-account-not-found", "plan-limit", "personal-only", "not-enough-seats", "invite-not-found", "invite-expired", "business-suspended", "member-suspended", "not-business-admin", "business-role-required", "member-not-found", "owner-change-not-allowed", "invalid-transfer-target", "no-license-for-web", "console-only", "workspace-not-found", "workspace-name-taken", "restore-window-passed", "invalid-workspace-member", "type-not-allowed", "duplicate-identifier", "device-wiped",
 				"invalid-id-token", "invalid-pending-sign-in", "invalid-refresh-token", "rate-limited", "token-reused",
-				"too-many-attempts", "admin-not-staff", "invalid-totp", "admin-session-expired",
+				"too-many-attempts", "admin-not-staff", "invalid-totp", "admin-session-expired", "forbidden",
 				"step-up-required", "admin-role-required", "last-owner", "self-change-not-allowed",
 				"staff-not-found", "user-not-found", "business-not-found", "email-is-personal", "owner-already-joined", "owner-not-joined", "owner-must-transfer", "console-2fa-enabled")) {
 			assertThat(doc).as(type).contains("/problems/" + type);

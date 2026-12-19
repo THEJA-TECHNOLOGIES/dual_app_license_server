@@ -4,7 +4,6 @@ import static app.dual.dual_license_server.auth.AuthTestSupport.randomEmail;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
-import java.util.Map;
 
 import com.nimbusds.jwt.SignedJWT;
 import org.junit.jupiter.api.Test;
@@ -33,8 +32,9 @@ class AdminTokenTests extends AdminTestBase {
 	@Test
 	void refreshRotatesTheRefreshToken() {
 		Signed member = signedIn(StaffRole.VIEWER);
-		String next = com.jayway.jsonpath.JsonPath.read(refresh(member.refresh()).expectStatus().isOk().expectBody(String.class)
-			.returnResult().getResponseBody(), "$.refreshToken");
+		String next = refreshCookie(refresh(member.refresh()).expectStatus().isOk().expectBody(String.class).returnResult())
+			.getValue();
+		assertThat(next).isNotBlank().isNotEqualTo(member.refresh());
 		refresh(member.refresh()).expectStatus().isUnauthorized().expectBody()
 			.jsonPath("$.type").isEqualTo("/problems/admin-session-expired");
 		refresh(next).expectStatus().isOk();
@@ -59,8 +59,7 @@ class AdminTokenTests extends AdminTestBase {
 	void logoutEndsTheSessionAtOnce() {
 		Signed member = signedIn(StaffRole.VIEWER);
 		get("/admin/v1/search?q=ab", member).expectStatus().isOk();
-		this.client.post().uri("/admin/v1/auth/logout").bodyValue(Map.of("refreshToken", member.refresh())).exchange()
-			.expectStatus().isNoContent();
+		logout(member.refresh()).expectStatus().isNoContent();
 		get("/admin/v1/search?q=ab", member).expectStatus().isUnauthorized();
 		refresh(member.refresh()).expectStatus().isUnauthorized();
 	}

@@ -94,7 +94,7 @@ class AdminSignInTests extends AdminTestBase {
 		assertThat((String) JsonPath.read(body, "$.otpauthUri")).startsWith("otpauth://totp/").contains("secret=" + secret);
 		totpStep(JsonPath.read(body, "$.pendingToken"), nextCode(secret)).expectStatus().isOk().expectBody()
 			.jsonPath("$.accessToken").isNotEmpty()
-			.jsonPath("$.refreshToken").isNotEmpty()
+			.jsonPath("$.refreshToken").doesNotExist()
 			.jsonPath("$.staff.id").isEqualTo(invited.id())
 			.jsonPath("$.staff.role").isEqualTo("VIEWER");
 		assertThat(this.staff.findById(invited.id()).block().status()).isEqualTo(Staff.Status.ACTIVE);
