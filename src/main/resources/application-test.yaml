@@ -1,0 +1,29 @@
+# Profile test: the test server (test-dualapp.theja.in). Same startup checks as prod (every
+# required secret must be set, real SMTP only), but API docs and Swagger UI stay on and
+# app.dev-tools.enabled may be true. Non-secret values for this server live here; any env var
+# (e.g. APP_MAIL_SITE_URL) still overrides them. Secrets never go in this file.
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
+app:
+  admin:
+    allowed-domain: theja.in
+    # The test site is served over https.
+    cookie-secure: true
+  cors:
+    allowed-origins:
+      - https://test-dualapp.theja.in
+      - https://test-console.dualapp.theja.in
+  mail:
+    site-url: https://test-dualapp.theja.in
+    logo-url: "https://test-dualapp.theja.in/logo.png"
+    support-url: "https://test-dualapp.theja.in/support/"
+    privacy-url: "https://test-dualapp.theja.in/privacy/"
+    terms-url: "https://test-dualapp.theja.in/terms/"
+    open-app-url: "https://test-dualapp.theja.in/"
+    download-url: "https://test-dualapp.theja.in/"
+    devices-url: "https://test-dualapp.theja.in"
+    pricing-url: "https://test-dualapp.theja.in/pricing"
+    console-url: "https://test-console.dualapp.theja.in"

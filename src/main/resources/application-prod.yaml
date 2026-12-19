@@ -1,13 +1,27 @@
-# Profile prod: no API docs or Swagger UI (SecurityConfig then keeps their paths protected too),
-# and no CORS origin unless APP_CORS_ALLOWED_ORIGINS is set (comma-separated).
+# Profile prod: no API docs or Swagger UI (SecurityConfig then keeps their paths protected too).
+# Non-secret values for production live here; any env var (e.g. APP_CORS_ALLOWED_ORIGINS,
+# comma-separated) still overrides them. Secrets never go in this file.
 springdoc:
   api-docs:
     enabled: false
   swagger-ui:
     enabled: false
 app:
+  admin:
+    allowed-domain: theja.in
+    cookie-secure: true
   cors:
-    allowed-origins: ""
-  # No default site under prod: APP_MAIL_SITE_URL must be set.
+    allowed-origins:
+      - https://dualapp.theja.in
+      - https://console.dualapp.theja.in
   mail:
-    site-url: ""
+    site-url: https://dualapp.theja.in
+    logo-url: "https://dualapp.theja.in/logo.png"
+    support-url: "https://dualapp.theja.in/support/"
+    privacy-url: "https://dualapp.theja.in/privacy/"
+    terms-url: "https://dualapp.theja.in/terms/"
+    open-app-url: "https://dualapp.theja.in/"
+    download-url: "https://dualapp.theja.in/"
+    devices-url: "https://dualapp.theja.in"
+    pricing-url: "https://dualapp.theja.in/pricing"
+    console-url: "https://console.dualapp.theja.in"

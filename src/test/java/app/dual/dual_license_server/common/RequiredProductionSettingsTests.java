@@ -73,4 +73,22 @@ class RequiredProductionSettingsTests {
 		assertThatNoException().isThrownBy(() -> new RequiredProductionSettings().postProcessEnvironment(env, new SpringApplication()));
 	}
 
+	@Test
+	void testProfileChecksTheSameSettings() {
+		MockEnvironment env = prodWithAllButDataKey();
+		env.setActiveProfiles("test");
+		assertThatIllegalStateException()
+			.isThrownBy(() -> new RequiredProductionSettings().postProcessEnvironment(env, new SpringApplication()))
+			.withMessageContaining("profile 'test'")
+			.withMessageContaining("APP_DATA_KEY");
+	}
+
+	@Test
+	void testProfileAllowsDevTools() {
+		MockEnvironment env = prodWithAllButDataKey().withProperty("app.data-key", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+			.withProperty("app.dev-tools.enabled", "true");
+		env.setActiveProfiles("test");
+		assertThatNoException().isThrownBy(() -> new RequiredProductionSettings().postProcessEnvironment(env, new SpringApplication()));
+	}
+
 }

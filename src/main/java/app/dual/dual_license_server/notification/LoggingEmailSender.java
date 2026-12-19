@@ -14,13 +14,13 @@ import app.dual.dual_license_server.device.Device.Platform;
 
 /**
  * Development stand-in for a real email provider: logs at DEBUG so a developer can sign in
- * locally (enable with {@code LOGGING_LEVEL_APP_DUAL_DUAL_LICENSE_SERVER_NOTIFICATION=DEBUG}). Never active under {@code prod}, so
- * production never logs codes. Only when {@code spring.mail.host} is blank; otherwise
+ * locally (enable with {@code LOGGING_LEVEL_APP_DUAL_DUAL_LICENSE_SERVER_NOTIFICATION=DEBUG}). Never active under {@code prod} or
+ * {@code test}, so a deployed server never logs codes. Only when {@code spring.mail.host} is blank; otherwise
  * {@link SmtpEmailSender} sends.
  */
 @Slf4j
 @Component
-@Profile("!prod")
+@Profile("!prod & !test")
 @ConditionalOnExpression("'${spring.mail.host:}'.isBlank()")
 class LoggingEmailSender implements EmailSender {
 

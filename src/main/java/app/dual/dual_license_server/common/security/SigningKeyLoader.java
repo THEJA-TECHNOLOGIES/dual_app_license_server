@@ -18,8 +18,8 @@ import org.springframework.util.StringUtils;
  * Loads the access-token signing key from {@code app.jwt.signing-key}: a private EC P-256
  * JWK as JSON, holding the private key, the public key and the {@code kid} together.
  * <p>
- * Outside {@code prod}, a missing key is replaced by a random one (tokens then stop working
- * after a restart), with a WARN. Under {@code prod} the key is required
+ * Outside {@code prod} and {@code test}, a missing key is replaced by a random one (tokens then
+ * stop working after a restart), with a WARN. Under {@code prod} and {@code test} the key is required
  * ({@code RequiredProductionSettings}).
  */
 @Slf4j
@@ -31,8 +31,8 @@ public class SigningKeyLoader {
 	@Bean
 	SigningKeys signingKeys(JwtProperties properties, Environment environment) {
 		if (!StringUtils.hasText(properties.signingKey())) {
-			if (environment.acceptsProfiles(Profiles.of("prod"))) {
-				throw new IllegalStateException("APP_JWT_SIGNING_KEY is required under profile 'prod'");
+			if (environment.acceptsProfiles(Profiles.of("prod | test"))) {
+				throw new IllegalStateException("APP_JWT_SIGNING_KEY is required under profiles 'prod' and 'test'");
 			}
 			log.warn("No app.jwt.signing-key set: using a random signing key. Tokens will not survive a restart.");
 			return ephemeral(EPHEMERAL_KEY_ID);

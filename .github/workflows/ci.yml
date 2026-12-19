@@ -19,7 +19,6 @@ env:
   APP_ADMIN_ALLOWED_DOMAIN: theja.in
   APP_ADMIN_CONSOLE_URL: https://dualapp.theja.in
   APP_MAIL_SITE_URL: https://dualapp.theja.in
-  SPRING_PROFILES_ACTIVE: prod
   APP_MAIL_CONSOLE_URL: https://console.dualapp.theja.in
 
 permissions:
