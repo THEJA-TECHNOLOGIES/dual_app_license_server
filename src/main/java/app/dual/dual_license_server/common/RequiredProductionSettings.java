@@ -10,7 +10,8 @@ import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.util.StringUtils;
 
 /**
- * With the {@code prod} profile, refuses to start when a required setting is missing,
+ * With the {@code prod} or {@code test} profile (a deployed server), refuses to start when a
+ * required setting is missing,
  * instead of falling back to a default such as a MongoDB on localhost. Runs before any
  * bean is created, so the error names the missing variable rather than a driver failure.
  */
@@ -35,7 +36,9 @@ public class RequiredProductionSettings implements EnvironmentPostProcessor, Ord
 
 	@Override
 	public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
-		if (!Arrays.asList(environment.getActiveProfiles()).contains("prod")) {
+		List<String> active = Arrays.asList(environment.getActiveProfiles());
+		String profile = active.contains("prod") ? "prod" : active.contains("test") ? "test" : null;
+		if (profile == null) {
 			return;
 		}
 		List<String> missing = REQUIRED.stream()
@@ -43,9 +46,11 @@ public class RequiredProductionSettings implements EnvironmentPostProcessor, Ord
 			.map(setting -> setting.envVar() + " (" + setting.property() + ")")
 			.toList();
 		if (!missing.isEmpty()) {
-			throw new IllegalStateException("Missing required setting(s) for profile 'prod': " + String.join(", ", missing));
+			throw new IllegalStateException(
+					"Missing required setting(s) for profile '" + profile + "': " + String.join(", ", missing));
 		}
-		if (Boolean.parseBoolean(environment.getProperty("app.dev-tools.enabled", "false"))) {
+		// Dev tools are allowed on the test server, never in production.
+		if ("prod".equals(profile) && Boolean.parseBoolean(environment.getProperty("app.dev-tools.enabled", "false"))) {
 			throw new IllegalStateException("app.dev-tools.enabled must not be true under profile 'prod'");
 		}
 	}

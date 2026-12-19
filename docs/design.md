@@ -36,6 +36,8 @@ Spring Boot 4.2.0 (released 19 Nov 2026) with WebFlux and reactive MongoDB keeps
 
 **GitHub Actions pipeline:** on every pull request run `mvn verify` with Testcontainers; on merge to `main` build the Docker image, push it to GitHub Container Registry, and deploy to the server. Secrets (Mongo URI, RevenueCat and Razorpay keys, signing key) live in GitHub environment secrets and the host's secret store, never in the repository. The build needs no secrets (Testcontainers, and a signing key the tests generate), so CI never gets production secrets; they go only to the container at `docker run`. Committed config is safe by default: dev tools off, no mail host (no real email from local runs), and `app.jwt.issuer` required under prod (`APP_JWT_ISSUER`, `http://localhost:8080` elsewhere).
 
+**Environments.** Local runs use no profile. The test server runs with profile `test` and production with `prod`. Both deployed profiles fail startup naming any missing required setting, never use random keys or the logging email sender, and keep their non-secret values (site URL, email links, CORS origins, admin email domain, secure admin cookie) in `application-test.yaml` and `application-prod.yaml`, which an env var overrides. Only two things differ: the test server serves Swagger UI and `/v3/api-docs` and may turn on dev tools; production does neither.
+
 Sources: [Spring Boot release lines](https://endoflife.date/spring-boot), [Spring Boot 4.1.2 announcement](https://spring.io/blog/2026/10/23/spring-boot-4-1-2-available-now/).
 
 ## Backend architecture

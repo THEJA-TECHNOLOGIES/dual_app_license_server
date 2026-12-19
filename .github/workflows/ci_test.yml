@@ -18,6 +18,8 @@ env:
   APP_DATA_KEY: ${{ secrets.APP_DATA_KEY_TEST }}
   APP_ADMIN_ALLOWED_DOMAIN: theja.in
   APP_ADMIN_CONSOLE_URL: https://test-dualapp.theja.in
+  APP_MAIL_SITE_URL: https://test-dualapp.theja.in
+  APP_MAIL_CONSOLE_URL: https://test-console.dualapp.theja.in
 
 permissions:
   contents: read

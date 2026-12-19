@@ -242,8 +242,8 @@ public class EmailCodeService {
 		if (StringUtils.hasText(properties.codePepper())) {
 			return properties.codePepper().getBytes(StandardCharsets.UTF_8);
 		}
-		if (environment.acceptsProfiles(Profiles.of("prod"))) {
-			throw new IllegalStateException("APP_AUTH_CODE_PEPPER is required under profile 'prod'");
+		if (environment.acceptsProfiles(Profiles.of("prod | test"))) {
+			throw new IllegalStateException("APP_AUTH_CODE_PEPPER is required under profiles 'prod' and 'test'");
 		}
 		log.warn("No app.auth.code-pepper set: using a random one. Codes sent before a restart will not work.");
 		byte[] random = new byte[32];

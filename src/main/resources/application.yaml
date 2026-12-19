@@ -53,6 +53,7 @@ management:
 
 app:
   admin:
+    # Local runs use plain http; application-test.yaml and application-prod.yaml set true.
     cookie-secure: false
   # Limits per plan (also in licenses and /v1/me); -1 means unlimited.
   plans:
@@ -145,12 +146,12 @@ app:
     pricing-url: "https://dualapp.theja.in/pricing"
     console-url: "https://console.dualapp.theja.in"
     # The one site (website, Business console, Theja Admin at /admin); staff invites link to
-    # <site-url>/admin. Required under prod (APP_MAIL_SITE_URL); application-prod.yaml blanks this.
+    # <site-url>/admin. Each server's profile file sets its own (APP_MAIL_SITE_URL overrides).
     site-url: http://localhost:3000
-  # Theja Admin (/admin/v1): app.admin.allowed-domain (staff email domain) comes from the
-  # environment (APP_ADMIN_ALLOWED_DOMAIN) and is required under prod.
-  # Browser clients only (mobile and desktop apps don't use CORS). Production origins come from
-  # APP_CORS_ALLOWED_ORIGINS; application-prod.yaml allows none by default.
+  # Theja Admin (/admin/v1): app.admin.allowed-domain (staff email domain) is set by the test
+  # and prod profile files (APP_ADMIN_ALLOWED_DOMAIN overrides) and is required there.
+  # Browser clients only (mobile and desktop apps don't use CORS). Deployed servers take theirs from
+  # the test and prod profile files (APP_CORS_ALLOWED_ORIGINS, comma-separated, overrides).
   cors:
     allowed-origins:
       - http://localhost:3000
@@ -164,7 +165,7 @@ app:
     allow-credentials: false
     max-age: 1h
 
-# API docs (springdoc): served locally, off under profile prod (application-prod.yaml).
+# API docs (springdoc): served locally and under profile test, off under profile prod.
 # Sorted keys keep docs/openapi.yaml stable between runs.
 springdoc:
   writer-with-order-by-keys: true

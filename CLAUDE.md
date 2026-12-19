@@ -57,6 +57,9 @@ End every task with a short list of the files changed and why. A file that chang
 - Build and test: `./mvnw verify` (needs Docker running for Testcontainers).
 - Run locally with a throwaway Mongo: run `TestDualLicenseServerApplication` from the test sources. `app.dev-tools.enabled` is false in `application.yaml`; local runs turn it on with `APP_DEV_TOOLS_ENABLED=true` in the run configuration. `spring.mail.host` is empty there too, so local runs send no real email.
 
+## Environments
+Three: local (no profile), the test server (`SPRING_PROFILES_ACTIVE=test`, test-dualapp.theja.in) and production (`SPRING_PROFILES_ACTIVE=prod`, dualapp.theja.in). `test` and `prod` are deployed servers: startup fails naming any missing required setting, keys and pepper are never random, and email goes only through SMTP. They differ in two ways: Swagger UI and `/v3/api-docs` are on under `test` and off under `prod`, and `app.dev-tools.enabled` may be true under `test` but fails startup under `prod`. Non-secret values that differ per server (site URL, email links, CORS origins, admin domain, `app.admin.cookie-secure: true`) are in `application-test.yaml` and `application-prod.yaml`; an env var overrides any of them. Order: command line > `-D` > env var > `application-<profile>.yaml` > `application.yaml`.
+
 ## Secrets and running the image
 Each secret lives in GitHub secrets (environment `production`). The build needs no secrets (tests use Testcontainers and generate their own signing key), so `.github/workflows/ci.yml` gets none; the container gets all of them as env vars at `docker run`. Add new secrets as one more row here.
 
@@ -64,19 +67,19 @@ Each secret lives in GitHub secrets (environment `production`). The build needs 
 | --- | --- | --- | --- |
 | `MONGODB_URI` | not needed | `SPRING_MONGODB_URI` | MongoDB connection string |
 | `JWT_SIGNING_KEY` | not needed | `APP_JWT_SIGNING_KEY` | Private EC P-256 JWK as one line of JSON; its `kid` goes in every token |
-| `JWT_ISSUER` | not needed | `APP_JWT_ISSUER` | `iss` of every token, e.g. `https://api.dualapp.theja.in`; required under `prod` (`http://localhost:8080` elsewhere; not a secret) |
+| `JWT_ISSUER` | not needed | `APP_JWT_ISSUER` | `iss` of every token, e.g. `https://api.dualapp.theja.in`; required under `prod` and `test` (`http://localhost:8080` elsewhere; not a secret) |
 | `AUTH_CODE_PEPPER` | not needed | `APP_AUTH_CODE_PEPPER` | Random secret for hashing sign-in codes (e.g. `openssl rand -base64 32`) |
 | `AUTH_GOOGLE_CLIENT_IDS` | not needed | `APP_AUTH_GOOGLE_CLIENT_IDS` | Comma-separated Google OAuth client ids |
 | `AUTH_APPLE_AUDIENCES` | not needed | `APP_AUTH_APPLE_AUDIENCES` | Comma-separated Apple audiences (bundle id, service id) |
 | `DATA_KEY` | not needed | `APP_DATA_KEY` | AES-256 key for encrypting identifiers, base64 of 32 bytes (`openssl rand -base64 32`); random with a warning outside `prod` |
-| `ADMIN_ALLOWED_DOMAIN` | not needed | `APP_ADMIN_ALLOWED_DOMAIN` | Email domain of Theja staff, e.g. `theja.in` (not a secret) |
-| `CORS_ALLOWED_ORIGINS` | not needed | `APP_CORS_ALLOWED_ORIGINS` | Comma-separated browser origins allowed to call the API (optional; none under `prod` when unset; not a secret) |
+| `ADMIN_ALLOWED_DOMAIN` | not needed | `APP_ADMIN_ALLOWED_DOMAIN` | Email domain of Theja staff; optional: the test and prod profile files set `theja.in` (not a secret) |
+| `CORS_ALLOWED_ORIGINS` | not needed | `APP_CORS_ALLOWED_ORIGINS` | Comma-separated browser origins allowed to call the API; optional: the test and prod profile files list each server's site and console (not a secret) |
 | `TRUSTED_PROXY_HOPS` | not needed | `APP_TRUSTED_PROXY_HOPS` | With `APP_TRUST_PROXY=true`, how many of our proxies add to `X-Forwarded-For`; the client IP is that many entries from the right (default 1; not a secret) |
 | `MAIL_USERNAME` | not needed | `SPRING_MAIL_USERNAME` | SMTP user name (also the sender when `APP_MAIL_FROM` is empty) |
 | `MAIL_PASSWORD` | not needed | `SPRING_MAIL_PASSWORD` | SMTP password |
-| `MAIL_SITE_URL` | not needed | `APP_MAIL_SITE_URL` | The one site (website, Business console, Theja Admin at `/admin`), e.g. `https://dualapp.theja.in`; staff invites link to `<site-url>/admin`; required under `prod` (not a secret) |
+| `MAIL_SITE_URL` | not needed | `APP_MAIL_SITE_URL` | The one site (website, Business console, Theja Admin at `/admin`); staff invites link to `<site-url>/admin`; optional: the test and prod profile files set `https://test-dualapp.theja.in` and `https://dualapp.theja.in` (not a secret) |
 | `MAIL_FROM` | not needed | `APP_MAIL_FROM` | Sender, e.g. `Dual App <no-reply@example.com>`; required under `prod` (not a secret). `SPRING_MAIL_HOST` overrides the host in `application.yaml` and is required under `prod` too |
-| `MAIL_URLS` | not needed | `APP_MAIL_LOGO_URL`, `APP_MAIL_SUPPORT_URL`, `APP_MAIL_PRIVACY_URL`, `APP_MAIL_TERMS_URL`, `APP_MAIL_OPEN_APP_URL`, `APP_MAIL_DOWNLOAD_URL`, `APP_MAIL_DEVICES_URL`, `APP_MAIL_PRICING_URL`, `APP_MAIL_CONSOLE_URL` | Links used in emails, one env var each (not secrets) |
+| `MAIL_URLS` | not needed | `APP_MAIL_LOGO_URL`, `APP_MAIL_SUPPORT_URL`, `APP_MAIL_PRIVACY_URL`, `APP_MAIL_TERMS_URL`, `APP_MAIL_OPEN_APP_URL`, `APP_MAIL_DOWNLOAD_URL`, `APP_MAIL_DEVICES_URL`, `APP_MAIL_PRICING_URL`, `APP_MAIL_CONSOLE_URL` | Links used in emails, one env var each; optional: the test and prod profile files set each server's links (not secrets) |
 
 Generate a signing key (prints one line of JSON; pick a new `kid` per key, e.g. by date):
 ```
@@ -87,8 +90,8 @@ java -cp ~/.m2/repository/com/nimbusds/nimbus-jose-jwt/10.9.1/nimbus-jose-jwt-10
 ```
 docker run --env-file /etc/dual-license/app.env -p 8080:8080 -p 127.0.0.1:8081:8081 dual-license-server
 ```
-- Put the runtime variables (plus `SPRING_PROFILES_ACTIVE=prod`) in the env file, one `NAME=value` per line, no quotes; JSON values work as-is.
+- Put the runtime variables (plus `SPRING_PROFILES_ACTIVE=prod`, or `test` on the test server) in the env file, one `NAME=value` per line, no quotes; JSON values work as-is.
 - Port 8080 is the API; 8081 is Actuator health (`/actuator/health/liveness`, `/readiness`) and must stay internal.
-- With profile `prod`, startup fails naming any missing runtime variable above (mail included: the SMTP sender is used whenever `spring.mail.host` is set; the logging one is dev-only, enable its output with `LOGGING_LEVEL_APP_DUAL_DUAL_LICENSE_SERVER_NOTIFICATION=DEBUG`).
+- With profile `prod` or `test`, startup fails naming any missing runtime variable above (mail included: the SMTP sender is used whenever `spring.mail.host` is set; the logging one is dev-only, enable its output with `LOGGING_LEVEL_APP_DUAL_DUAL_LICENSE_SERVER_NOTIFICATION=DEBUG`).
 - MongoDB must be a replica set (sign-in uses transactions). Atlas always is; a local single node needs `--replSet rs0` and `rs.initiate()`.
 - The Docker image is built only in GitHub Actions (on push to `dev`) from the CI jar.
