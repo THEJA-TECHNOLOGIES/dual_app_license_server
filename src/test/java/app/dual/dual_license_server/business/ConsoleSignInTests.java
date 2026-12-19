@@ -97,6 +97,21 @@ class ConsoleSignInTests extends BusinessTestBase {
 	}
 
 	@Test
+	void onboardedOwnerJoinsFromTheConsole() throws Exception {
+		Onboarded b = onboard("business-free", 0, true);
+		this.client.get().uri("/v1/business/invites/" + b.inviteToken()).exchange().expectStatus().isOk().expectBody()
+			.jsonPath("$.status").isEqualTo("VALID")
+			.jsonPath("$.businessRole").isEqualTo("OWNER");
+		start(b.ownerEmail(), "SIGN_UP", "CONSOLE").expectStatus().isAccepted();
+		Session owner = session(verify(b.ownerEmail(), "CONSOLE", "Console Owner", b.inviteToken()).expectStatus().isOk()
+			.expectBody(String.class).returnResult().getResponseBody(), b.ownerEmail());
+		assertThat(owner.claims().getStringClaim("biz")).isEqualTo(b.businessId());
+		assertThat(owner.claims().getStringClaim("brole")).isEqualTo("OWNER");
+		assertThat(this.devices.findById(owner.deviceId()).block().platform()).isEqualTo(Platform.WEB);
+		get("/v1/business", owner).expectStatus().isOk();
+	}
+
+	@Test
 	void consoleSignUpNeedsAPendingInviteGivingConsoleAccess() {
 		Session owner = ownerOf("business-pro", 10);
 		String none = randomEmail();
