@@ -1,6 +1,8 @@
 package app.dual.dual_license_server.admin;
 
+import static app.dual.dual_license_server.auth.AuthTestSupport.device;
 import static app.dual.dual_license_server.auth.AuthTestSupport.randomEmail;
+import static app.dual.dual_license_server.auth.AuthTestSupport.randomIp;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.HashMap;
@@ -8,6 +10,8 @@ import java.util.List;
 import java.util.Map;
 
 import com.jayway.jsonpath.JsonPath;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -324,6 +328,44 @@ class AdminBusinessTests extends AdminTestBase {
 			.jsonPath("$.owner.userId").isEqualTo(joined.userId());
 		post(path, support, Map.of("ownerEmail", randomEmail(), "reason", "Too late now")).expectStatus().isEqualTo(409)
 			.expectBody().jsonPath("$.type").isEqualTo("/problems/owner-already-joined");
+	}
+
+	/**
+	 * The Business console's join: preview VALID, email start (SIGN_UP, CONSOLE), then verify with
+	 * the code, a name, the invite token and a browser device; the claims of the console session.
+	 */
+	JWTClaimsSet ownerJoinsFromTheConsole(String email) throws Exception {
+		String token = sender().lastInviteToken(email);
+		this.client.get().uri("/v1/business/invites/" + token).exchange().expectStatus().isOk().expectBody()
+			.jsonPath("$.status").isEqualTo("VALID")
+			.jsonPath("$.businessRole").isEqualTo("OWNER");
+		this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", randomIp())
+			.bodyValue(Map.of("email", email, "intent", "SIGN_UP", "client", "CONSOLE")).exchange().expectStatus().isAccepted();
+		Map<String, Object> verify = new HashMap<>(Map.of("email", email, "code", sender().lastCode(email), "device",
+				device("browser-1"), "client", "CONSOLE", "displayName", "Console Owner", "inviteToken", token));
+		String body = this.client.post().uri("/v1/auth/email/verify").header("X-Forwarded-For", randomIp()).bodyValue(verify)
+			.exchange().expectStatus().isOk().expectBody(String.class).returnResult().getResponseBody();
+		return SignedJWT.parse(JsonPath.read(body, "$.accessToken")).getJWTClaimsSet();
+	}
+
+	@Test
+	void adminOnboardedOwnerJoinsFromTheConsole() throws Exception {
+		Onboarded b = onboard(signedIn(StaffRole.SUPPORT), "business-free", 0);
+		JWTClaimsSet claims = ownerJoinsFromTheConsole(b.ownerEmail());
+		assertThat(claims.getStringClaim("biz")).isEqualTo(b.businessId());
+		assertThat(claims.getStringClaim("brole")).isEqualTo("OWNER");
+	}
+
+	@Test
+	void ownerOfAResentInviteJoinsFromTheConsole() throws Exception {
+		Signed support = signedIn(StaffRole.SUPPORT);
+		Onboarded b = onboard(support, "business-free", 0);
+		String fixed = randomEmail();
+		post("/admin/v1/businesses/" + b.businessId() + "/resend-owner-invite", support,
+				Map.of("ownerEmail", fixed, "ownerName", "Right Owner", "reason", "Typo in the email")).expectStatus().isOk();
+		JWTClaimsSet claims = ownerJoinsFromTheConsole(fixed);
+		assertThat(claims.getStringClaim("biz")).isEqualTo(b.businessId());
+		assertThat(claims.getStringClaim("brole")).isEqualTo("OWNER");
 	}
 
 	@Test
