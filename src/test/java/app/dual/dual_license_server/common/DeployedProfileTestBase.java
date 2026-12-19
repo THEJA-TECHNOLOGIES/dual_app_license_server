@@ -27,7 +27,9 @@ import app.dual.dual_license_server.notification.EmailSender;
 		properties = { "spring.mongodb.uri=mongodb://placeholder/x", "app.jwt.issuer=https://api.example.test",
 				"app.auth.code-pepper=pepper", "app.auth.google.client-ids=test-client.apps.googleusercontent.com",
 				"app.auth.apple.audiences=app.dual.test", "app.data-key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-				"spring.mail.host=smtp.example.com" })
+				"spring.mail.host=smtp.example.com", "app.razorpay.key-id=rzp_test_x", "app.razorpay.key-secret=s",
+				"app.razorpay.webhook-secret=w", "app.revenuecat.secret-key=sk", "app.revenuecat.project-id=proj",
+				"app.revenuecat.webhook-auth=auth" })
 @AutoConfigureWebTestClient
 @Import(TestcontainersConfiguration.class)
 abstract class DeployedProfileTestBase {

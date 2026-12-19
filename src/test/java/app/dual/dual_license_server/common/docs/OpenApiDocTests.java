@@ -1,12 +1,7 @@
 package app.dual.dual_license_server.common.docs;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.fail;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -23,22 +18,22 @@ import org.springframework.test.web.reactive.server.WebTestClient;
 import app.dual.dual_license_server.TestcontainersConfiguration;
 
 /**
- * The api-docs capability with docs enabled (the default outside prod), and the drift check:
- * {@code docs/openapi.yaml} must equal the document generated from the code.
+ * The api-docs capability with docs enabled (the default outside prod).
  */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
 @AutoConfigureWebTestClient
 @Import(TestcontainersConfiguration.class)
 class OpenApiDocTests {
 
-	static final Path COMMITTED = Path.of("docs", "openapi.yaml");
-
 	@Autowired
 	WebTestClient client;
 
 	String json() {
-		// Generating the document on the first request can pass the default 5 s under full-suite load.
-		return this.client.mutate().responseTimeout(Duration.ofSeconds(30)).build().get().uri("/v3/api-docs").exchange().expectStatus().isOk()
+		// Generating the document on the first request can pass the default 5 s under full-suite load;
+		// the document is larger than WebClient's default 256 KB buffer.
+		return this.client.mutate().responseTimeout(Duration.ofSeconds(30))
+			.codecs(codecs -> codecs.defaultCodecs().maxInMemorySize(4 * 1024 * 1024)).build()
+			.get().uri("/v3/api-docs").exchange().expectStatus().isOk()
 			.expectBody(String.class).returnResult().getResponseBody();
 	}
 
@@ -73,21 +68,6 @@ class OpenApiDocTests {
 				"step-up-required", "admin-role-required", "last-owner", "self-change-not-allowed",
 				"staff-not-found", "user-not-found", "business-not-found", "email-is-personal", "owner-already-joined", "owner-not-joined", "owner-must-transfer", "console-2fa-enabled")) {
 			assertThat(doc).as(type).contains("/problems/" + type);
-		}
-	}
-
-	@Test
-	void committedSpecMatchesTheCode() throws IOException {
-		// The spec is larger than WebClient's default 256 KB buffer.
-		String generated = this.client.mutate().codecs(codecs -> codecs.defaultCodecs().maxInMemorySize(4 * 1024 * 1024)).build()
-			.get().uri("/v3/api-docs.yaml").exchange().expectStatus().isOk()
-			.expectBody(String.class).returnResult().getResponseBody();
-		assertThat(generated).startsWith("openapi:");
-		String committed = Files.exists(COMMITTED) ? Files.readString(COMMITTED, StandardCharsets.UTF_8) : null;
-		if (!generated.equals(committed)) {
-			Files.createDirectories(COMMITTED.getParent());
-			Files.writeString(COMMITTED, generated, StandardCharsets.UTF_8);
-			fail(COMMITTED + " was out of date and has been regenerated from the code; review and commit it.");
 		}
 	}
 

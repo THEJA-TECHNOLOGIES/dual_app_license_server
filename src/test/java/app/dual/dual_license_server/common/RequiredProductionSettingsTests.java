@@ -19,7 +19,13 @@ class RequiredProductionSettingsTests {
 			.withProperty("app.mail.from", "Dual App <no-reply@example.com>")
 			.withProperty("spring.mail.host", "smtp.example.com")
 			.withProperty("app.mail.site-url", "https://dualapp.theja.in")
-			.withProperty("app.jwt.issuer", "https://api.dualapp.theja.in");
+			.withProperty("app.jwt.issuer", "https://api.dualapp.theja.in")
+			.withProperty("app.razorpay.key-id", "rzp_test_x")
+			.withProperty("app.razorpay.key-secret", "s")
+			.withProperty("app.razorpay.webhook-secret", "w")
+			.withProperty("app.revenuecat.secret-key", "sk")
+			.withProperty("app.revenuecat.project-id", "proj")
+			.withProperty("app.revenuecat.webhook-auth", "auth");
 		env.setActiveProfiles("prod");
 		return env;
 	}
