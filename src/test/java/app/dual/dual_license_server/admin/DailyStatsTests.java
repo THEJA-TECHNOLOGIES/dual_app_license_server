@@ -97,6 +97,24 @@ class DailyStatsTests extends AdminTestBase {
 	}
 
 	@Test
+	void deletedBusinessesAreNotCounted() {
+		AppUser owner = businessOwner();
+		String businessId = this.mongo.findOne(Query.query(Criteria.where("userId").is(owner.userId())),
+				app.dual.dual_license_server.business.BusinessMember.class).block().businessId();
+		DailyStats.Businesses before = this.stats.businesses(java.time.Instant.now()).block();
+		this.mongo.updateFirst(Query.query(Criteria.where("_id").is(businessId)), Update.update("status", Business.Status.DELETED),
+				Business.class).block();
+		DailyStats.Businesses after = this.stats.businesses(java.time.Instant.now()).block();
+		assertThat(after.byStatus()).doesNotContainKey("DELETED");
+		assertThat(get(before.byStatus(), "ACTIVE") - get(after.byStatus(), "ACTIVE")).isEqualTo(1);
+		assertThat(before.seatsBought() - after.seatsBought()).isEqualTo(5);
+		// The dashboard reads the same numbers.
+		Signed viewer = signedIn(StaffRole.VIEWER);
+		get("/admin/v1/dashboard", viewer).expectStatus().isOk().expectBody().jsonPath("$.business.businessesByStatus.DELETED")
+			.doesNotExist();
+	}
+
+	@Test
 	void oneDocumentPerDayAndASecondWriteIsSkipped() {
 		LocalDate day = LocalDate.of(2001, 2, 1);
 		this.stats.write(day).block();

@@ -5,6 +5,7 @@ import java.util.List;
 
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.admin.StaffRole;
 import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.device.Device.Platform;
 
@@ -37,7 +38,10 @@ public interface EmailSender {
 	/** Sent to the old address after the account was deleted. */
 	Mono<Void> sendAccountDeleted(String email, String displayName, Instant deletedAt);
 
-	/** "You're invited to Theja Admin, sign in with this email at {@code consoleUrl}" to a new Theja staff member. */
-	Mono<Void> sendStaffInvite(String email, String name, String consoleUrl);
+	/** To Theja support: the Owner of {@code businessName} ({@code businessId}) asked for its deletion. */
+	Mono<Void> sendDeletionRequest(String to, String businessName, String businessId, String reason, Instant requestedAt);
+
+	/** "{@code inviterName} added you to Theja Admin as {@code role}, sign in at {@code consoleUrl}" to a new Theja staff member. */
+	Mono<Void> sendStaffInvite(String email, String name, StaffRole role, String inviterName, String consoleUrl);
 
 }

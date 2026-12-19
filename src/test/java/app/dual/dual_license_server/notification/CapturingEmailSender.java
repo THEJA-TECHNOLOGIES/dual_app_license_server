@@ -9,6 +9,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.admin.StaffRole;
 import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.device.Device.Platform;
 
@@ -28,6 +29,8 @@ public final class CapturingEmailSender implements EmailSender {
 	private final Map<String, String> lastInviteToken = new ConcurrentHashMap<>();
 
 	private final Map<String, String> staffInvites = new ConcurrentHashMap<>();
+
+	private final List<String> deletionRequests = new CopyOnWriteArrayList<>();
 
 	private final List<String> signedOut = new CopyOnWriteArrayList<>();
 
@@ -111,7 +114,17 @@ public final class CapturingEmailSender implements EmailSender {
 	}
 
 	@Override
-	public Mono<Void> sendStaffInvite(String email, String name, String consoleUrl) {
+	public Mono<Void> sendDeletionRequest(String to, String businessName, String businessId, String reason, Instant requestedAt) {
+		return Mono.fromRunnable(() -> this.deletionRequests.add(to + " " + businessId));
+	}
+
+	/** "{@code to} {@code businessId}" for each deletion request sent to support. */
+	public List<String> deletionRequests() {
+		return this.deletionRequests;
+	}
+
+	@Override
+	public Mono<Void> sendStaffInvite(String email, String name, StaffRole role, String inviterName, String consoleUrl) {
 		return Mono.fromRunnable(() -> this.staffInvites.put(email, consoleUrl));
 	}
 

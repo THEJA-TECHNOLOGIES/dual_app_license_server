@@ -6,6 +6,7 @@ import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 import reactor.core.publisher.Mono;
@@ -17,6 +18,7 @@ import app.dual.dual_license_server.common.PlanProperties;
 import app.dual.dual_license_server.common.security.SignedOutForSafetyEvent;
 import app.dual.dual_license_server.device.DeviceRepository;
 import app.dual.dual_license_server.device.DeviceService;
+import app.dual.dual_license_server.business.event.BusinessDeletionRequestedEvent;
 import app.dual.dual_license_server.business.event.BusinessOwnerInvitedEvent;
 import app.dual.dual_license_server.business.event.MemberInvitedEvent;
 import app.dual.dual_license_server.device.event.DeviceAddedEvent;
@@ -51,6 +53,8 @@ class EmailNotificationListener {
 	private final PlanProperties plans;
 
 	private final Clock clock;
+
+	private final MailProperties mail;
 
 	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
 	void onUserSignedUp(UserSignedUpEvent event) {
@@ -91,7 +95,7 @@ class EmailNotificationListener {
 
 	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
 	void onStaffInvited(StaffInvitedEvent event) {
-		send("staff invite", this.sender.sendStaffInvite(event.email(), event.name(), event.consoleUrl()));
+		send("staff invite", this.sender.sendStaffInvite(event.email(), event.name(), event.role(), event.inviterName(), event.consoleUrl()));
 	}
 
 	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
@@ -106,6 +110,15 @@ class EmailNotificationListener {
 	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
 	void onAccountDeleted(AccountDeletedEvent event) {
 		send("account deleted", this.sender.sendAccountDeleted(event.email(), event.displayName(), event.deletedAt()));
+	}
+
+	/** Tells Theja support; skipped when {@code app.mail.support-email} is empty. */
+	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+	void onBusinessDeletionRequested(BusinessDeletionRequestedEvent event) {
+		if (StringUtils.hasText(this.mail.supportEmail())) {
+			send("deletion request", this.sender.sendDeletionRequest(this.mail.supportEmail(), event.businessName(), event.businessId(),
+					event.reason(), event.requestedAt()));
+		}
 	}
 
 	private static void send(String kind, Mono<Void> sending) {

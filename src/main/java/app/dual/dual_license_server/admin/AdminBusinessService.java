@@ -93,8 +93,8 @@ public class AdminBusinessService {
 	private final Clock clock;
 
 	/** {@code GET /admin/v1/businesses}: newest first; {@code q} is a name prefix or a Business id. */
-	public Mono<AdminBusinessPageResponse> list(StaffPrincipal principal, String q, String plan, Business.Status status, int page,
-			int size) {
+	public Mono<AdminBusinessPageResponse> list(StaffPrincipal principal, String q, String plan, Business.Status status,
+			Boolean deletionRequested, int page, int size) {
 		List<Criteria> all = new ArrayList<>();
 		if (StringUtils.hasText(q)) {
 			String text = q.trim();
@@ -107,6 +107,9 @@ public class AdminBusinessService {
 		}
 		if (status != null) {
 			all.add(Criteria.where("status").is(status));
+		}
+		if (Boolean.TRUE.equals(deletionRequested)) {
+			all.add(Criteria.where("deletionRequestedAt").ne(null));
 		}
 		Query query = all.isEmpty() ? new Query() : Query.query(new Criteria().andOperator(all));
 		return StaffAccess.validPage(page, size)
@@ -144,7 +147,7 @@ public class AdminBusinessService {
 	 */
 	public Mono<AdminBusinessDetailResponse> update(StaffPrincipal principal, String id, AdminUpdateBusinessRequest request) {
 		return this.access.caller(principal, OPS)
-			.flatMap(caller -> find(id).flatMap(before -> {
+			.flatMap(caller -> liveBusiness(id).flatMap(before -> {
 				var update = this.mapper.toUpdate(request);
 				Business after = this.business.apply(before, update).withUpdatedAt(this.clock.instant());
 				List<String> fields = BusinessService.changedFields(update);
@@ -202,7 +205,7 @@ public class AdminBusinessService {
 	 * one transaction (their access time stays, so sync is not reset).
 	 */
 	public Mono<AdminBusinessDetailResponse> changePlan(StaffPrincipal principal, String id, AdminPlanRequest request) {
-		return this.access.caller(principal, MONEY).flatMap(caller -> find(id).flatMap(before -> this.business
+		return this.access.caller(principal, MONEY).flatMap(caller -> liveBusiness(id).flatMap(before -> this.business
 			.seats(before, this.clock.instant())
 			.flatMap(seats -> {
 				int inUse = seats.used() + seats.invited();
@@ -233,7 +236,7 @@ public class AdminBusinessService {
 	 * linked accounts.
 	 */
 	public Mono<AdminBusinessDetailResponse> changeLimits(StaffPrincipal principal, String id, AdminLimitsRequest request) {
-		return this.access.caller(principal, MONEY).flatMap(caller -> find(id).flatMap(before -> {
+		return this.access.caller(principal, MONEY).flatMap(caller -> liveBusiness(id).flatMap(before -> {
 			Business.LimitOverrides overrides = (request.maxWorkspaces() == null && request.maxLinkedAccountsPerWorkspace() == null) ? null
 					: new Business.LimitOverrides(request.maxWorkspaces(), request.maxLinkedAccountsPerWorkspace());
 			Map<String, Object> details = new LinkedHashMap<>();
@@ -246,12 +249,29 @@ public class AdminBusinessService {
 	}
 
 	/**
+	 * {@code DELETE /admin/v1/businesses/{id}}: staff OWNER with step-up; {@code confirmName} must be
+	 * the Business name (else 400). Removes members, invites and workspaces and keeps the Business as a
+	 * DELETED tombstone (see {@link BusinessService#deleteBusiness}). Audited {@code business.delete}.
+	 * A failure part-way leaves the Business not DELETED, so calling again finishes the job.
+	 */
+	public Mono<Void> delete(StaffPrincipal principal, String id, String reason, String totpCode, String confirmName) {
+		return this.access.caller(principal, StaffRole.OWNER)
+			.flatMap(caller -> liveBusiness(id)
+				.flatMap(b -> b.name().equals(confirmName) ? Mono.just(b)
+						: Mono.<Business>error(StaffAccess.badField("confirmName", "must be the Business name")))
+				.flatMap(b -> this.access.stepUp(caller, totpCode)
+					.flatMap(actor -> this.business.deleteBusiness(b)
+						.flatMap(deleted -> record(actor, "business.delete", deleted.id(), deleted.name(), reason,
+								Map.of("status", "DELETED"))))));
+	}
+
+	/**
 	 * {@code POST /admin/v1/businesses/{id}/suspend} (ops): SUSPENDED with the reason; sign-in,
 	 * refresh and the token check then refuse its members. Devices are not revoked or wiped.
 	 */
 	public Mono<AdminBusinessDetailResponse> suspend(StaffPrincipal principal, String id, String reason) {
 		return this.access.caller(principal, OPS)
-			.flatMap(caller -> find(id)
+			.flatMap(caller -> liveBusiness(id)
 				.flatMap(b -> this.businesses.save(b.withStatus(Business.Status.SUSPENDED).withSuspendedReason(reason.trim())
 					.withUpdatedAt(this.clock.instant())))
 				.flatMap(saved -> record(caller, "business.suspend", saved.id(), saved.name(), reason, Map.of("status", "SUSPENDED"))
@@ -261,7 +281,7 @@ public class AdminBusinessService {
 	/** {@code POST /admin/v1/businesses/{id}/resume} (ops): back to ACTIVE. */
 	public Mono<AdminBusinessDetailResponse> resume(StaffPrincipal principal, String id, String reason) {
 		return this.access.caller(principal, OPS)
-			.flatMap(caller -> find(id)
+			.flatMap(caller -> liveBusiness(id)
 				.flatMap(b -> this.businesses.save(b.withStatus(Business.Status.ACTIVE).withSuspendedReason(null)
 					.withUpdatedAt(this.clock.instant())))
 				.flatMap(saved -> record(caller, "business.resume", saved.id(), saved.name(), reason, Map.of("status", "ACTIVE"))
@@ -276,7 +296,7 @@ public class AdminBusinessService {
 	public Mono<AdminBusinessDetailResponse> transferOwner(StaffPrincipal principal, String id, String targetUserId, String reason) {
 		Query owner = Query.query(Criteria.where("businessId").is(id).and("businessRole").is(BusinessRole.OWNER));
 		return this.access.caller(principal, OPS)
-			.flatMap(caller -> find(id)
+			.flatMap(caller -> liveBusiness(id)
 				.flatMap(b -> this.mongo.exists(owner, BusinessMember.class)
 					.flatMap(joined -> joined ? Mono.just(b) : Mono.error(new ApiException(ErrorCode.OWNER_NOT_JOINED))))
 				.flatMap(b -> this.business.transferOwner(b, targetUserId)
@@ -297,7 +317,7 @@ public class AdminBusinessService {
 		String ownerEmail = StringUtils.hasText(request.ownerEmail()) ? request.ownerEmail() : null;
 		String ownerName = StringUtils.hasText(request.ownerName()) ? request.ownerName().trim() : null;
 		return this.access.caller(principal, OPS)
-			.flatMap(caller -> find(id)
+			.flatMap(caller -> liveBusiness(id)
 				.flatMap(b -> ((b.ownerUserId() != null || ownerEmail == null) ? Mono.<Void>empty() : ownerEmailFree(ownerEmail))
 					.then(this.business.resendOwnerInvite(b, ownerEmail, ownerName))
 					.flatMap(resent -> {
@@ -319,6 +339,12 @@ public class AdminBusinessService {
 	/** The Business, else 404 {@code /problems/business-not-found}. */
 	Mono<Business> find(String id) {
 		return this.businesses.findById(id).switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.BUSINESS_NOT_FOUND)));
+	}
+
+	/** The Business for a change, else 404 {@code /problems/business-not-found}; a DELETED one is read-only. */
+	Mono<Business> liveBusiness(String id) {
+		return find(id).filter(b -> b.status() != Business.Status.DELETED)
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.BUSINESS_NOT_FOUND)));
 	}
 
 	private Mono<AdminBusinessResponse> toRow(Business b) {

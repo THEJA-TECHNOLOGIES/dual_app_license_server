@@ -29,6 +29,7 @@ import org.springframework.web.util.HtmlUtils;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
+import app.dual.dual_license_server.admin.StaffRole;
 import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.device.Device.Platform;
 import app.dual.dual_license_server.user.UserActivityDay;
@@ -90,10 +91,21 @@ public class SmtpEmailSender implements EmailSender {
 	public Mono<Void> sendBusinessInvite(String email, String businessName, String inviterName, BusinessRole role,
 			List<String> workspaceNames, String token, Instant expiresAt) {
 		String inviter = StringUtils.hasText(inviterName) ? inviterName : businessName;
-		return send(email, inviter + " invited you to " + businessName + " on Dual App", "member-invite",
-				Map.of("email", email, "businessName", businessName, "inviterName", inviter, "roleName", roleName(role),
-						"workspaceNames", workspaceNames.isEmpty() ? "None yet" : String.join(", ", workspaceNames), "downloadUrl",
-						this.properties.downloadUrl() + "?invite=" + token, "expiresAt", format(expiresAt)));
+		Map<String, String> values = new HashMap<>(Map.of("email", email, "businessName", businessName, "inviterName", inviter,
+				"roleName", roleName(role), "workspaceNames", workspaceNames.isEmpty() ? "None yet" : String.join(", ", workspaceNames),
+				"expiresAt", format(expiresAt)));
+		if (role != null) {
+			// Owner, Admin and Billing join from the Business console (Billing never uses the app).
+			values.putAll(Map.of("actionUrl", this.properties.consoleUrl() + "/invite/" + token, "actionText", "Open the invite",
+					"stepOneTitle", "Open the invite", "stepOneText", "In the Dual App Business console.", "stepTwoText",
+					"Sign in with this email, " + email + "."));
+		}
+		else {
+			values.putAll(Map.of("actionUrl", this.properties.downloadUrl() + "?invite=" + token, "actionText", "Get Dual App",
+					"stepOneTitle", "Install Dual App", "stepOneText", "On your phone or computer.", "stepTwoText",
+					"Use this email, " + email + ". Google or Apple with it works too."));
+		}
+		return send(email, inviter + " invited you to " + businessName + " on Dual App", "member-invite", values);
 	}
 
 	@Override
@@ -119,12 +131,16 @@ public class SmtpEmailSender implements EmailSender {
 	}
 
 	@Override
-	public Mono<Void> sendStaffInvite(String email, String name, String consoleUrl) {
-		String html = "<!DOCTYPE html><html><body style=\"font-family: Arial, sans-serif; color: #1a1a1a;\"><p>Hi "
-				+ HtmlUtils.htmlEscape(text(name)) + ",</p><p>You're invited to Theja Admin. Sign in with this email at <a href=\""
-				+ HtmlUtils.htmlEscape(consoleUrl) + "\">" + HtmlUtils.htmlEscape(consoleUrl)
-				+ "</a>. You'll set up an authenticator app on your first sign-in.</p></body></html>";
-		return deliver(email, "You're invited to Theja Admin", html);
+	public Mono<Void> sendDeletionRequest(String to, String businessName, String businessId, String reason, Instant requestedAt) {
+		return send(to, "Deletion requested: " + businessName, "business-deletion-request",
+				Map.of("businessName", businessName, "businessId", businessId, "reason", reason, "requestedAt", format(requestedAt)));
+	}
+
+	@Override
+	public Mono<Void> sendStaffInvite(String email, String name, StaffRole role, String inviterName, String consoleUrl) {
+		return send(email, "You're invited to Theja Admin", "staff-invite",
+				Map.of("name", text(name), "email", email, "roleName", staffRoleName(role), "inviterName",
+						StringUtils.hasText(inviterName) ? inviterName : "Theja", "signInUrl", consoleUrl));
 	}
 
 	/** The template with every placeholder filled: the shared values, then {@code values}. */
@@ -216,6 +232,15 @@ public class SmtpEmailSender implements EmailSender {
 			case OWNER -> "Owner";
 			case ADMIN -> "Admin";
 			case BILLING -> "Billing";
+		};
+	}
+
+	private static String staffRoleName(StaffRole role) {
+		return switch (role) {
+			case OWNER -> "Owner";
+			case SUPPORT -> "Support";
+			case FINANCE -> "Finance";
+			case VIEWER -> "Viewer";
 		};
 	}
 

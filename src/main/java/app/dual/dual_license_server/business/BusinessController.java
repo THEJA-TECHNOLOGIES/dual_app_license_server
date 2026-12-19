@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.business.dto.request.ChangeRoleRequest;
+import app.dual.dual_license_server.business.dto.request.DeletionRequestRequest;
 import app.dual.dual_license_server.business.dto.request.InviteMembersRequest;
 import app.dual.dual_license_server.business.dto.request.PolicyRequest;
 import app.dual.dual_license_server.business.dto.request.ReasonRequest;
@@ -72,6 +73,20 @@ public class BusinessController {
 	Mono<BusinessResponse> updateBusiness(@AuthenticationPrincipal CurrentPrincipal principal,
 			@Valid @RequestBody UpdateBusinessRequest body) {
 		return this.business.update(principal.userId(), body);
+	}
+
+	@Operation(summary = "Ask for the Business to be deleted", description = "Owner only. Records the request (shown as `deletionRequestedAt`), audits `business.deletion-request` and emails Theja support. Theja deletes the Business; nothing is removed yet.")
+	@ApiResponse(responseCode = "204", description = "Requested.", content = @Content)
+	@ApiResponse(responseCode = "400", description = "Invalid body, with field errors (`about:blank`): `reason` 5 to 500 characters.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/deletion-already-requested`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@PostMapping("/deletion-request")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	Mono<Void> requestBusinessDeletion(@AuthenticationPrincipal CurrentPrincipal principal,
+			@Valid @RequestBody DeletionRequestRequest body) {
+		return this.business.requestDeletion(principal.userId(), body.reason());
 	}
 
 	@Operation(summary = "Get dashboard numbers", description = "Owner or Admin: seats, workspaces, linked accounts, active members (today, last 7 days, per day for 30 days; IST days), signed-in Dual App devices and per-workspace usage. Computed live.")

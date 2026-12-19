@@ -105,7 +105,11 @@ class AdminAnalyticsTests extends AdminTestBase {
 		this.mongo.insert(new Device(Ids.newId(), u2, "i-" + u2, Platform.IOS, "iPhone", "3.0.0", ist("2020-03-03T01:00"), null,
 				ist("2020-03-04T10:00"), "17", null, null)).block();
 		this.mongo.insert(new Business("b-" + u3, "Seeded Co", null, null, null, null, null, null, null, null, null, null, null, u3,
-				"business-pro", 5, null, Business.Status.ACTIVE, null, ist("2020-03-09T12:00"), ist("2020-03-09T12:00"), null)).block();
+				"business-pro", 5, null, Business.Status.ACTIVE, null, ist("2020-03-09T12:00"), ist("2020-03-09T12:00"), null, null, null, null)).block();
+		// Deleted on the same day: never counted as a new Business.
+		this.mongo.insert(new Business("d-" + u3, "Deleted Co", null, null, null, null, null, null, null, null, null, null, null, null,
+				"business-pro", 5, null, Business.Status.DELETED, null, ist("2020-03-09T12:30"), ist("2020-03-09T12:30"), null, null, null,
+				ist("2020-03-09T12:40"))).block();
 		this.mongo.insert(new BusinessMember(Ids.newId(), "b-" + u3, u3, BusinessRole.OWNER, true, BusinessMember.Status.ACTIVE, null,
 				null, ist("2020-03-09T12:00"), null)).block();
 		this.mongo.insert(new AuditEvent(Ids.newId(), null, null, "Staff", null, "user.disable", "user", u2, null, null, null, "test",

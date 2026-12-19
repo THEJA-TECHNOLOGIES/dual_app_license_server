@@ -233,14 +233,15 @@ public class DailyStatsService {
 						.count());
 	}
 
-	/** Businesses by status, seats, non-archived workspaces and those at their linked-account limit. */
+	/** Businesses (not DELETED) by status, seats, non-archived workspaces and those at their linked-account limit. */
 	Mono<DailyStats.Businesses> businesses(Instant now) {
 		Aggregation perWorkspace = Aggregation.newAggregation(
 				Aggregation.match(Criteria.where("deletedAt").is(null).and("workspaceId").ne(null)),
 				Aggregation.group("workspaceId").count().as("count"));
 		Mono<Map<String, Long>> accounts = this.mongo.aggregate(perWorkspace, "linked_accounts", Document.class)
 			.collectMap(row -> row.getString("_id"), DailyStatsService::number);
-		return this.mongo.findAll(Business.class).collectList().zipWhen(_ -> accounts).flatMap(found -> {
+		Query notDeleted = Query.query(Criteria.where("status").ne(Business.Status.DELETED));
+		return this.mongo.find(notDeleted, Business.class).collectList().zipWhen(_ -> accounts).flatMap(found -> {
 			List<Business> all = found.getT1();
 			Map<String, Business> byId = all.stream().collect(Collectors.toMap(Business::id, b -> b));
 			Map<String, Long> byStatus = new TreeMap<>();

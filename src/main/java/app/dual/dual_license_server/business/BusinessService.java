@@ -21,6 +21,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.util.StringUtils;
@@ -51,6 +52,7 @@ import app.dual.dual_license_server.business.dto.response.PendingInviteResponse;
 import app.dual.dual_license_server.business.dto.response.PolicyResponse;
 import app.dual.dual_license_server.business.dto.response.SeatsResponse;
 import app.dual.dual_license_server.business.dto.response.UsageResponse;
+import app.dual.dual_license_server.business.event.BusinessDeletionRequestedEvent;
 import app.dual.dual_license_server.business.event.BusinessOwnerInvitedEvent;
 import app.dual.dual_license_server.business.event.MemberInvitedEvent;
 import app.dual.dual_license_server.business.mapper.BusinessMapper;
@@ -64,6 +66,7 @@ import app.dual.dual_license_server.common.security.DataCipher;
 import app.dual.dual_license_server.device.Device;
 import app.dual.dual_license_server.device.DeviceService;
 import app.dual.dual_license_server.linkedaccount.LinkedAccount;
+import app.dual.dual_license_server.linkedaccount.LinkedAccountDevice;
 import app.dual.dual_license_server.linkedaccount.LinkedAccountRepository;
 import app.dual.dual_license_server.user.User;
 import app.dual.dual_license_server.user.UserActivityDay;
@@ -175,6 +178,27 @@ public class BusinessService {
 			return this.businesses.save(b.withUpdatedAt(this.clock.instant()))
 				.flatMap(saved -> audit(caller, "business.update", "BUSINESS", saved.id(), saved.name(), Map.of("fields", fields), null)
 					.then(toResponse(saved, caller.role())));
+		});
+	}
+
+	/**
+	 * {@code POST /v1/business/deletion-request}: Owner. Records the request (409
+	 * {@code /problems/deletion-already-requested} while one is pending), audits it and tells support.
+	 */
+	public Mono<Void> requestDeletion(String userId, String reason) {
+		String why = reason.trim();
+		return caller(userId, BusinessRole.OWNER).flatMap(caller -> {
+			Instant now = this.clock.instant();
+			// One conditional update, so two requests at once can't both pass.
+			Query pending = Query.query(Criteria.where("_id").is(caller.business().id()).and("deletionRequestedAt").isNull()
+				.and("status").ne(Business.Status.DELETED));
+			return this.mongo.updateFirst(pending, new Update().set("deletionRequestedAt", now).set("deletionRequestReason", why)
+				.set("updatedAt", now), Business.class)
+				.flatMap(result -> (result.getModifiedCount() == 0)
+						? Mono.<Void>error(new ApiException(ErrorCode.DELETION_ALREADY_REQUESTED))
+						: audit(caller, "business.deletion-request", "BUSINESS", caller.business().id(), caller.business().name(), null, why))
+				.doOnSuccess(_ -> this.events.publishEvent(new BusinessDeletionRequestedEvent(caller.business().id(),
+						caller.business().name(), why, now)));
 		});
 	}
 
@@ -552,6 +576,42 @@ public class BusinessService {
 				.flatMap(user -> this.users.save(user.withStatus(User.Status.DISABLED).withBusinessId(null))))
 			.then(this.devices.wipeAppDevices(targetUserId))
 			.then(this.devices.revokeAll(targetUserId));
+	}
+
+	/**
+	 * Theja Admin deletes {@code business}, in an order that is safe to repeat: pending and used
+	 * invites first (so no one joins meanwhile); then each member, devices wiped and revoked before
+	 * the usual removal (a failure there leaves the membership, so a retry finds it again); then the
+	 * workspaces' linked accounts as tombstones, their device rows, workspace roles and workspaces;
+	 * and last the Business as a DELETED tombstone (invoice and tax fields kept; contact phone, logo
+	 * and policy cleared). Not one transaction: after a failure part-way the Business is not DELETED
+	 * yet and a second call finishes the job. Not audited (the caller audits).
+	 */
+	public Mono<Business> deleteBusiness(Business business) {
+		String id = business.id();
+		return this.mongo.remove(ofBusiness(id), BusinessInvite.class)
+			.thenMany(this.members.findByBusinessId(id))
+			.concatMap(member -> this.devices.wipeAppDevices(member.userId())
+				.then(this.devices.revokeAll(member.userId()))
+				.then(removeMember(member)))
+			.then(Mono.defer(() -> {
+				Instant now = this.clock.instant();
+				return this.mongo.updateMulti(Query.query(Criteria.where("businessId").is(id).and("deletedAt").isNull()),
+						new Update().set("deletedAt", now).set("updatedAt", now).inc("version", 1), LinkedAccount.class)
+					.then(this.mongo.remove(ofBusiness(id), LinkedAccountDevice.class))
+					.then(this.mongo.remove(ofBusiness(id), WorkspaceMember.class))
+					.then(this.mongo.remove(ofBusiness(id), Workspace.class))
+					.then(this.businesses.save(business.withStatus(Business.Status.DELETED)
+						.withDeletedAt(now)
+						.withUpdatedAt(now)
+						.withContactPhoneEnc(null)
+						.withLogoUrl(null)
+						.withPolicy(null)));
+			}));
+	}
+
+	private static Query ofBusiness(String businessId) {
+		return Query.query(Criteria.where("businessId").is(businessId));
 	}
 
 	/**

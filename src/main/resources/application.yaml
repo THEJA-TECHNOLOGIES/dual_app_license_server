@@ -148,6 +148,8 @@ app:
     # The one site (website, Business console, Theja Admin at /admin); staff invites link to
     # <site-url>/admin. Each server's profile file sets its own (APP_MAIL_SITE_URL overrides).
     site-url: http://localhost:3000
+    # Where Business deletion requests are emailed (APP_MAIL_SUPPORT_EMAIL); empty: no email.
+    support-email: ""
   # Theja Admin (/admin/v1): app.admin.allowed-domain (staff email domain) is set by the test
   # and prod profile files (APP_ADMIN_ALLOWED_DOMAIN overrides) and is required there.
   # Browser clients only (mobile and desktop apps don't use CORS). Deployed servers take theirs from

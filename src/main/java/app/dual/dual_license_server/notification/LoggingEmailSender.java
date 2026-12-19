@@ -9,6 +9,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.admin.StaffRole;
 import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.device.Device.Platform;
 
@@ -70,7 +71,12 @@ class LoggingEmailSender implements EmailSender {
 	}
 
 	@Override
-	public Mono<Void> sendStaffInvite(String email, String name, String consoleUrl) {
+	public Mono<Void> sendDeletionRequest(String to, String businessName, String businessId, String reason, Instant requestedAt) {
+		return Mono.fromRunnable(() -> log.debug("Business deletion request for {} sent to {}", businessId, mask(to)));
+	}
+
+	@Override
+	public Mono<Void> sendStaffInvite(String email, String name, StaffRole role, String inviterName, String consoleUrl) {
 		return Mono.fromRunnable(() -> log.debug("Theja Admin invite for {}: sign in with this email at {}", mask(email), consoleUrl));
 	}
 
