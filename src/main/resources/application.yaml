@@ -105,7 +105,7 @@ app:
   # POST /dev/businesses (temporary Business onboarding). Off by default; local runs turn it on
   # with APP_DEV_TOOLS_ENABLED=true in the run configuration. Never true under prod.
   dev-tools:
-    enabled: true
+    enabled: false
   # License token lifetime (exp) and offline grace after it (grace = exp + grace).
   license:
     valid-for: 7d
