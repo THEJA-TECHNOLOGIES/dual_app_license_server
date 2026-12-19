@@ -36,6 +36,8 @@ public final class CapturingEmailSender implements EmailSender {
 
 	private final List<String> deleted = new CopyOnWriteArrayList<>();
 
+	private final List<String> billingEmails = new CopyOnWriteArrayList<>();
+
 	/** Makes sending a code to {@code email} fail, as an unreachable provider would. */
 	public void failFor(String email) {
 		this.failing.add(email);
@@ -126,6 +128,52 @@ public final class CapturingEmailSender implements EmailSender {
 	@Override
 	public Mono<Void> sendStaffInvite(String email, String name, StaffRole role, String inviterName, String consoleUrl) {
 		return Mono.fromRunnable(() -> this.staffInvites.put(email, consoleUrl));
+	}
+
+	@Override
+	public Mono<Void> sendPlanActivated(String email, String displayName, String planName, long amount, String currency,
+			boolean yearly, int maxAccounts, int maxDevices, Instant renewsAt, String manageUrl) {
+		return billing(email, "plan-activated");
+	}
+
+	@Override
+	public Mono<Void> sendPlanChanged(String email, String displayName, String oldPlanName, int oldMaxAccounts, String newPlanName,
+			int maxAccounts, int maxDevices, long amount, String currency, boolean yearly, Instant renewsAt) {
+		return billing(email, "plan-changed");
+	}
+
+	@Override
+	public Mono<Void> sendPaymentReceipt(String email, String displayName, String planName, boolean yearly, long amount,
+			String currency, Instant paidAt, Instant periodStart, Instant periodEnd, String paymentMethod, String receiptNumber,
+			String manageUrl) {
+		return billing(email, "payment-receipt");
+	}
+
+	@Override
+	public Mono<Void> sendPaymentFailed(String email, String displayName, String planName, long amount, String currency,
+			Instant nextChargeAt, boolean halted, String manageUrl) {
+		return billing(email, "payment-failed");
+	}
+
+	@Override
+	public Mono<Void> sendSubscriptionCancelled(String email, String displayName, String planName, Instant endsAt,
+			String manageUrl) {
+		return billing(email, "subscription-cancelled");
+	}
+
+	@Override
+	public Mono<Void> sendBackToFree(String email, String displayName, String oldPlanName, Long lockedCount,
+			String freeAccounts, int freeDevices) {
+		return billing(email, "back-to-free");
+	}
+
+	private Mono<Void> billing(String email, String template) {
+		return Mono.fromRunnable(() -> this.billingEmails.add(email + " " + template));
+	}
+
+	/** Billing emails sent, as "{@code email} {@code template}". */
+	public List<String> billingEmails() {
+		return this.billingEmails;
 	}
 
 	/** The console URL in the last Theja Admin invite to {@code email}, or null. */

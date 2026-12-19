@@ -80,4 +80,41 @@ class LoggingEmailSender implements EmailSender {
 		return Mono.fromRunnable(() -> log.debug("Theja Admin invite for {}: sign in with this email at {}", mask(email), consoleUrl));
 	}
 
+	@Override
+	public Mono<Void> sendPlanActivated(String email, String displayName, String planName, long amount, String currency,
+			boolean yearly, int maxAccounts, int maxDevices, Instant renewsAt, String manageUrl) {
+		return Mono.fromRunnable(() -> log.debug("Plan activated for {}: {}", mask(email), planName));
+	}
+
+	@Override
+	public Mono<Void> sendPlanChanged(String email, String displayName, String oldPlanName, int oldMaxAccounts, String newPlanName,
+			int maxAccounts, int maxDevices, long amount, String currency, boolean yearly, Instant renewsAt) {
+		return Mono.fromRunnable(() -> log.debug("Plan changed for {}: {} to {}", mask(email), oldPlanName, newPlanName));
+	}
+
+	@Override
+	public Mono<Void> sendPaymentReceipt(String email, String displayName, String planName, boolean yearly, long amount,
+			String currency, Instant paidAt, Instant periodStart, Instant periodEnd, String paymentMethod, String receiptNumber,
+			String manageUrl) {
+		return Mono.fromRunnable(() -> log.debug("Payment receipt for {}: {} {} {}", mask(email), planName, amount, currency));
+	}
+
+	@Override
+	public Mono<Void> sendPaymentFailed(String email, String displayName, String planName, long amount, String currency,
+			Instant nextChargeAt, boolean halted, String manageUrl) {
+		return Mono.fromRunnable(() -> log.debug("Payment failed for {}: {}", mask(email), planName));
+	}
+
+	@Override
+	public Mono<Void> sendSubscriptionCancelled(String email, String displayName, String planName, Instant endsAt,
+			String manageUrl) {
+		return Mono.fromRunnable(() -> log.debug("Subscription cancelled for {}: {} until {}", mask(email), planName, endsAt));
+	}
+
+	@Override
+	public Mono<Void> sendBackToFree(String email, String displayName, String oldPlanName, Long lockedCount,
+			String freeAccounts, int freeDevices) {
+		return Mono.fromRunnable(() -> log.debug("Back to free for {}: was {}", mask(email), oldPlanName));
+	}
+
 }

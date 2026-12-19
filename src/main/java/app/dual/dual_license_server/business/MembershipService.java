@@ -97,7 +97,7 @@ public class MembershipService {
 	public static User asMember(User user, Join join) {
 		return user.withEdition(User.Edition.BUSINESS)
 			.withBusinessId(join.business().id())
-			.withPlanCode(join.business().planCode());
+			.withPlanCode(BusinessService.effectivePlanCode(join.business()));
 	}
 
 	/**

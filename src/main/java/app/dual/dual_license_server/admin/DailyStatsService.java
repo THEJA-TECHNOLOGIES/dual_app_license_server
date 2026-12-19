@@ -26,6 +26,7 @@ import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.admin.dto.response.AnalyticsSnapshotResponse;
 import app.dual.dual_license_server.admin.mapper.AdminMapper;
+import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.business.BusinessService;
 import app.dual.dual_license_server.business.Workspace;
@@ -55,7 +56,7 @@ public class DailyStatsService {
 
 	private final BusinessService business;
 
-	private final PlanProperties plans;
+	private final PlanCatalog plans;
 
 	private final StaffAccess access;
 

@@ -2,13 +2,16 @@ package app.dual.dual_license_server.notification;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.text.NumberFormat;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Currency;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -46,6 +49,8 @@ import app.dual.dual_license_server.user.UserActivityDay;
 public class SmtpEmailSender implements EmailSender {
 
 	private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{([A-Za-z]+)}");
+
+	private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
 
 	private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("d MMM yyyy, h:mm a 'IST'", Locale.ENGLISH);
 
@@ -143,6 +148,68 @@ public class SmtpEmailSender implements EmailSender {
 						StringUtils.hasText(inviterName) ? inviterName : "Theja", "signInUrl", consoleUrl));
 	}
 
+	@Override
+	public Mono<Void> sendPlanActivated(String email, String displayName, String planName, long amount, String currency,
+			boolean yearly, int maxAccounts, int maxDevices, Instant renewsAt, String manageUrl) {
+		return send(email, "You're on " + planName, "plan-activated",
+				Map.of("displayName", text(displayName), "planName", planName, "price", price(amount, currency, yearly), "maxAccounts",
+						limit(maxAccounts), "maxDevices", limit(maxDevices), "renewalDate", date(renewsAt), "billedVia", "Razorpay",
+						"manageHint", "at " + manageUrl));
+	}
+
+	@Override
+	public Mono<Void> sendPlanChanged(String email, String displayName, String oldPlanName, int oldMaxAccounts, String newPlanName,
+			int maxAccounts, int maxDevices, long amount, String currency, boolean yearly, Instant renewsAt) {
+		return send(email, "Your plan changed to " + newPlanName, "plan-changed",
+				Map.of("displayName", text(displayName), "oldPlanName", oldPlanName, "oldMaxAccounts", limit(oldMaxAccounts),
+						"newPlanName", newPlanName, "maxAccounts", limit(maxAccounts), "maxDevices", limit(maxDevices), "price",
+						price(amount, currency, yearly), "renewalDate", date(renewsAt)));
+	}
+
+	@Override
+	public Mono<Void> sendPaymentReceipt(String email, String displayName, String planName, boolean yearly, long amount,
+			String currency, Instant paidAt, Instant periodStart, Instant periodEnd, String paymentMethod, String receiptNumber,
+			String manageUrl) {
+		return send(email, "Receipt for your Dual App payment", "payment-receipt",
+				Map.ofEntries(Map.entry("displayName", text(displayName)), Map.entry("planName", planName),
+						Map.entry("period", yearly ? "yearly" : "monthly"), Map.entry("amount", money(amount, currency)),
+						Map.entry("paidAt", date(paidAt)), Map.entry("periodStart", date(periodStart)),
+						Map.entry("periodEnd", date(periodEnd)), Map.entry("nextChargeDate", date(periodEnd)),
+						Map.entry("paymentMethod", paymentMethod(paymentMethod)), Map.entry("receiptNumber", receiptNumber),
+						Map.entry("manageUrl", manageUrl)));
+	}
+
+	@Override
+	public Mono<Void> sendPaymentFailed(String email, String displayName, String planName, long amount, String currency,
+			Instant nextChargeAt, boolean halted, String manageUrl) {
+		return send(email, "Your Dual App payment didn't go through", "payment-failed",
+				Map.of("displayName", text(displayName), "planName", planName, "amount", money(amount, currency), "retryNote",
+						halted ? "We couldn't charge your payment after several tries, so " + planName + " is paused."
+								: (nextChargeAt == null) ? "We'll try again over the next few days."
+										: "We'll try again on " + date(nextChargeAt) + ".",
+						"manageUrl", manageUrl));
+	}
+
+	@Override
+	public Mono<Void> sendSubscriptionCancelled(String email, String displayName, String planName, Instant endsAt,
+			String manageUrl) {
+		return send(email, "Your " + planName + " plan is cancelled", "subscription-cancelled",
+				Map.of("displayName", text(displayName), "planName", planName, "endDate", date(endsAt), "manageUrl", manageUrl));
+	}
+
+	@Override
+	public Mono<Void> sendBackToFree(String email, String displayName, String oldPlanName, Long lockedCount,
+			String freeAccounts, int freeDevices) {
+		if (lockedCount == null) {
+			return send(email, "You're back on Free", "back-to-free-business",
+					Map.of("displayName", text(displayName), "oldPlanName", oldPlanName, "freeAccounts", freeAccounts, "freeDevices",
+							limit(freeDevices)));
+		}
+		return send(email, "You're back on Free", "back-to-free", Map.of("displayName", text(displayName), "oldPlanName",
+				oldPlanName, "lockedCount", Long.toString(lockedCount), "freeAccounts", freeAccounts, "freeDevices",
+				limit(freeDevices)));
+	}
+
 	/** The template with every placeholder filled: the shared values, then {@code values}. */
 	String render(String template, Map<String, String> values) {
 		Map<String, String> all = new HashMap<>();
@@ -203,6 +270,42 @@ public class SmtpEmailSender implements EmailSender {
 
 	private String format(Instant instant) {
 		return DATE_TIME.format(instant.atZone(UserActivityDay.ACTIVITY_ZONE));
+	}
+
+	/** A day in IST, e.g. 19 Dec 2026; "-" when unknown. */
+	private static String date(Instant instant) {
+		return (instant == null) ? "-" : DATE.format(instant.atZone(UserActivityDay.ACTIVITY_ZONE));
+	}
+
+	/** Minor units as money: en-IN for INR (₹50.00), en-US otherwise. */
+	static String money(long minor, String currency) {
+		Currency unit = Currency.getInstance(currency);
+		NumberFormat format = NumberFormat.getCurrencyInstance("INR".equals(currency) ? Locale.of("en", "IN") : Locale.US);
+		format.setCurrency(unit);
+		return format.format(BigDecimal.valueOf(minor, Math.max(unit.getDefaultFractionDigits(), 0)));
+	}
+
+	private static String price(long minor, String currency, boolean yearly) {
+		return money(minor, currency) + (yearly ? " / year" : " / month");
+	}
+
+	/** Razorpay's method as shown on a receipt; "Razorpay" only when it sent none. */
+	private static String paymentMethod(String method) {
+		if (!StringUtils.hasText(method)) {
+			return "Razorpay";
+		}
+		return switch (method) {
+			case "card" -> "Card";
+			case "upi" -> "UPI";
+			case "netbanking" -> "Net banking";
+			case "wallet" -> "Wallet";
+			case "emandate" -> "eMandate";
+			default -> method;
+		};
+	}
+
+	private static String limit(int value) {
+		return (value < 0) ? "Unlimited" : Integer.toString(value);
 	}
 
 	private static String text(String value) {

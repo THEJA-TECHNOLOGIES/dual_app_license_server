@@ -18,6 +18,8 @@ import app.dual.dual_license_server.auth.ConsoleTwoStepService;
 import app.dual.dual_license_server.auth.EmailCodeService;
 import app.dual.dual_license_server.auth.PendingSignIn;
 import app.dual.dual_license_server.auth.SignUpToken;
+import app.dual.dual_license_server.billing.Subscription;
+import app.dual.dual_license_server.billing.SubscriptionService;
 import app.dual.dual_license_server.business.BusinessMember;
 import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.business.BusinessService;
@@ -48,6 +50,8 @@ public class AccountDeletionService {
 	private final BusinessService business;
 
 	private final DeviceService devices;
+
+	private final SubscriptionService subscriptions;
 
 	private final ReactiveMongoTemplate mongo;
 
@@ -94,6 +98,8 @@ public class AccountDeletionService {
 				.withBusinessId(null)))
 			.then();
 		return leaveBusiness
+			// Stop Razorpay charging at once; never fails (a failed cancel is retried hourly).
+			.then(this.subscriptions.cancelForDeletion(Subscription.OwnerType.USER, userId))
 			.then(this.devices.revokeAll(userId))
 			.then(this.transactional.transactional(data))
 			.then(Mono.fromRunnable(() -> {

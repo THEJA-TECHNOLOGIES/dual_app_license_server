@@ -295,8 +295,10 @@ The MongoDB collections below hold everything the server knows: users and their 
 | refresh\_tokens | \_id, deviceId, familyId, tokenHash, expiresAt, usedAt, revokedAt | TTL index on expiresAt |
 | linked\_accounts | \_id (the app's UUID; server-made for workspaces), userId (Personal), businessId, workspaceId, addedBy (workspaces), label, type, identifierEnc, identifierHash (workspaces), domain, color, order, version, createdAt, updatedAt, deletedAt | Index on userId + updatedAt and on workspaceId + updatedAt for `since` queries; TTL 90 days on deletedAt (tombstones only) |
 | site\_failures | \_id, userId, deviceId, type, domain, kind, errorCode, platform, osVersion, appVersion, engineVersion, occurredAt, receivedAt | Index on domain + receivedAt; TTL 180 days on receivedAt |
-| plans | \_id (free, plus, pro), name, entitlements, active | Edited without an app release |
-| subscriptions | \_id, userId, source (revenuecat, razorpay), externalId, planCode, status, currentPeriodEnd, autoRenew | One per purchase chain |
+| plans | \_id (plan code), edition, name, limits, paid, revenuecatEntitlement, active, updatedAt, updatedBy | Seeded from `app.plans` (never overwritten); edited by staff without an app release |
+| plan\_prices | \_id, planCode, region, period (MONTHLY, YEARLY), currency, amount (minor units, per seat for Business), razorpayPlanId, active, createdAt | Newest active per plan + region + period wins, region US is the fallback; unique razorpayPlanId |
+| subscriptions | \_id, ownerType (USER, BUSINESS), ownerId, source (RAZORPAY, REVENUECAT), externalId, planCode, razorpayPlanId, period, region, seats, status (CREATED, ACTIVE, PENDING, HALTED, CANCELLED, COMPLETED), currentPeriodEnd, cancelAtPeriodEnd, planEndedAt, cancelRetryAt, createdAt, updatedAt | One per purchase chain; index on ownerType + ownerId, unique externalId |
+| payments | \_id, subscriptionId, ownerType, ownerId, razorpayPaymentId, razorpayInvoiceId, amount, currency, status, paidAt | Unique razorpayPaymentId |
 | billing\_events | \_id (provider event ID), source, type, payload, receivedAt, processedAt | Unique \_id makes webhooks idempotent |
 | licenses | \_id (jti), userId, deviceId, planCode, issuedAt, expiresAt, revokedAt | Audit and revocation |
 | otp\_codes, rate\_limits, pending\_sign\_ins, sign\_up\_tokens | key, hash or count, expiresAt | TTL index, replaces Redis |
@@ -404,8 +406,8 @@ RevenueCat handles Google Play and App Store purchases; Razorpay handles desktop
 **Desktop and web (Razorpay)**
 
 1. The desktop app opens a checkout page on our website in the browser.
-2. The server creates a Razorpay subscription for the plan and returns its ID; Razorpay Checkout takes payment (UPI AutoPay, cards).
-3. Razorpay webhooks (`subscription.activated`, `subscription.charged`, `subscription.cancelled`, `subscription.halted`) reach `/v1/webhooks/razorpay`; the server verifies `X-Razorpay-Signature` (HMAC SHA256 of the raw body with the webhook secret) and updates the subscription.
+2. The server creates a Razorpay subscription for the plan and returns its ID; Razorpay Checkout takes payment (UPI AutoPay, cards). A Business buys the same way from the console, with one Razorpay subscription whose quantity = seats (the per-seat price × seats).
+3. Razorpay webhooks (`subscription.activated`, `subscription.charged`, `subscription.pending`, `subscription.halted`, `subscription.cancelled`, `subscription.completed`, `subscription.updated`, `payment.failed`) reach `/v1/webhooks/razorpay`; the server verifies `X-Razorpay-Signature` (HMAC SHA256 of the raw body with the webhook secret) and updates the subscription.
 4. The desktop app refreshes its license and unlocks.
 
 **Rules to respect:** the phone apps must not show or link to the Razorpay price; a plan bought on desktop can still unlock the phone apps when the user signs in, which store rules allow for multiplatform services. Lifetime is added later as a non-renewing product in RevenueCat and a one-time Razorpay order.

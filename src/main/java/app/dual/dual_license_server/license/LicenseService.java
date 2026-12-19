@@ -20,10 +20,10 @@ import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.auth.SignInBudget;
+import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.business.MembershipService;
 import app.dual.dual_license_server.common.Ids;
-import app.dual.dual_license_server.common.PlanProperties;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.ratelimit.RateLimiter;
@@ -54,7 +54,7 @@ public class LicenseService {
 
 	private final LicenseProperties properties;
 
-	private final PlanProperties plans;
+	private final PlanCatalog plans;
 
 	private final UserService users;
 
@@ -71,7 +71,7 @@ public class LicenseService {
 	private final Clock clock;
 
 	/** Hand-written (not {@code @RequiredArgsConstructor}) because the signer is built here from the shared key. */
-	public LicenseService(SigningKeys keys, JwtProperties jwt, LicenseProperties properties, PlanProperties plans,
+	public LicenseService(SigningKeys keys, JwtProperties jwt, LicenseProperties properties, PlanCatalog plans,
 			UserService users, LicenseRepository licenses, LicenseMapper mapper, RateLimiter rateLimiter,
 			DeviceService devices, MembershipService memberships, Clock clock)
 			throws JOSEException {

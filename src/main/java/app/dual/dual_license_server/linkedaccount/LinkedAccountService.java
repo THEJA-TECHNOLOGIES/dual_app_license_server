@@ -27,6 +27,7 @@ import reactor.util.function.Tuple2;
 import reactor.util.function.Tuples;
 
 import app.dual.dual_license_server.auth.SignInBudget;
+import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.business.AuditService;
 import app.dual.dual_license_server.business.Workspace;
 import app.dual.dual_license_server.business.WorkspaceService;
@@ -77,7 +78,7 @@ public class LinkedAccountService {
 
 	private final UserService users;
 
-	private final PlanProperties plans;
+	private final PlanCatalog plans;
 
 	private final DataCipher cipher;
 

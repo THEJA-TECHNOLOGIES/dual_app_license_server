@@ -7,8 +7,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
  * Per-plan limits ({@code app.plans.<code>.*}), keyed by plan code ({@code free},
- * {@code plus}, {@code pro}). {@value #UNLIMITED} means no limit. Temporary: phase 3 moves plans
- * to the {@code plans} collection.
+ * {@code plus}, {@code pro}). {@value #UNLIMITED} means no limit. Only the seed of the
+ * {@code plans} collection; limits are read through {@code billing.PlanCatalog}.
  */
 @ConfigurationProperties("app")
 public record PlanProperties(@DefaultValue Map<String, Plan> plans) {

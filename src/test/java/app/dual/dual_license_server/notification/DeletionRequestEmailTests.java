@@ -18,7 +18,7 @@ class DeletionRequestEmailTests {
 	static EmailNotificationListener listener(CapturingEmailSender sender, String supportEmail) {
 		MailProperties mail = new MailProperties("Dual App <no-reply@example.com>", null, "s", "p", "t", "o", "d", "v", "r", "c", "w",
 				supportEmail);
-		return new EmailNotificationListener(sender, null, null, null, null, null, Clock.systemUTC(), mail);
+		return new EmailNotificationListener(sender, null, null, null, null, null, Clock.systemUTC(), mail, null);
 	}
 
 	@Test

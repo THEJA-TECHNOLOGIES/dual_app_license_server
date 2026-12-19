@@ -31,6 +31,7 @@ import reactor.util.function.Tuple2;
 import reactor.util.function.Tuples;
 
 import app.dual.dual_license_server.auth.EmailCodeService;
+import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.business.dto.request.ChangeRoleRequest;
 import app.dual.dual_license_server.business.dto.request.InviteMembersRequest;
 import app.dual.dual_license_server.business.dto.request.OnboardBusinessRequest;
@@ -85,6 +86,9 @@ public class BusinessService {
 
 	static final Duration INVITE_TTL = Duration.ofDays(7);
 
+	/** The plan whose limits members of a RESTRICTED Business get (payment retries exhausted). */
+	public static final String RESTRICTED_PLAN = "business-free";
+
 	private final BusinessRepository businesses;
 
 	private final BusinessMemberRepository members;
@@ -101,7 +105,7 @@ public class BusinessService {
 
 	private final DeviceService devices;
 
-	private final PlanProperties plans;
+	private final PlanCatalog plans;
 
 	private final DataCipher cipher;
 
@@ -325,7 +329,7 @@ public class BusinessService {
 		return caller(userId, BusinessRole.OWNER, BusinessRole.ADMIN).flatMap(caller -> {
 			Business b = caller.business();
 			Integer max = request.maxDevicesPerMember();
-			int planMax = this.plans.maxDevices(b.planCode());
+			int planMax = this.plans.maxDevices(effectivePlanCode(b));
 			if (max != null && (max < 1 || (planMax != PlanProperties.UNLIMITED && max > planMax))) {
 				return Mono.error(badField("maxDevicesPerMember",
 						(planMax == PlanProperties.UNLIMITED) ? "must be 1 or more" : "must be between 1 and " + planMax));
@@ -466,7 +470,7 @@ public class BusinessService {
 					.collectMap(Workspace::id)
 					.flatMap(live -> workspaceRoles(targetUserId, live))
 					.zipWith(this.devices.memberDevices(targetUserId))
-					.zipWith(this.devices.deviceLimit(targetUserId, caller.business().planCode()))
+					.zipWith(this.devices.deviceLimit(targetUserId, effectivePlanCode(caller.business())))
 					.zipWith(lastActiveDay(targetUserId).defaultIfEmpty(""))
 					.map(t -> this.mapper.toMemberDetail(target, user, t.getT2().isEmpty() ? null : t.getT2(), t.getT1().getT1().getT1(),
 							this.mapper.toMemberDevices(t.getT1().getT1().getT2()), t.getT1().getT2())))));
@@ -576,6 +580,32 @@ public class BusinessService {
 				.flatMap(user -> this.users.save(user.withStatus(User.Status.DISABLED).withBusinessId(null))))
 			.then(this.devices.wipeAppDevices(targetUserId))
 			.then(this.devices.revokeAll(targetUserId));
+	}
+
+	/**
+	 * Sets the Business's plan and seats and every member's {@code planCode}, in one transaction
+	 * (admin plan change and billing). {@code accessChangedAt} is not touched. Members of a
+	 * RESTRICTED Business get {@code business-free} instead (see {@link #effectivePlanCode}).
+	 */
+	public Mono<Business> applyPlan(Business before, String planCode, int seats) {
+		Business after = before.withPlanCode(planCode).withSeats(seats).withUpdatedAt(this.clock.instant());
+		return this.transactional.transactional(this.businesses.save(after)
+			.flatMap(saved -> setMembersPlan(saved.id(), effectivePlanCode(saved)).thenReturn(saved)));
+	}
+
+	/** Sets every member's {@code planCode}. */
+	public Mono<Void> setMembersPlan(String businessId, String planCode) {
+		return this.mongo.find(Query.query(Criteria.where("businessId").is(businessId)), BusinessMember.class)
+			.map(BusinessMember::userId)
+			.collectList()
+			.flatMap(ids -> this.mongo.updateMulti(Query.query(Criteria.where("_id").in(ids)), new Update().set("planCode", planCode),
+					User.class))
+			.then();
+	}
+
+	/** The plan whose limits a Business's members get: {@code business-free} while RESTRICTED, else its own. */
+	public static String effectivePlanCode(Business business) {
+		return (business.status() == Business.Status.RESTRICTED) ? RESTRICTED_PLAN : business.planCode();
 	}
 
 	/**
@@ -759,6 +789,11 @@ public class BusinessService {
 	}
 
 	/** The caller's membership and Business, requiring one of {@code roles} (none: any member). */
+	/** The caller's Business when their Business role is one of {@code roles}; else 403 {@code /problems/business-role-required}. */
+	public Mono<Business> businessFor(String userId, BusinessRole... roles) {
+		return caller(userId, roles).map(Caller::business);
+	}
+
 	Mono<Caller> caller(String userId, BusinessRole... roles) {
 		Set<BusinessRole> allowed = Set.of(roles);
 		return this.members.findByUserId(userId)
@@ -774,7 +809,7 @@ public class BusinessService {
 
 	/** The plan's limits with the Business's overrides applied. */
 	public BusinessLimitsResponse limits(Business business) {
-		BusinessLimitsResponse limits = this.mapper.toLimits(this.plans.limits(business.planCode()));
+		BusinessLimitsResponse limits = this.mapper.toLimits(this.plans.limits(effectivePlanCode(business)));
 		Business.LimitOverrides overrides = business.limitOverrides();
 		if (overrides != null && overrides.maxWorkspaces() != null) {
 			limits = limits.withWorkspaces(overrides.maxWorkspaces());

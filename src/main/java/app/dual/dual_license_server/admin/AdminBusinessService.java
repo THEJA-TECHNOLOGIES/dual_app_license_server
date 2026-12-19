@@ -13,9 +13,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
-import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
@@ -33,6 +31,9 @@ import app.dual.dual_license_server.admin.dto.response.AdminOnboardBusinessRespo
 import app.dual.dual_license_server.admin.dto.response.AdminWorkspaceResponse;
 import app.dual.dual_license_server.admin.mapper.AdminMapper;
 import app.dual.dual_license_server.auth.EmailCodeService;
+import app.dual.dual_license_server.billing.PlanCatalog;
+import app.dual.dual_license_server.billing.Subscription;
+import app.dual.dual_license_server.billing.SubscriptionService;
 import app.dual.dual_license_server.business.AuditEvent;
 import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.business.BusinessInvite;
@@ -44,7 +45,6 @@ import app.dual.dual_license_server.business.Workspace;
 import app.dual.dual_license_server.business.dto.response.MembersResponse;
 import app.dual.dual_license_server.business.dto.response.SeatsResponse;
 import app.dual.dual_license_server.business.mapper.BusinessMapper;
-import app.dual.dual_license_server.common.PlanProperties;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.security.DataCipher;
@@ -82,15 +82,15 @@ public class AdminBusinessService {
 
 	private final AdminMapper mapper;
 
-	private final PlanProperties plans;
+	private final PlanCatalog plans;
 
 	private final DataCipher cipher;
 
 	private final ReactiveMongoTemplate mongo;
 
-	private final TransactionalOperator transactional;
-
 	private final Clock clock;
+
+	private final SubscriptionService subscriptions;
 
 	/** {@code GET /admin/v1/businesses}: newest first; {@code q} is a name prefix or a Business id. */
 	public Mono<AdminBusinessPageResponse> list(StaffPrincipal principal, String q, String plan, Business.Status status,
@@ -214,17 +214,10 @@ public class AdminBusinessService {
 						.with("inUse", inUse)
 						.with("requested", request.seats()));
 				}
-				Business after = before.withPlanCode(request.planCode()).withSeats(request.seats()).withUpdatedAt(this.clock.instant());
-				Mono<Void> members = this.mongo.find(Query.query(Criteria.where("businessId").is(id)), BusinessMember.class)
-					.map(BusinessMember::userId)
-					.collectList()
-					.flatMap(ids -> this.mongo.updateMulti(Query.query(Criteria.where("_id").in(ids)),
-							new Update().set("planCode", request.planCode()), User.class))
-					.then();
 				Map<String, Object> details = new LinkedHashMap<>();
 				details.put("before", Map.of("planCode", before.planCode(), "seats", before.seats()));
-				details.put("after", Map.of("planCode", after.planCode(), "seats", after.seats()));
-				return this.transactional.transactional(this.businesses.save(after).flatMap(saved -> members.thenReturn(saved)))
+				details.put("after", Map.of("planCode", request.planCode(), "seats", request.seats()));
+				return this.business.applyPlan(before, request.planCode(), request.seats())
 					.flatMap(saved -> record(caller, "business.plan-change", saved.id(), saved.name(), request.reason(), details)
 						.then(toDetail(saved)));
 			})));
@@ -260,7 +253,9 @@ public class AdminBusinessService {
 				.flatMap(b -> b.name().equals(confirmName) ? Mono.just(b)
 						: Mono.<Business>error(StaffAccess.badField("confirmName", "must be the Business name")))
 				.flatMap(b -> this.access.stepUp(caller, totpCode)
-					.flatMap(actor -> this.business.deleteBusiness(b)
+					// Stop Razorpay charging at once; never fails (a failed cancel is retried hourly).
+					.flatMap(actor -> this.subscriptions.cancelForDeletion(Subscription.OwnerType.BUSINESS, b.id())
+						.then(this.business.deleteBusiness(b))
 						.flatMap(deleted -> record(actor, "business.delete", deleted.id(), deleted.name(), reason,
 								Map.of("status", "DELETED"))))));
 	}
