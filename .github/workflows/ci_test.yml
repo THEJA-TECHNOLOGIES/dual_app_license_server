@@ -1,4 +1,4 @@
-name: Build
+name: Build (test)
 
 on:
   push:
@@ -8,7 +8,7 @@ env:
   IMAGE: ${{ secrets.IMAGE_TEST }}
   EC2_HOST: ${{ secrets.EC2_HOST }}
   SSH_USER: ec2-user
-  SPRING_MONGODB_URI": ${{ secrets.SPRING_MONGODB_URI_TEST }}
+  SPRING_MONGODB_URI: ${{ secrets.SPRING_MONGODB_URI_TEST }}
   APP_JWT_SIGNING_KEY: ${{ secrets.APP_JWT_SIGNING_KEY_TEST }}
   APP_AUTH_CODE_PEPPER: ${{ secrets.APP_AUTH_CODE_PEPPER_TEST }}
   SPRING_MAIL_USERNAME: ${{ secrets.SPRING_MAIL_USERNAME }}
@@ -39,7 +39,7 @@ jobs:
           cache: maven
 
       - name: Build with Maven
-        run: mvn -B package -DAPP_JWT_SIGNING_KEY="${{ env.APP_JWT_SIGNING_KEY }}" -DSPRING_MONGODB_URI="${{ env.SPRING_MONGODB_URI }}"
+        run: mvn -B package
 
       # The image holds no secrets; pass them with `docker run -e ...` where it runs.
       - name: Build Docker image
@@ -48,7 +48,7 @@ jobs:
           docker tag dual-license-server:latest ${{ env.IMAGE }}
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v1
+        uses: aws-actions/configure-aws-credentials@v5
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -56,7 +56,7 @@ jobs:
 
       - name: Login to Amazon ECR
         id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v1
+        uses: aws-actions/amazon-ecr-login@v2
 
       - name: Push image to ECR
         run: |
