@@ -8,7 +8,9 @@ import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.Environment;
+import org.springframework.core.env.PropertySource;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
 import app.dual.dual_license_server.TestcontainersConfiguration;
@@ -54,6 +56,22 @@ abstract class DeployedProfileTestBase {
 
 	String emailSenderName() {
 		return this.context.getBean(EmailSender.class).getClass().getSimpleName();
+	}
+
+	/**
+	 * A value as the active profile's file gives it. Env vars rightly override the file, and a
+	 * CI runner or a developer machine may set some (APP_MAIL_SITE_URL, ...), so the file's own
+	 * values are read from its property source rather than from the merged environment.
+	 */
+	String fromProfileFile(String key) {
+		String file = "application-" + this.environment.getActiveProfiles()[0] + ".yaml";
+		for (PropertySource<?> source : ((ConfigurableEnvironment) this.environment).getPropertySources()) {
+			if (source.getName().contains(file)) {
+				Object value = source.getProperty(key);
+				return (value != null) ? value.toString() : null;
+			}
+		}
+		throw new IllegalStateException(file + " was not loaded");
 	}
 
 }
