@@ -39,7 +39,7 @@ public class OpenApiConfig {
 				.description("Sign-in, devices, signed offline licenses, account sync and billing for Dual App. "
 						+ "Every error is RFC 9457 problem details (`application/problem+json`) whose `type` "
 						+ "names the case, e.g. `/problems/device-limit`."))
-			// A relative server keeps the document (and docs/openapi.yaml) independent of host and port.
+			// A relative server keeps the document independent of host and port.
 			.servers(List.of(new Server().url("/")))
 			.components(new Components().addSecuritySchemes(BEARER,
 					new SecurityScheme().type(SecurityScheme.Type.HTTP)

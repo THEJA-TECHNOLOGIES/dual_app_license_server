@@ -23,10 +23,3 @@ Under profile `prod` the API document and Swagger UI SHALL NOT be served, and th
 #### Scenario: Docs disabled
 - **WHEN** docs are disabled and a client fetches `/v3/api-docs` or `/swagger-ui.html` without a token
 - **THEN** the response is 401, as for any unknown protected route
-
-### Requirement: Checked-in spec matches the code
-`docs/openapi.yaml` SHALL equal the document generated from the code; the build SHALL fail when it does not.
-
-#### Scenario: Spec out of date
-- **WHEN** `./mvnw verify` runs and the generated document differs from the committed `docs/openapi.yaml`
-- **THEN** the test writes the new document to `docs/openapi.yaml` and fails, asking for it to be committed

@@ -193,7 +193,7 @@ app:
     max-age: 1h
 
 # API docs (springdoc): served locally and under profile test, off under profile prod.
-# Sorted keys keep docs/openapi.yaml stable between runs.
+# Sorted keys keep the document stable between runs.
 springdoc:
   writer-with-order-by-keys: true
   default-produces-media-type: application/json
