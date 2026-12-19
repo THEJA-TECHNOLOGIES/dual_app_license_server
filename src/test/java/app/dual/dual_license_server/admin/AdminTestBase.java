@@ -42,7 +42,7 @@ import app.dual.dual_license_server.notification.EmailSender;
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = { "app.trust-proxy=true",
 		"app.auth.google.client-ids=test-client.apps.googleusercontent.com", "app.auth.apple.audiences=app.dual.test",
 		"app.dev-tools.enabled=true", "app.admin.allowed-domain=theja.in", "app.admin.bootstrap-owner-email=boss@theja.in",
-		"app.mail.site-url=https://dualapp.theja.in" })
+		"app.mail.site-url=https://dualapp.theja.in", "app.admin.cookie-secure=true" })
 @AutoConfigureWebTestClient
 @Import(TestcontainersConfiguration.class)
 abstract class AdminTestBase {
