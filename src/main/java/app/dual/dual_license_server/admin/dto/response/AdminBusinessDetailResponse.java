@@ -19,7 +19,8 @@ public record AdminBusinessDetailResponse(String id, String name, @Schema(nullab
 		@Schema(nullable = true) String suspendedReason, Counts counts, Instant createdAt, @Schema(nullable = true) Instant updatedAt,
 		@Schema(description = "When the Owner asked for deletion.", nullable = true) Instant deletionRequestedAt,
 		@Schema(description = "The Owner's reason for asking.", nullable = true) String deletionRequestReason,
-		@Schema(description = "When Theja deleted it (status DELETED).", nullable = true) Instant deletedAt) {
+		@Schema(description = "When Theja deleted it (status DELETED).", nullable = true) Instant deletedAt,
+		@Schema(description = "Active complimentary subscription granted by Theja Admin.", nullable = true) AdminComplimentarySubscriptionResponse complimentarySubscription) {
 
 	@Schema(name = "AdminBusinessOwner", description = "The Owner once joined; before that, the pending invite (email masked).")
 	public record Owner(boolean joined, @Schema(nullable = true) String userId, @Schema(nullable = true) String name,

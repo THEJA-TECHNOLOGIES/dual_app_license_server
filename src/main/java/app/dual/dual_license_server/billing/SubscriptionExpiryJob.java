@@ -28,6 +28,8 @@ public class SubscriptionExpiryJob {
 	@Scheduled(cron = "0 5 * * * *")
 	void hourly() {
 		this.subscriptions.endExpiredPlans()
+			.then(this.subscriptions.expireComplimentarySubscriptions())
+			.then(this.subscriptions.renewRecurringComplimentarySubscriptions())
 			.then(this.subscriptions.retryCancels())
 			.then(this.subscriptions.refreshExpiredStoreSubscriptions())
 			.then(this.razorpayWebhooks.retryFailed())

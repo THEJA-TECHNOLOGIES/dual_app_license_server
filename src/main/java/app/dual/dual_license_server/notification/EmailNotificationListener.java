@@ -180,7 +180,19 @@ class EmailNotificationListener {
 			case BACK_TO_FREE -> backToFree(sub, to, planName(event.previousPlanCode()));
 			case STORE_BILLING_ISSUE -> this.sender.sendStoreBillingIssue(to.email(), to.displayName(), planName, storeName(sub.store()),
 					(event.nextChargeAt() != null) ? event.nextChargeAt() : sub.currentPeriodEnd(), to.manageUrl());
+			case COMPLIMENTARY_GRANTED -> this.sender.sendComplimentaryGranted(to.email(), to.displayName(), planName,
+					complimentaryAccessType(sub), sub.currentPeriodEnd(), limits.maxLinkedAccounts(), limits.maxDevices());
 		};
+	}
+
+	private static String complimentaryAccessType(Subscription sub) {
+		if (sub.lifetime()) {
+			return "Lifetime";
+		}
+		if (!sub.cancelAtPeriodEnd()) {
+			return "Recurring (" + ((sub.period() == BillingPeriod.YEARLY) ? "Yearly" : "Monthly") + ")";
+		}
+		return "Fixed period";
 	}
 
 	private Mono<Recipient> recipient(Subscription sub) {

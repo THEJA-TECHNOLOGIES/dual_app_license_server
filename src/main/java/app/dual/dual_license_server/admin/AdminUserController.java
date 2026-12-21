@@ -24,6 +24,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.admin.dto.request.AdminComplimentaryRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminReasonRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminStepUpRequest;
 import app.dual.dual_license_server.admin.dto.response.AdminActivityDayResponse;
@@ -216,6 +217,32 @@ public class AdminUserController {
 	Mono<Void> removeUserDevice(@AuthenticationPrincipal StaffPrincipal principal, @PathVariable String id,
 			@PathVariable String deviceId, @Valid @RequestBody AdminReasonRequest body) {
 		return this.users.removeDevice(principal, id, deviceId, body.reason());
+	}
+
+	@Operation(summary = "Grant a complimentary subscription to a Personal user (Theja Admin)", description = "Grants FIXED, RECURRING or LIFETIME paid plan access. Audited `user.complimentary-grant`. OWNER only.")
+	@ApiResponse(responseCode = "200", description = "The updated user detail.")
+	@ApiResponse(responseCode = "400", description = "Invalid request (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER) or `/problems/personal-only`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/user-not-found`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@PostMapping("/users/{id}/complimentary-subscription")
+	Mono<AdminUserDetailResponse> grantUserComplimentary(@AuthenticationPrincipal StaffPrincipal principal,
+			@PathVariable String id, @Valid @RequestBody AdminComplimentaryRequest body) {
+		return this.users.grantComplimentary(principal, id, body);
+	}
+
+	@Operation(summary = "Revoke a user's complimentary subscription (Theja Admin)", description = "Ends the complimentary subscription immediately and recalculates the user's plan. Audited `user.complimentary-revoke`. OWNER only.")
+	@ApiResponse(responseCode = "200", description = "The updated user detail.")
+	@ApiResponse(responseCode = "400", description = "Invalid request (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/user-not-found` or `/problems/no-subscription`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@DeleteMapping("/users/{id}/complimentary-subscription")
+	Mono<AdminUserDetailResponse> revokeUserComplimentary(@AuthenticationPrincipal StaffPrincipal principal,
+			@PathVariable String id, @Valid @RequestBody AdminReasonRequest body) {
+		return this.users.revokeComplimentary(principal, id, body.reason());
 	}
 
 }

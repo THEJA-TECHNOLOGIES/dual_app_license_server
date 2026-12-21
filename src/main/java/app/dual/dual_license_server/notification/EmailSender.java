@@ -58,6 +58,9 @@ public interface EmailSender {
 	Mono<Void> sendPlanActivated(String email, String displayName, String planName, Long amount, String currency, String billedVia,
 			boolean yearly, int maxAccounts, int maxDevices, Instant renewsAt, String manageUrl);
 
+	Mono<Void> sendComplimentaryGranted(String email, String displayName, String planName, String accessType, Instant validUntil,
+			int maxAccounts, int maxDevices);
+
 	/**
 	 * The plan changed from {@code oldPlanName} to {@code newPlanName}. {@code amount} is null for a
 	 * store subscription (the price shows "via {@code billedVia}").

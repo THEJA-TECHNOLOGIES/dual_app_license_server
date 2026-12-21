@@ -102,9 +102,27 @@ public interface AdminMapper {
 	@Mapping(target = "name", source = "business.name")
 	@Mapping(target = "status", source = "business.status")
 	@Mapping(target = "policy", source = "policy")
+	@Mapping(target = "planCode", source = "business.planCode")
+	@Mapping(target = "createdAt", source = "business.createdAt")
+	@Mapping(target = "updatedAt", source = "business.updatedAt")
 	AdminBusinessDetailResponse toBusinessDetail(Business business, String contactPhoneMasked, AdminBusinessDetailResponse.Owner owner,
 			SeatsResponse seats, AdminBusinessDetailResponse.Limits limits, PolicyResponse policy,
-			AdminBusinessDetailResponse.Counts counts);
+			AdminBusinessDetailResponse.Counts counts,
+			app.dual.dual_license_server.admin.dto.response.AdminComplimentarySubscriptionResponse complimentarySubscription);
+
+	default app.dual.dual_license_server.admin.dto.response.AdminComplimentarySubscriptionResponse toComplimentary(
+			app.dual.dual_license_server.billing.Subscription sub) {
+		if (sub == null) {
+			return null;
+		}
+		app.dual.dual_license_server.billing.SubscriptionService.ComplimentaryMode mode = sub.lifetime()
+				? app.dual.dual_license_server.billing.SubscriptionService.ComplimentaryMode.LIFETIME
+				: (sub.cancelAtPeriodEnd()
+						? app.dual.dual_license_server.billing.SubscriptionService.ComplimentaryMode.FIXED
+						: app.dual.dual_license_server.billing.SubscriptionService.ComplimentaryMode.RECURRING);
+		return new app.dual.dual_license_server.admin.dto.response.AdminComplimentarySubscriptionResponse(
+				sub.planCode(), mode, sub.period(), sub.seats(), sub.currentPeriodEnd(), sub.createdAt(), sub.updatedAt());
+	}
 
 	@Mapping(target = "id", source = "workspace.id")
 	@Mapping(target = "createdAt", source = "workspace.createdAt")

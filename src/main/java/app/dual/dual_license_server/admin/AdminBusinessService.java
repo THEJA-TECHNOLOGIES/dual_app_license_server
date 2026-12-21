@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import lombok.RequiredArgsConstructor;
@@ -17,6 +18,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.admin.dto.request.AdminComplimentaryRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminLimitsRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminOnboardBusinessRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminPlanRequest;
@@ -228,6 +230,61 @@ public class AdminBusinessService {
 	 * unlimited). Nothing is deleted when a limit goes down; it only refuses new workspaces and
 	 * linked accounts.
 	 */
+	private static final Set<String> BUSINESS_PAID_PLANS = Set.of("business-plus", "business-pro");
+
+	/** {@code POST /admin/v1/businesses/{id}/complimentary-subscription} (OWNER only, reason required). */
+	public Mono<AdminBusinessDetailResponse> grantComplimentary(StaffPrincipal principal, String id,
+			AdminComplimentaryRequest request) {
+		if (!BUSINESS_PAID_PLANS.contains(request.planCode())) {
+			return Mono.error(StaffAccess.badField("planCode", "must be business-plus or business-pro"));
+		}
+		if (request.mode() == SubscriptionService.ComplimentaryMode.FIXED
+				&& (request.expiresAt() == null || !request.expiresAt().isAfter(this.clock.instant()))) {
+			return Mono.error(StaffAccess.badField("expiresAt", "must be in the future for FIXED mode"));
+		}
+		return this.access.caller(principal, StaffRole.OWNER).flatMap(caller -> liveBusiness(id).flatMap(before -> this.business
+			.seats(before, this.clock.instant())
+			.flatMap(seats -> {
+				int targetSeats = (request.seats() != null) ? request.seats() : before.seats();
+				int inUse = seats.used() + seats.invited();
+				if (targetSeats < inUse) {
+					return Mono.error(new ApiException(ErrorCode.NOT_ENOUGH_SEATS, "Fewer seats than are in use.")
+						.with("inUse", inUse)
+						.with("requested", targetSeats));
+				}
+				return this.subscriptions
+					.grantComplimentary(Subscription.OwnerType.BUSINESS, id, request.planCode(), request.mode(),
+							request.expiresAt(), request.period(), targetSeats)
+					.flatMap(saved -> record(caller, "business.complimentary-grant", before.id(), before.name(),
+							request.reason(), complimentaryDetails(saved)))
+					.then(liveBusiness(id))
+					.flatMap(this::toDetail);
+			})));
+	}
+
+	/** {@code DELETE /admin/v1/businesses/{id}/complimentary-subscription} (OWNER only, reason required). */
+	public Mono<AdminBusinessDetailResponse> revokeComplimentary(StaffPrincipal principal, String id, String reason) {
+		return this.access.caller(principal, StaffRole.OWNER).flatMap(caller -> liveBusiness(id).flatMap(before -> this.subscriptions
+			.revokeComplimentary(Subscription.OwnerType.BUSINESS, id)
+			.then(record(caller, "business.complimentary-revoke", before.id(), before.name(), reason, Map.of()))
+			.then(liveBusiness(id))
+			.flatMap(this::toDetail)));
+	}
+
+	private static Map<String, Object> complimentaryDetails(Subscription sub) {
+		Map<String, Object> details = new LinkedHashMap<>();
+		details.put("planCode", sub.planCode());
+		details.put("seats", sub.seats());
+		details.put("lifetime", sub.lifetime());
+		if (sub.period() != null) {
+			details.put("period", sub.period().name());
+		}
+		if (sub.currentPeriodEnd() != null) {
+			details.put("currentPeriodEnd", sub.currentPeriodEnd().toString());
+		}
+		return details;
+	}
+
 	public Mono<AdminBusinessDetailResponse> changeLimits(StaffPrincipal principal, String id, AdminLimitsRequest request) {
 		return this.access.caller(principal, MONEY).flatMap(caller -> liveBusiness(id).flatMap(before -> {
 			Business.LimitOverrides overrides = (request.maxWorkspaces() == null && request.maxLinkedAccountsPerWorkspace() == null) ? null
@@ -365,17 +422,21 @@ public class AdminBusinessService {
 			.zipWhen(_ -> pendingInvites)
 			.zipWhen(_ -> this.mongo.count(liveWorkspaces(b), Workspace.class))
 			.zipWhen(_ -> this.mongo.count(liveAccounts(b), LinkedAccount.class))
+			.zipWhen(_ -> this.subscriptions.findComplimentary(Subscription.OwnerType.BUSINESS, b.id())
+				.map(this.mapper::toComplimentary)
+				.map(Optional::of)
+				.defaultIfEmpty(Optional.empty()))
 			.map(found -> {
-				var t = found.getT1().getT1().getT1();
+				var t = found.getT1().getT1().getT1().getT1();
 				AdminBusinessDetailResponse.Owner owner = t.getT1().getT1();
 				SeatsResponse seats = t.getT1().getT2();
-				var counts = new AdminBusinessDetailResponse.Counts(t.getT2(), found.getT1().getT1().getT2(), found.getT1().getT2(),
-						found.getT2());
+				var counts = new AdminBusinessDetailResponse.Counts(t.getT2(), found.getT1().getT1().getT1().getT2(),
+						found.getT1().getT1().getT2(), found.getT1().getT2());
 				var limits = new AdminBusinessDetailResponse.Limits(this.businessMapper.toLimits(this.plans.limits(b.planCode())),
 						b.limitOverrides(), this.business.limits(b));
 				String phone = (b.contactPhoneEnc() == null) ? null : IdentifierMask.mask(this.cipher.decrypt(b.contactPhoneEnc()));
 				return this.mapper.toBusinessDetail(b, phone, owner, seats, limits, this.businessMapper.toPolicy(b.policyOrDefault()),
-						counts);
+						counts, found.getT2().orElse(null));
 			});
 	}
 

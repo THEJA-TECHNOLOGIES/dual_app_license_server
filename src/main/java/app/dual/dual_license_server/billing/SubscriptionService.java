@@ -264,7 +264,7 @@ public class SubscriptionService {
 					Instant now = this.clock.instant();
 					Subscription sub = new Subscription(Ids.newId(), owner.type(), owner.id(), Subscription.Source.RAZORPAY,
 							created.path("id").asString(), planCode, price.razorpayPlanId(), period, price.region(), quantity,
-							Status.CREATED, null, false, null, null, now, now, null, null, null);
+							Status.CREATED, null, false, null, null, now, now, null, null, null, false);
 					return this.mongo.insert(sub).thenReturn(new CheckoutResponse(sub.externalId(), this.properties.keyId(),
 							price.amount() * quantity, price.currency(), planName(planCode), quantity));
 				});
@@ -779,7 +779,8 @@ public class SubscriptionService {
 	Mono<PlanChange> applyUserPlan(String userId) {
 		Query paying = Query.query(Criteria.where("ownerType").is(OwnerType.USER).and("ownerId").is(userId)
 			.orOperator(Criteria.where("source").is(Subscription.Source.RAZORPAY).and("status").in(SUBSCRIBED),
-					Criteria.where("source").is(Subscription.Source.REVENUECAT).and("status").in(STORE_PAYING)));
+					Criteria.where("source").is(Subscription.Source.REVENUECAT).and("status").in(STORE_PAYING),
+					Criteria.where("source").is(Subscription.Source.COMPLIMENTARY).and("status").is(Status.ACTIVE)));
 		Query personal = Query.query(Criteria.where("_id").is(userId).and("status").ne(User.Status.DELETED)
 			.and("edition").ne(User.Edition.BUSINESS));
 		return this.mongo.find(paying, Subscription.class)
@@ -832,6 +833,177 @@ public class SubscriptionService {
 	}
 
 	/** Razorpay's Unix seconds, or null when missing or 0. */
+	/** How a complimentary subscription renews or expires. */
+	public enum ComplimentaryMode {
+		FIXED, RECURRING, LIFETIME
+	}
+
+	public static final Duration LIFETIME_LICENSE_VALID_FOR = Duration.ofDays(365);
+
+	public static String complimentaryExternalId(OwnerType ownerType, String ownerId) {
+		return ((ownerType == OwnerType.BUSINESS) ? "comp:business:" : "comp:user:") + ownerId;
+	}
+
+	public Mono<Subscription> findComplimentary(OwnerType ownerType, String ownerId) {
+		Query active = Query.query(Criteria.where("externalId").is(complimentaryExternalId(ownerType, ownerId))
+			.and("status").is(Status.ACTIVE));
+		return this.mongo.findOne(active, Subscription.class);
+	}
+
+	public Mono<Subscription> grantComplimentary(OwnerType ownerType, String ownerId, String planCode, ComplimentaryMode mode,
+			Instant expiresAt, BillingPeriod period, int seats) {
+		Instant now = this.clock.instant();
+		BillingPeriod effectivePeriod = (mode == ComplimentaryMode.RECURRING)
+				? ((period != null) ? period : BillingPeriod.MONTHLY)
+				: null;
+		boolean lifetime = mode == ComplimentaryMode.LIFETIME;
+		boolean cancelAtPeriodEnd = mode == ComplimentaryMode.FIXED;
+		Instant periodEnd = switch (mode) {
+			case FIXED -> expiresAt;
+			case RECURRING -> now.plus(periodDuration(effectivePeriod));
+			case LIFETIME -> null;
+		};
+		String externalId = complimentaryExternalId(ownerType, ownerId);
+		Query byExternal = Query.query(Criteria.where("externalId").is(externalId));
+		Update update = new Update()
+			.set("ownerType", ownerType)
+			.set("ownerId", ownerId)
+			.set("source", Subscription.Source.COMPLIMENTARY)
+			.set("planCode", planCode)
+			.set("period", effectivePeriod)
+			.set("seats", seats)
+			.set("status", Status.ACTIVE)
+			.set("currentPeriodEnd", periodEnd)
+			.set("cancelAtPeriodEnd", cancelAtPeriodEnd)
+			.set("lifetime", lifetime)
+			.set("updatedAt", now)
+			.unset("planEndedAt")
+			.setOnInsert("_id", Ids.newId())
+			.setOnInsert("createdAt", now);
+		return this.mongo.findAndModify(byExternal, update, FindAndModifyOptions.options().upsert(true).returnNew(true),
+				Subscription.class)
+			.flatMap(saved -> applyOwnerPlan(ownerType, ownerId, planCode, seats)
+				.then(Mono.fromRunnable(() -> this.events.publishEvent(
+					new BillingEmailEvent(BillingEmailEvent.Kind.COMPLIMENTARY_GRANTED, saved.id(), null, null, null, false))))
+				.thenReturn(saved));
+	}
+
+	public Mono<Void> revokeComplimentary(OwnerType ownerType, String ownerId) {
+		Instant now = this.clock.instant();
+		Query active = Query.query(Criteria.where("externalId").is(complimentaryExternalId(ownerType, ownerId))
+			.and("status").is(Status.ACTIVE));
+		Update update = new Update()
+			.set("status", Status.EXPIRED)
+			.set("cancelAtPeriodEnd", true)
+			.set("planEndedAt", now)
+			.set("updatedAt", now);
+		return this.mongo.findAndModify(active, update, FindAndModifyOptions.options().returnNew(false), Subscription.class)
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.NO_SUBSCRIPTION)))
+			.flatMap(_ -> recalculateOwnerPlan(ownerType, ownerId));
+	}
+
+	/** Hourly: ends FIXED complimentary subscriptions whose {@code currentPeriodEnd} passed. */
+	public Mono<Void> expireComplimentarySubscriptions() {
+		Instant now = this.clock.instant();
+		Query expired = Query.query(Criteria.where("source").is(Subscription.Source.COMPLIMENTARY)
+			.and("status").is(Status.ACTIVE)
+			.and("cancelAtPeriodEnd").is(true)
+			.and("currentPeriodEnd").lt(now));
+		return this.mongo.find(expired, Subscription.class)
+			.concatMap(sub -> {
+				Query match = Query.query(Criteria.where("_id").is(sub.id()).and("status").is(Status.ACTIVE));
+				Update update = new Update().set("status", Status.EXPIRED).set("planEndedAt", now).set("updatedAt", now);
+				return this.mongo.findAndModify(match, update, Subscription.class)
+					.flatMap(_ -> recalculateOwnerPlan(sub.ownerType(), sub.ownerId()))
+					.onErrorResume(error -> {
+						log.warn("Could not expire complimentary subscription {}: {}", sub.id(), error.toString());
+						return Mono.empty();
+					});
+			})
+			.then();
+	}
+
+	/** Hourly: extends RECURRING complimentary subscriptions whose {@code currentPeriodEnd} passed. */
+	public Mono<Void> renewRecurringComplimentarySubscriptions() {
+		Instant now = this.clock.instant();
+		Query due = Query.query(Criteria.where("source").is(Subscription.Source.COMPLIMENTARY)
+			.and("status").is(Status.ACTIVE)
+			.and("cancelAtPeriodEnd").is(false)
+			.and("lifetime").is(false)
+			.and("currentPeriodEnd").lt(now));
+		return this.mongo.find(due, Subscription.class)
+			.concatMap(sub -> {
+				Duration step = periodDuration(sub.period());
+				Instant nextEnd = sub.currentPeriodEnd().plus(step);
+				while (!nextEnd.isAfter(now)) {
+					nextEnd = nextEnd.plus(step);
+				}
+				Query match = Query.query(Criteria.where("_id").is(sub.id()).and("status").is(Status.ACTIVE));
+				Update update = new Update().set("currentPeriodEnd", nextEnd).set("updatedAt", now);
+				return this.mongo.updateFirst(match, update, Subscription.class)
+					.onErrorResume(error -> {
+						log.warn("Could not renew complimentary subscription {}: {}", sub.id(), error.toString());
+						return Mono.empty();
+					});
+			})
+			.then();
+	}
+
+	private Mono<Void> applyOwnerPlan(OwnerType ownerType, String ownerId, String planCode, int seats) {
+		if (ownerType == OwnerType.USER) {
+			return applyUserPlan(ownerId).then();
+		}
+		return liveBusiness(ownerId)
+			.flatMap(b -> this.business.applyPlan(b, planCode, seats))
+			.then();
+	}
+
+	private Mono<Void> recalculateOwnerPlan(OwnerType ownerType, String ownerId) {
+		if (ownerType == OwnerType.USER) {
+			return applyUserPlan(ownerId).then();
+		}
+		Query paidBusiness = Query.query(Criteria.where("ownerType").is(OwnerType.BUSINESS).and("ownerId").is(ownerId)
+			.and("source").is(Subscription.Source.RAZORPAY).and("status").in(SUBSCRIBED))
+			.with(Sort.by(Sort.Direction.DESC, "currentPeriodEnd"))
+			.limit(1);
+		return liveBusiness(ownerId)
+			.flatMap(b -> this.mongo.findOne(paidBusiness, Subscription.class)
+				.flatMap(paid -> this.business.applyPlan(b, paid.planCode(), paid.seats()))
+				.switchIfEmpty(Mono.defer(() -> this.business.applyPlan(b, BUSINESS_FREE, b.seats()))))
+			.then();
+	}
+
+	private static Duration periodDuration(BillingPeriod period) {
+		return Duration.ofDays((period == BillingPeriod.YEARLY) ? 365 : 30);
+	}
+
+	/**
+	 * Active subscription period end for {@code user}'s current plan (Personal or Business), or
+	 * empty when on Free or when no live subscription has a future {@code currentPeriodEnd}.
+	 */
+	public Mono<Instant> activePeriodEnd(User user) {
+		Owner owner;
+		if (user.edition() == User.Edition.BUSINESS) {
+			if (user.businessId() == null) {
+				return Mono.empty();
+			}
+			owner = new Owner(OwnerType.BUSINESS, user.businessId());
+		}
+		else {
+			owner = new Owner(OwnerType.USER, user.id());
+		}
+		Instant now = this.clock.instant();
+		Query active = ofOwner(owner)
+			.addCriteria(Criteria.where("planCode").is(user.planCode())
+				.and("planEndedAt").isNull()
+				.and("status").nin(Status.CREATED, Status.HALTED, Status.EXPIRED)
+				.orOperator(Criteria.where("lifetime").is(true), Criteria.where("currentPeriodEnd").gt(now)))
+			.with(Sort.by(Sort.Direction.DESC, "lifetime", "currentPeriodEnd"))
+			.limit(1);
+		return this.mongo.findOne(active, Subscription.class)
+			.mapNotNull(sub -> sub.lifetime() ? now.plus(LIFETIME_LICENSE_VALID_FOR) : sub.currentPeriodEnd());
+	}
+
 	static Instant epoch(JsonNode seconds) {
 		long value = seconds.asLong(0);
 		return (value > 0) ? Instant.ofEpochSecond(value) : null;
