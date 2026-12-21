@@ -25,14 +25,14 @@ public record Subscription(@Id String id, OwnerType ownerType, String ownerId, S
 		@Indexed(name = "externalId", unique = true) String externalId, String planCode, String razorpayPlanId,
 		BillingPeriod period, String region, int seats, Status status, Instant currentPeriodEnd, boolean cancelAtPeriodEnd,
 		Instant planEndedAt, Instant cancelRetryAt, Instant createdAt, Instant updatedAt, String store, String productId,
-		String managementUrl) {
+		String managementUrl, boolean lifetime) {
 
 	public enum OwnerType {
 		USER, BUSINESS
 	}
 
 	public enum Source {
-		RAZORPAY, REVENUECAT
+		RAZORPAY, REVENUECAT, COMPLIMENTARY
 	}
 
 	public enum Status {

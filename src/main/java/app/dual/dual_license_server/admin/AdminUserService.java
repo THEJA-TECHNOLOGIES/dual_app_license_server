@@ -1,11 +1,13 @@
 package app.dual.dual_license_server.admin;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import lombok.RequiredArgsConstructor;
@@ -17,6 +19,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.admin.dto.request.AdminComplimentaryRequest;
 import app.dual.dual_license_server.admin.dto.response.AdminActivityDayResponse;
 import app.dual.dual_license_server.admin.dto.response.AdminDeviceResponse;
 import app.dual.dual_license_server.admin.dto.response.AdminLicenseResponse;
@@ -31,6 +34,7 @@ import app.dual.dual_license_server.admin.mapper.AdminBillingMapper;
 import app.dual.dual_license_server.admin.mapper.AdminMapper;
 import app.dual.dual_license_server.auth.SignInBudget;
 import app.dual.dual_license_server.billing.Subscription;
+import app.dual.dual_license_server.billing.SubscriptionService;
 import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.business.BusinessMember;
 import app.dual.dual_license_server.business.BusinessRepository;
@@ -95,6 +99,10 @@ public class AdminUserService {
 	private final AccountDeletionService deletion;
 
 	private final AdminBillingMapper billingMapper;
+
+	private final SubscriptionService subscriptions;
+
+	private final Clock clock;
 
 	/** {@code GET /admin/v1/search}: {@code q} of at least 2 characters, else 400. */
 	public Mono<SearchResponse> search(StaffPrincipal principal, String q) {
@@ -168,8 +176,62 @@ public class AdminUserService {
 					.map(this.billingMapper::toStoreSubscription)
 					.map(Optional::of)
 					.defaultIfEmpty(Optional.empty()))
-				.map(found -> new AdminUserDetailResponse(found.getT1().getT1().getT1(), found.getT1().getT1().getT2(),
+				.zipWith(this.subscriptions.findComplimentary(Subscription.OwnerType.USER, userId)
+					.map(this.mapper::toComplimentary)
+					.map(Optional::of)
+					.defaultIfEmpty(Optional.empty()))
+				.map(found -> new AdminUserDetailResponse(found.getT1().getT1().getT1().getT1(),
+						found.getT1().getT1().getT1().getT2(), found.getT1().getT1().getT2().orElse(null),
 						found.getT1().getT2().orElse(null), found.getT2().orElse(null))));
+	}
+
+	private static final Set<String> PERSONAL_PAID_PLANS = Set.of("plus", "pro");
+
+	/** {@code POST /admin/v1/users/{id}/complimentary-subscription} (OWNER only, reason required). */
+	public Mono<AdminUserDetailResponse> grantComplimentary(StaffPrincipal principal, String userId,
+			AdminComplimentaryRequest request) {
+		if (!PERSONAL_PAID_PLANS.contains(request.planCode())) {
+			return Mono.error(StaffAccess.badField("planCode", "must be plus or pro"));
+		}
+		if (request.mode() == SubscriptionService.ComplimentaryMode.FIXED
+				&& (request.expiresAt() == null || !request.expiresAt().isAfter(this.clock.instant()))) {
+			return Mono.error(StaffAccess.badField("expiresAt", "must be in the future for FIXED mode"));
+		}
+		return this.access.caller(principal, StaffRole.OWNER)
+			.flatMap(caller -> user(userId).flatMap(user -> {
+				if (user.edition() == User.Edition.BUSINESS) {
+					return Mono.error(new ApiException(ErrorCode.PERSONAL_ONLY,
+							"Business members inherit their Business plan."));
+				}
+				return this.subscriptions
+					.grantComplimentary(Subscription.OwnerType.USER, userId, request.planCode(), request.mode(),
+							request.expiresAt(), request.period(), 1)
+					.flatMap(saved -> record(caller, "user.complimentary-grant", user, request.reason(),
+							complimentaryDetails(saved)))
+					.then(detail(principal, userId));
+			}));
+	}
+
+	/** {@code DELETE /admin/v1/users/{id}/complimentary-subscription} (OWNER only, reason required). */
+	public Mono<AdminUserDetailResponse> revokeComplimentary(StaffPrincipal principal, String userId, String reason) {
+		return this.access.caller(principal, StaffRole.OWNER)
+			.flatMap(caller -> user(userId).flatMap(user -> this.subscriptions
+				.revokeComplimentary(Subscription.OwnerType.USER, userId)
+				.then(record(caller, "user.complimentary-revoke", user, reason, Map.of()))
+				.then(detail(principal, userId))));
+	}
+
+	private static Map<String, Object> complimentaryDetails(Subscription sub) {
+		Map<String, Object> details = new LinkedHashMap<>();
+		details.put("planCode", sub.planCode());
+		details.put("lifetime", sub.lifetime());
+		if (sub.period() != null) {
+			details.put("period", sub.period().name());
+		}
+		if (sub.currentPeriodEnd() != null) {
+			details.put("currentPeriodEnd", sub.currentPeriodEnd().toString());
+		}
+		return details;
 	}
 
 	/** {@code GET /admin/v1/users/{id}/devices}: every device, newest first, including signed-out ones. */

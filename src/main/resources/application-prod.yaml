@@ -12,6 +12,8 @@ app:
     cookie-secure: true
   cors:
     allowed-origins:
+      - http://localhost:3000
+      - http://localhost:3001
       - https://dualapp.theja.in
       - https://console-dualapp.theja.in
   mail:

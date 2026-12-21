@@ -87,6 +87,12 @@ class LoggingEmailSender implements EmailSender {
 	}
 
 	@Override
+	public Mono<Void> sendComplimentaryGranted(String email, String displayName, String planName, String accessType,
+			Instant validUntil, int maxAccounts, int maxDevices) {
+		return Mono.fromRunnable(() -> log.debug("Complimentary {} ({}) granted for {}", planName, accessType, mask(email)));
+	}
+
+	@Override
 	public Mono<Void> sendPlanChanged(String email, String displayName, String oldPlanName, int oldMaxAccounts, String newPlanName,
 			int maxAccounts, int maxDevices, Long amount, String currency, String billedVia, boolean yearly, Instant renewsAt) {
 		return Mono.fromRunnable(() -> log.debug("Plan changed for {}: {} to {}", mask(email), oldPlanName, newPlanName));

@@ -159,6 +159,15 @@ public class SmtpEmailSender implements EmailSender {
 	}
 
 	@Override
+	public Mono<Void> sendComplimentaryGranted(String email, String displayName, String planName, String accessType,
+			Instant validUntil, int maxAccounts, int maxDevices) {
+		String expiryText = (validUntil == null) ? "Never (Lifetime)" : date(validUntil);
+		return send(email, "You received a complimentary " + planName + " subscription", "complimentary-granted",
+				Map.of("displayName", text(displayName), "planName", planName, "accessType", accessType, "validUntil", expiryText,
+						"maxAccounts", limit(maxAccounts), "maxDevices", limit(maxDevices)));
+	}
+
+	@Override
 	public Mono<Void> sendPlanChanged(String email, String displayName, String oldPlanName, int oldMaxAccounts, String newPlanName,
 			int maxAccounts, int maxDevices, Long amount, String currency, String billedVia, boolean yearly, Instant renewsAt) {
 		return send(email, "Your plan changed to " + newPlanName, "plan-changed",

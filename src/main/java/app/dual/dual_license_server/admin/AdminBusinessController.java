@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.admin.dto.request.AdminComplimentaryRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminLimitsRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminOnboardBusinessRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminPlanRequest;
@@ -237,6 +238,33 @@ public class AdminBusinessController {
 	Mono<AdminOnboardBusinessResponse> resendAdminBusinessOwnerInvite(@AuthenticationPrincipal StaffPrincipal principal,
 			@PathVariable String id, @Valid @RequestBody AdminResendOwnerInviteRequest body) {
 		return this.businesses.resendOwnerInvite(principal, id, body);
+	}
+
+	@Operation(summary = "Grant a complimentary subscription to a Business (Theja Admin)", description = "Grants FIXED, RECURRING or LIFETIME paid Business plan access. Audited `business.complimentary-grant`. OWNER only.")
+	@ApiResponse(responseCode = "200", description = "The updated Business detail.")
+	@ApiResponse(responseCode = "400", description = "Invalid request (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/business-not-found`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/not-enough-seats`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@PostMapping("/{id}/complimentary-subscription")
+	Mono<AdminBusinessDetailResponse> grantBusinessComplimentary(@AuthenticationPrincipal StaffPrincipal principal,
+			@PathVariable String id, @Valid @RequestBody AdminComplimentaryRequest body) {
+		return this.businesses.grantComplimentary(principal, id, body);
+	}
+
+	@Operation(summary = "Revoke a Business's complimentary subscription (Theja Admin)", description = "Ends the complimentary subscription immediately and recalculates the Business's plan. Audited `business.complimentary-revoke`. OWNER only.")
+	@ApiResponse(responseCode = "200", description = "The updated Business detail.")
+	@ApiResponse(responseCode = "400", description = "Invalid request (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/business-not-found` or `/problems/no-subscription`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@DeleteMapping("/{id}/complimentary-subscription")
+	Mono<AdminBusinessDetailResponse> revokeBusinessComplimentary(@AuthenticationPrincipal StaffPrincipal principal,
+			@PathVariable String id, @Valid @RequestBody AdminReasonRequest body) {
+		return this.businesses.revokeComplimentary(principal, id, body.reason());
 	}
 
 }
