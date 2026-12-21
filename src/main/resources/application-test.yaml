@@ -14,10 +14,10 @@ app:
     cookie-secure: true
   cors:
     allowed-origins:
-      - http://localhost:3000
-      - http://localhost:3001
       - https://test-dualapp.theja.in
       - https://tcd.theja.in
+      - http://localhost:3000
+      - http://localhost:3001
   mail:
     site-url: https://test-dualapp.theja.in
     logo-url: "https://test-dualapp.theja.in/logo.png"
