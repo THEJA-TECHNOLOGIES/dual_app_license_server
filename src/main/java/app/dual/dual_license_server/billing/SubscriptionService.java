@@ -832,6 +832,32 @@ public class SubscriptionService {
 	}
 
 	/** Razorpay's Unix seconds, or null when missing or 0. */
+	/**
+	 * Active subscription period end for {@code user}'s current plan (Personal or Business), or
+	 * empty when on Free or when no live subscription has a future {@code currentPeriodEnd}.
+	 */
+	public Mono<Instant> activePeriodEnd(User user) {
+		Owner owner;
+		if (user.edition() == User.Edition.BUSINESS) {
+			if (user.businessId() == null) {
+				return Mono.empty();
+			}
+			owner = new Owner(OwnerType.BUSINESS, user.businessId());
+		}
+		else {
+			owner = new Owner(OwnerType.USER, user.id());
+		}
+		Query active = ofOwner(owner)
+			.addCriteria(Criteria.where("planCode").is(user.planCode())
+				.and("planEndedAt").isNull()
+				.and("status").nin(Status.CREATED, Status.HALTED, Status.EXPIRED)
+				.and("currentPeriodEnd").gt(this.clock.instant()))
+			.with(Sort.by(Sort.Direction.DESC, "currentPeriodEnd"))
+			.limit(1);
+		return this.mongo.findOne(active, Subscription.class)
+			.mapNotNull(Subscription::currentPeriodEnd);
+	}
+
 	static Instant epoch(JsonNode seconds) {
 		long value = seconds.asLong(0);
 		return (value > 0) ? Instant.ofEpochSecond(value) : null;

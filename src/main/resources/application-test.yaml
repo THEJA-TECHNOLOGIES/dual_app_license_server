@@ -15,7 +15,7 @@ app:
   cors:
     allowed-origins:
       - https://test-dualapp.theja.in
-      - https://tcd.dualapp.theja.in
+      - https://tcd.theja.in
   mail:
     site-url: https://test-dualapp.theja.in
     logo-url: "https://test-dualapp.theja.in/logo.png"

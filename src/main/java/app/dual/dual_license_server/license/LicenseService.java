@@ -21,6 +21,7 @@ import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.auth.SignInBudget;
 import app.dual.dual_license_server.billing.PlanCatalog;
+import app.dual.dual_license_server.billing.SubscriptionService;
 import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.business.MembershipService;
 import app.dual.dual_license_server.common.Ids;
@@ -68,12 +69,14 @@ public class LicenseService {
 
 	private final MembershipService memberships;
 
+	private final SubscriptionService subscriptions;
+
 	private final Clock clock;
 
 	/** Hand-written (not {@code @RequiredArgsConstructor}) because the signer is built here from the shared key. */
 	public LicenseService(SigningKeys keys, JwtProperties jwt, LicenseProperties properties, PlanCatalog plans,
 			UserService users, LicenseRepository licenses, LicenseMapper mapper, RateLimiter rateLimiter,
-			DeviceService devices, MembershipService memberships, Clock clock)
+			DeviceService devices, MembershipService memberships, SubscriptionService subscriptions, Clock clock)
 			throws JOSEException {
 		this.keys = keys;
 		this.signer = new ECDSASigner(keys.privateKey());
@@ -86,6 +89,7 @@ public class LicenseService {
 		this.rateLimiter = rateLimiter;
 		this.devices = devices;
 		this.memberships = memberships;
+		this.subscriptions = subscriptions;
 		this.clock = clock;
 	}
 
@@ -101,13 +105,18 @@ public class LicenseService {
 			.then(this.devices.isWeb(deviceId))
 			.flatMap(web -> web ? Mono.<User>error(new ApiException(ErrorCode.NO_LICENSE_FOR_WEB)) : this.users.findById(userId))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.UNAUTHORIZED)))
-			.flatMap(user -> this.memberships.policy(user.id())
-				.map(Optional::of)
-				.defaultIfEmpty(Optional.empty())
-				.flatMap(policy -> {
+			.flatMap(user -> Mono.zip(
+					this.memberships.policy(user.id()).map(Optional::of).defaultIfEmpty(Optional.empty()),
+					this.subscriptions.activePeriodEnd(user).map(Optional::of).defaultIfEmpty(Optional.empty()))
+				.flatMap(tuple -> {
+					Optional<Business.Policy> policy = tuple.getT1();
+					Optional<Instant> periodEnd = tuple.getT2();
 					// Whole seconds, so the token's exp/grace equal expiresAt/graceUntil below.
 					Instant now = this.clock.instant().truncatedTo(ChronoUnit.SECONDS);
-					Instant expiresAt = now.plus(this.properties.validFor());
+					Instant expiresAt = periodEnd
+						.map(end -> end.truncatedTo(ChronoUnit.SECONDS))
+						.filter(end -> end.isAfter(now))
+						.orElseGet(() -> now.plus(this.properties.validFor()));
 					Instant graceUntil = expiresAt.plus(this.properties.grace());
 					LimitsResponse limits = this.mapper.toLimits(this.plans.limits(user.planCode()));
 					String jti = Ids.newId();

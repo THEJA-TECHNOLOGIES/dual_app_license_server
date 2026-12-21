@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 
@@ -23,6 +24,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.reactive.server.WebTestClient;
@@ -31,6 +33,8 @@ import reactor.test.StepVerifier;
 import app.dual.dual_license_server.TestcontainersConfiguration;
 import app.dual.dual_license_server.auth.AuthTestSupport;
 import app.dual.dual_license_server.auth.IdTokenDecoders;
+import app.dual.dual_license_server.billing.BillingPeriod;
+import app.dual.dual_license_server.billing.Subscription;
 import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.common.security.JwtProperties;
 import app.dual.dual_license_server.user.UserRepository;
@@ -60,6 +64,9 @@ class LicenseTests {
 
 	@Autowired
 	JwtProperties jwt;
+
+	@Autowired
+	ReactiveMongoTemplate mongo;
 
 	record Session(String userId, String deviceId, String access) {
 	}
@@ -118,7 +125,7 @@ class LicenseTests {
 		Instant exp = claims.getExpirationTime().toInstant();
 		long grace = claims.getLongClaim("grace");
 		assertThat(Duration.between(iat, exp)).isEqualTo(Duration.ofDays(7));
-		assertThat(grace).isEqualTo(exp.plus(Duration.ofDays(14)).getEpochSecond());
+		assertThat(grace).isEqualTo(exp.plus(Duration.ofDays(7)).getEpochSecond());
 
 		assertThat((String) JsonPath.read(body, "$.plan")).isEqualTo("free");
 		assertThat((Integer) JsonPath.read(body, "$.limits.linkedAccounts")).isEqualTo(2);
@@ -138,6 +145,41 @@ class LicenseTests {
 		assertThat(claims.getJSONObjectClaim("lim")).isEqualTo(
 				Map.of("linkedAccounts", 4L, "devices", -1L, "desktop", true, "sync", true, "loginSync", true));
 		assertThat((Integer) JsonPath.read(body, "$.limits.devices")).isEqualTo(-1);
+	}
+
+	@Test
+	void activeSubscriptionLicenseUsesPeriodEndPlusSevenDaysGrace() throws Exception {
+		Session s = signUp();
+		setPlan(s.userId(), "plus");
+		Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+		Instant periodEnd = now.plus(Duration.ofDays(30));
+		Subscription sub = Subscription.builder()
+			.id(Ids.newId())
+			.ownerType(Subscription.OwnerType.USER)
+			.ownerId(s.userId())
+			.source(Subscription.Source.RAZORPAY)
+			.externalId("sub_" + Ids.newId())
+			.planCode("plus")
+			.period(BillingPeriod.MONTHLY)
+			.region("IN")
+			.seats(1)
+			.status(Subscription.Status.ACTIVE)
+			.currentPeriodEnd(periodEnd)
+			.cancelAtPeriodEnd(false)
+			.createdAt(now)
+			.updatedAt(now)
+			.build();
+		StepVerifier.create(this.mongo.insert(sub)).expectNextCount(1).verifyComplete();
+
+		String body = issueBody(s.access());
+		JWTClaimsSet claims = SignedJWT.parse(JsonPath.read(body, "$.license")).getJWTClaimsSet();
+		Instant exp = claims.getExpirationTime().toInstant();
+		long grace = claims.getLongClaim("grace");
+
+		assertThat(exp).isEqualTo(periodEnd);
+		assertThat(grace).isEqualTo(periodEnd.plus(Duration.ofDays(7)).getEpochSecond());
+		assertThat(Instant.parse(JsonPath.read(body, "$.expiresAt"))).isEqualTo(periodEnd);
+		assertThat(Instant.parse(JsonPath.read(body, "$.graceUntil")).getEpochSecond()).isEqualTo(grace);
 	}
 
 	@Test

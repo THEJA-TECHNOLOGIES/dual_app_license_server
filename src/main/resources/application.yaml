@@ -131,7 +131,7 @@ app:
   # License token lifetime (exp) and offline grace after it (grace = exp + grace).
   license:
     valid-for: 7d
-    grace: 14d
+    grace: 7d
   # Paths SecurityConfig opens. Health is always open; everything not listed needs a token.
   security:
     public-paths:
