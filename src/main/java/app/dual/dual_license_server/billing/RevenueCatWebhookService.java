@@ -53,7 +53,9 @@ public class RevenueCatWebhookService {
 	private final Clock clock;
 
 	public Mono<Void> receive(String authorization, byte[] body) {
+		log.info("RevenueCat webhook received: hasAuth={}", authorization != null);
 		if (!authorized(authorization)) {
+			log.warn("RevenueCat webhook rejected: invalid Authorization header");
 			return Mono.error(new ApiException(ErrorCode.UNAUTHORIZED));
 		}
 		JsonNode event = parse(body).path("event");
@@ -61,22 +63,33 @@ public class RevenueCatWebhookService {
 		String eventId = event.path("id").asString("");
 		String id = StringUtils.hasText(eventId) ? eventId : "sha256:" + Hashes.sha256(payload);
 		String type = event.path("type").asString("");
+		String environment = event.path("environment").asString("");
+		log.info("RevenueCat webhook parsed: id={}, type={}, env={}, appUserId={}", id, type, environment,
+				event.path("app_user_id").asString(""));
 		BillingEvent stored = new BillingEvent(id, Subscription.Source.REVENUECAT, type, payload, this.clock.instant(), null, null);
 		Query byId = Query.query(Criteria.where("_id").is(id));
 		return this.mongo.insert(stored)
-			.flatMap(_ -> process(type, event)
+			.flatMap(_ -> process(id, type, event)
 				.then(this.mongo.updateFirst(byId, new Update().set("processedAt", this.clock.instant()), BillingEvent.class))
+				.doOnSuccess(_ -> log.info("RevenueCat webhook processed: id={}, type={}", id, type))
 				.onErrorResume(error -> {
-					log.warn("RevenueCat event {} ({}) failed: {}", id, type, error.getClass().getSimpleName());
+					log.error("RevenueCat webhook event {} ({}) failed: {}", id, type, error.getMessage(), error);
 					return this.mongo.updateFirst(byId, new Update().set("error", describe(error)), BillingEvent.class);
 				}))
 			.then()
-			.onErrorResume(DuplicateKeyException.class, _ -> Mono.empty());
+			.onErrorResume(DuplicateKeyException.class, _ -> {
+				log.info("RevenueCat webhook duplicate ignored: id={}, type={}", id, type);
+				return Mono.empty();
+			});
 	}
 
-	private Mono<Void> process(String type, JsonNode event) {
-		if ("TEST".equals(type)
-				|| ("SANDBOX".equals(event.path("environment").asString("")) && !this.properties.allowSandbox())) {
+	private Mono<Void> process(String id, String type, JsonNode event) {
+		if ("TEST".equals(type)) {
+			log.info("RevenueCat webhook skipped: id={}, reason=TEST_EVENT", id);
+			return Mono.empty();
+		}
+		if ("SANDBOX".equals(event.path("environment").asString("")) && !this.properties.allowSandbox()) {
+			log.info("RevenueCat webhook skipped: id={}, type={}, reason=SANDBOX_DISABLED", id, type);
 			return Mono.empty();
 		}
 		Set<String> users = new LinkedHashSet<>();
@@ -89,8 +102,17 @@ public class RevenueCatWebhookService {
 		SubscriptionService.StoreEvent storeEvent = new SubscriptionService.StoreEvent(type,
 				event.path("cancel_reason").asString(""), (grace > 0) ? Instant.ofEpochMilli(grace) : null);
 		return Flux.fromIterable(users)
-			.filter(user -> StringUtils.hasText(user) && !user.startsWith(ANONYMOUS))
-			.concatMap(user -> this.subscriptions.refreshRevenueCat(user, storeEvent))
+			.filter(user -> {
+				boolean valid = StringUtils.hasText(user) && !user.startsWith(ANONYMOUS);
+				if (!valid) {
+					log.info("RevenueCat webhook user skipped: id={}, user={}", id, user);
+				}
+				return valid;
+			})
+			.concatMap(user -> {
+				log.info("RevenueCat webhook refreshing user: id={}, type={}, userId={}", id, type, user);
+				return this.subscriptions.refreshRevenueCat(user, storeEvent);
+			})
 			.then();
 	}
 
@@ -114,11 +136,12 @@ public class RevenueCatWebhookService {
 		return this.mongo.find(failed, BillingEvent.class)
 			.concatMap(stored -> {
 				Query byId = Query.query(Criteria.where("_id").is(stored.id()));
-				return process(stored.type(), parse(stored.payload().getBytes(StandardCharsets.UTF_8)).path("event"))
+				log.info("RevenueCat webhook retrying failed event: id={}, type={}", stored.id(), stored.type());
+				return process(stored.id(), stored.type(), parse(stored.payload().getBytes(StandardCharsets.UTF_8)).path("event"))
 					.then(this.mongo.updateFirst(byId, new Update().set("processedAt", this.clock.instant()).unset("error"),
 							BillingEvent.class))
 					.onErrorResume(error -> {
-						log.warn("RevenueCat event {} ({}) failed again: {}", stored.id(), stored.type(), error.getClass().getSimpleName());
+						log.error("RevenueCat event {} ({}) failed again: {}", stored.id(), stored.type(), error.getMessage(), error);
 						return this.mongo.updateFirst(byId, new Update().set("error", describe(error)), BillingEvent.class);
 					});
 			})

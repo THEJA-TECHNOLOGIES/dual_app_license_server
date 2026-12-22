@@ -45,6 +45,8 @@ public class RevenueCatClient {
 	 * 100; production only unless sandbox is allowed). An unknown customer (404) has none.
 	 */
 	public Mono<List<JsonNode>> subscriptions(String customerId) {
+		log.info("RevenueCat GET subscriptions: customerId={}, projectId={}, allowSandbox={}", customerId,
+				this.properties.projectId(), this.properties.allowSandbox());
 		return this.web.get()
 			.uri(uri -> {
 				uri.path("/v2/projects/{project}/customers/{customer}/subscriptions").queryParam("limit", 100);
@@ -56,16 +58,22 @@ public class RevenueCatClient {
 			.retrieve()
 			.onStatus(HttpStatusCode::isError, response -> response.createException().map(error -> (Throwable) error))
 			.bodyToMono(JsonNode.class)
-			.map(found -> found.path("items").valueStream().toList())
+			.map(found -> {
+				List<JsonNode> items = found.path("items").valueStream().toList();
+				log.info("RevenueCat GET subscriptions response: customerId={}, itemCount={}", customerId, items.size());
+				return items;
+			})
 			.onErrorResume(WebClientResponseException.class, error -> {
 				if (error.getStatusCode().value() == HttpStatus.NOT_FOUND.value()) {
+					log.info("RevenueCat customer not found (404): customerId={}", customerId);
 					return Mono.just(List.of());
 				}
-				log.warn("RevenueCat refused a request with status {}", error.getStatusCode().value());
+				log.warn("RevenueCat refused request: customerId={}, status={}, body={}", customerId,
+						error.getStatusCode().value(), error.getResponseBodyAsString());
 				return Mono.error(new ApiException(ErrorCode.PAYMENT_PROVIDER_ERROR, "The store billing service refused the request."));
 			})
 			.onErrorMap(WebClientRequestException.class, error -> {
-				log.warn("RevenueCat unreachable: {}", error.getClass().getSimpleName());
+				log.warn("RevenueCat unreachable: customerId={}, error={}", customerId, error.getMessage());
 				return new ApiException(ErrorCode.PAYMENT_PROVIDER_ERROR, "The store billing service could not be reached.");
 			});
 	}
