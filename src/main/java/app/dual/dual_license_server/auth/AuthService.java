@@ -184,7 +184,11 @@ public class AuthService {
 		Instant expiresAt = this.clock.instant().plus(SIGN_UP_TOKEN_TTL);
 		SignUpToken token = new SignUpToken(Hashes.sha256(value), identity.provider(), identity.subject(),
 				identity.verifiedEmail(), identity.name(), expiresAt);
-		return this.signUpTokens.insert(token).then(Mono.error(notFound.with("signUpToken", value)));
+		notFound.with("signUpToken", value).with("email", identity.verifiedEmail());
+		if (identity.name() != null && !identity.name().isBlank()) {
+			notFound.with("displayName", identity.name());
+		}
+		return this.signUpTokens.insert(token).then(Mono.error(notFound));
 	}
 
 	/** A disabled user is refused, unless they are a removed Business member re-invited (re-activated here). */
