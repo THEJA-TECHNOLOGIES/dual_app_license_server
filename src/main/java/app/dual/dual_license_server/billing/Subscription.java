@@ -5,6 +5,7 @@ import java.time.Instant;
 import lombok.Builder;
 import lombok.With;
 import org.springframework.data.annotation.Id;
+import org.springframework.data.annotation.PersistenceCreator;
 import org.springframework.data.mongodb.core.index.CompoundIndex;
 import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
@@ -26,6 +27,17 @@ public record Subscription(@Id String id, OwnerType ownerType, String ownerId, S
 		BillingPeriod period, String region, int seats, Status status, Instant currentPeriodEnd, boolean cancelAtPeriodEnd,
 		Instant planEndedAt, Instant cancelRetryAt, Instant createdAt, Instant updatedAt, String store, String productId,
 		String managementUrl, boolean lifetime) {
+
+	@PersistenceCreator
+	public Subscription(String id, OwnerType ownerType, String ownerId, Source source, String externalId,
+			String planCode, String razorpayPlanId, BillingPeriod period, String region, int seats, Status status,
+			Instant currentPeriodEnd, boolean cancelAtPeriodEnd, Instant planEndedAt, Instant cancelRetryAt,
+			Instant createdAt, Instant updatedAt, String store, String productId, String managementUrl,
+			Boolean lifetime) {
+		this(id, ownerType, ownerId, source, externalId, planCode, razorpayPlanId, period, region, seats, status,
+				currentPeriodEnd, cancelAtPeriodEnd, planEndedAt, cancelRetryAt, createdAt, updatedAt, store, productId,
+				managementUrl, Boolean.TRUE.equals(lifetime));
+	}
 
 	public enum OwnerType {
 		USER, BUSINESS

@@ -628,6 +628,7 @@ public class SubscriptionService {
 			.setOnInsert("ownerId", userId)
 			.setOnInsert("source", Subscription.Source.REVENUECAT)
 			.setOnInsert("seats", 1)
+			.set("lifetime", false)
 			.setOnInsert("createdAt", now);
 		if (access == null) {
 			update.set("status", Status.EXPIRED).set("cancelAtPeriodEnd", true);
