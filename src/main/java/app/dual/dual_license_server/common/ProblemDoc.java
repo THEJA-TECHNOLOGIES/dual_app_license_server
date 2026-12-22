@@ -26,6 +26,8 @@ public record ProblemDoc(
 		@Schema(description = "`/problems/device-limit` only: the user's active devices, to pick one to remove.", nullable = true) List<DeviceSummaryResponse> devices,
 		@Schema(description = "`/problems/device-limit` only: single-use value (5 minutes) for `POST /v1/auth/complete`.", example = "q3V1c2Vyc2lnbmlu...", nullable = true) String pendingSignIn,
 		@Schema(description = "`/problems/account-not-found` from a Google/Apple `SIGN_IN` only: single-use value (10 minutes) for `POST /v1/auth/oauth/sign-up`.", example = "Zk8pQ2v1c2lnbnVw...", nullable = true) String signUpToken,
+		@Schema(description = "`/problems/account-not-found` from a Google/Apple `SIGN_IN` only: verified email from the provider ID token, if present.", example = "alex@example.com", nullable = true) String email,
+		@Schema(description = "`/problems/account-not-found` from a Google/Apple `SIGN_IN` only: display name from the provider ID token, if present.", example = "Alex Mercer", nullable = true) String displayName,
 		@Schema(description = "400 validation errors only: each invalid field and the rule it broke (never the submitted value).", nullable = true) List<FieldErrorDoc> errors) {
 
 	@Schema(name = "FieldError", description = "An invalid request field.")

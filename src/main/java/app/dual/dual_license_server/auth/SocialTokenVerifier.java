@@ -1,6 +1,7 @@
 package app.dual.dual_license_server.auth;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
@@ -13,6 +14,7 @@ import app.dual.dual_license_server.user.Identity.Provider;
 import app.dual.dual_license_server.user.SignInIdentity;
 
 /** Turns a Google or Apple ID token into a verified sign-in identity. */
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class SocialTokenVerifier {
@@ -43,7 +45,10 @@ public class SocialTokenVerifier {
 
 	private static Mono<Jwt> decode(ReactiveJwtDecoder decoder, String token) {
 		return decoder.decode(token)
-			.onErrorMap(JwtException.class, _ -> invalidIdToken())
+			.onErrorMap(JwtException.class, ex ->{
+				log.error("Failed to decode IdToken",ex);
+				return  invalidIdToken();
+			})
 			.filter(jwt -> jwt.getSubject() != null && !jwt.getSubject().isBlank())
 			.switchIfEmpty(Mono.error(SocialTokenVerifier::invalidIdToken));
 	}
