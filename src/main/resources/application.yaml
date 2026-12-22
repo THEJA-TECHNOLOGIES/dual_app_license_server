@@ -122,6 +122,8 @@ app:
     allow-sandbox: false
     base-url: https://api.revenuecat.com
     entitlements:
+      "[Plus]": plus
+      "[Pro]": pro
       "[personal_plus]": plus
       "[personal_pro]": pro
   # POST /dev/businesses (temporary Business onboarding). Off by default; local runs turn it on
