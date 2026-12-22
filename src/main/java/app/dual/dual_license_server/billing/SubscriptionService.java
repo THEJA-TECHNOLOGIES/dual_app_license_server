@@ -540,9 +540,13 @@ public class SubscriptionService {
 
 	/** {@code POST /v1/billing/revenuecat/sync}: refreshes the caller, then answers like the subscription view. */
 	public Mono<SubscriptionResponse> revenueCatSync(String userId) {
+		log.info("RevenueCat sync requested: userId={}", userId);
 		return personalUser(userId).then(this.rateLimiter.check("rc-sync:" + userId, 20, Duration.ofHours(1)))
 			.then(refreshRevenueCat(userId, null))
-			.then(personalSubscription(userId));
+			.then(personalSubscription(userId))
+			.doOnSuccess(sub -> log.info("RevenueCat sync completed: userId={}, plan={}, status={}", userId,
+					sub != null ? sub.planCode() : "NONE", sub != null ? sub.status() : "NONE"))
+			.doOnError(err -> log.error("RevenueCat sync failed: userId={}, error={}", userId, err.getMessage(), err));
 	}
 
 	/**
@@ -552,45 +556,66 @@ public class SubscriptionService {
 	 * refresh before anything changes.
 	 */
 	public Mono<Void> refreshRevenueCat(String userId, StoreEvent event) {
+		String eventType = (event != null) ? event.type() : "SYNC";
+		log.info("RevenueCat refresh started: userId={}, eventType={}", userId, eventType);
 		Query personal = Query.query(Criteria.where("_id").is(userId).and("status").ne(User.Status.DELETED)
 			.and("edition").ne(User.Edition.BUSINESS));
 		Query mine = Query.query(Criteria.where("externalId").is("revenuecat:" + userId));
 		return this.mongo.exists(personal, User.class)
+			.doOnNext(isPersonal -> {
+				if (!isPersonal) {
+					log.info("RevenueCat refresh skipped (not an active personal user): userId={}", userId);
+				}
+			})
 			.filter(Boolean::booleanValue)
 			.flatMap(_ -> this.revenueCat.subscriptions(userId))
 			.flatMap(items -> this.mongo.findOne(mine, Subscription.class)
 				.map(Optional::of)
 				.defaultIfEmpty(Optional.empty())
 				.flatMap(stored -> {
-					StoreAccess access = storeAccess(items);
+					StoreAccess access = storeAccess(userId, items);
 					if (access == null && stored.isEmpty()) {
+						log.info("RevenueCat refresh: no active store access and no stored subscription, userId={}", userId);
 						return applyUserPlan(userId).then();
 					}
 					return this.mongo.findAndModify(mine, storeUpdate(userId, access, stored.orElse(null), event),
 							FindAndModifyOptions.options().upsert(true).returnNew(true), Subscription.class)
 						.flatMap(after -> applyUserPlan(userId)
-							.doOnSuccess(change -> storeEmail(event, stored.orElse(null), after, change)))
+							.doOnSuccess(change -> {
+								log.info("RevenueCat refresh updated subscription: userId={}, subId={}, planCode={}, status={}",
+										userId, after.id(), after.planCode(), after.status());
+								storeEmail(event, stored.orElse(null), after, change);
+							}))
 						.then();
-				}));
+				}))
+			.doOnError(err -> log.error("RevenueCat refresh failed: userId={}, eventType={}, error={}",
+					userId, eventType, err.getMessage(), err));
 	}
 
 	/** The best subscription that gives access, with its plan (highest tier); null when none. */
 	private record StoreAccess(String planCode, JsonNode subscription) {
 	}
 
-	private StoreAccess storeAccess(List<JsonNode> items) {
+	private StoreAccess storeAccess(String userId, List<JsonNode> items) {
 		StoreAccess best = null;
 		for (JsonNode item : items) {
-			if (!item.path("gives_access").asBoolean(false)) {
+			boolean givesAccess = item.path("gives_access").asBoolean(false);
+			if (!givesAccess) {
+				log.info("RevenueCat subscription item skipped (gives_access=false): userId={}, status={}, productId={}",
+						userId, item.path("status").asString(""), item.path("product_id").asString(""));
 				continue;
 			}
 			for (JsonNode entitlement : item.path("entitlements").path("items").valueStream().toList()) {
-				String plan = this.revenueCatProperties.entitlements().get(entitlement.path("lookup_key").asString(""));
+				String lookupKey = entitlement.path("lookup_key").asString("");
+				String plan = this.revenueCatProperties.entitlements().get(lookupKey);
+				log.info("RevenueCat entitlement candidate: userId={}, lookupKey={}, mappedPlan={}", userId, lookupKey, plan);
 				if (plan != null && (best == null || RANK.getOrDefault(plan, 0) > RANK.getOrDefault(best.planCode(), 0))) {
 					best = new StoreAccess(plan, item);
 				}
 			}
 		}
+		log.info("RevenueCat storeAccess resolved: userId={}, itemCount={}, matchedPlan={}",
+				userId, items.size(), best != null ? best.planCode() : "NONE");
 		return best;
 	}
 
