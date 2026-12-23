@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -60,6 +61,7 @@ import app.dual.dual_license_server.user.UserRepository;
  * ("ops"); plan, seats and limits for OWNER and FINANCE ("money"). Every write is audited with its
  * reason and the Business id.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class AdminBusinessService {
@@ -230,13 +232,14 @@ public class AdminBusinessService {
 	 * unlimited). Nothing is deleted when a limit goes down; it only refuses new workspaces and
 	 * linked accounts.
 	 */
-	private static final Set<String> BUSINESS_PAID_PLANS = Set.of("business-plus", "business-pro");
-
 	/** {@code POST /admin/v1/businesses/{id}/complimentary-subscription} (OWNER only, reason required). */
 	public Mono<AdminBusinessDetailResponse> grantComplimentary(StaffPrincipal principal, String id,
 			AdminComplimentaryRequest request) {
-		if (!BUSINESS_PAID_PLANS.contains(request.planCode())) {
-			return Mono.error(StaffAccess.badField("planCode", "must be business-plus or business-pro"));
+		log.info("Admin granting business complimentary subscription: businessId={}, planCode={}, mode={}", id,
+				request.planCode(), request.mode());
+		var plan = this.plans.plan(request.planCode()).orElse(null);
+		if (plan == null || plan.edition() != User.Edition.BUSINESS || !plan.paid()) {
+			return Mono.error(StaffAccess.badField("planCode", "must be an active paid Business plan"));
 		}
 		if (request.mode() == SubscriptionService.ComplimentaryMode.FIXED
 				&& (request.expiresAt() == null || !request.expiresAt().isAfter(this.clock.instant()))) {

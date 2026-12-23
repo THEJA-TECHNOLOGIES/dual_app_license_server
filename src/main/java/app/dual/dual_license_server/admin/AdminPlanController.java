@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.admin.dto.request.AdminCreatePlanRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminLinkPriceRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminPlanUpdateRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminPriceRequest;
@@ -42,6 +43,19 @@ import app.dual.dual_license_server.common.ProblemDoc;
 public class AdminPlanController {
 
 	private final AdminPlanService plans;
+
+	@Operation(summary = "Create a plan (Theja Admin)", description = "Creates a plan in MongoDB with code <edition>_<name> in lowercase. OWNER, with step-up. Audited `plan.create`.")
+	@ApiResponse(responseCode = "201", description = "The created plan.")
+	@ApiResponse(responseCode = "400", description = "Invalid request body or duplicate plan code (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "`/problems/step-up-required`, or a missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@PostMapping("/plans")
+	@ResponseStatus(HttpStatus.CREATED)
+	Mono<AdminPlanResponse> createAdminPlan(@AuthenticationPrincipal StaffPrincipal principal,
+			@Valid @RequestBody AdminCreatePlanRequest body) {
+		return this.plans.create(principal, body);
+	}
 
 	@Operation(summary = "List plans (Theja Admin)", description = "Every plan with its limits, as stored. Every role.")
 	@ApiResponse(responseCode = "200", description = "The plans.")

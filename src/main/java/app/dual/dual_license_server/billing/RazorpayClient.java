@@ -42,6 +42,7 @@ public class RazorpayClient {
 	/** {@code POST /v1/plans}: period {@code monthly} or {@code yearly}, interval 1. */
 	public Mono<JsonNode> createPlan(String period, String name, long amount, String currency, String description,
 			Map<String, String> notes) {
+		log.info("Razorpay POST /v1/plans: name={}, period={}, currency={}, amount={}", name, period, currency, amount);
 		Map<String, Object> body = Map.of("period", period, "interval", 1, "item",
 				Map.of("name", name, "amount", amount, "currency", currency, "description", description), "notes", notes);
 		return call(this.web.post().uri("/v1/plans").bodyValue(body));
@@ -97,7 +98,7 @@ public class RazorpayClient {
 			.map(body -> body.path("error").path("description").asString(""))
 			.defaultIfEmpty("")
 			.map(description -> {
-				log.warn("Razorpay refused a request with status {}", response.statusCode().value());
+				log.warn("Razorpay refused request: status={}, description={}", response.statusCode().value(), description);
 				return new ApiException(ErrorCode.PAYMENT_PROVIDER_ERROR,
 						description.isBlank() ? "The payment provider refused the request." : description);
 			});

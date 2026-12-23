@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -35,6 +36,7 @@ import app.dual.dual_license_server.user.UserService;
  * user according to the intent: {@code SIGN_IN} only finds (or links by verified email) an
  * existing user, {@code SIGN_UP} only creates one. The session itself is {@link SessionService}.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class AuthService {
@@ -72,6 +74,7 @@ public class AuthService {
 	 * required, see {@link MembershipService#consoleJoinCheck}) exactly like the app sign-up.
 	 */
 	public Mono<SignInResponse> signInWithEmail(EmailVerifyRequest request, String clientIp) {
+		log.info("Email sign-in attempt: client={}", request.client());
 		boolean console = request.client() == SignInClient.CONSOLE;
 		Mono<Void> appDevice = console ? Mono.empty() : Mono.fromRunnable(() -> requireAppDevice(request.device()));
 		return limit(SignInBudget.CODE_CHECK, clientIp).then(appDevice)
@@ -110,6 +113,7 @@ public class AuthService {
 
 	/** {@code POST /v1/auth/oauth/google}. */
 	public Mono<SignInResponse> signInWithGoogle(IdTokenRequest request, String clientIp) {
+		log.info("Google sign-in attempt: intent={}", request.intent());
 		return limit(SignInBudget.GOOGLE, clientIp).then(Mono.fromRunnable(() -> requireAppDevice(request.device())))
 			.then(this.socialTokens.verifyGoogle(request.idToken()))
 			.flatMap(identity -> social(identity, request.intent(), request.device(), request.displayName(),
@@ -118,6 +122,7 @@ public class AuthService {
 
 	/** {@code POST /v1/auth/oauth/apple}. */
 	public Mono<SignInResponse> signInWithApple(IdTokenRequest request, String clientIp) {
+		log.info("Apple sign-in attempt: intent={}", request.intent());
 		return limit(SignInBudget.APPLE, clientIp).then(Mono.fromRunnable(() -> requireAppDevice(request.device())))
 			.then(this.socialTokens.verifyApple(request.idToken()))
 			.flatMap(identity -> social(identity, request.intent(), request.device(), request.displayName(),
@@ -130,6 +135,7 @@ public class AuthService {
 	 * checked before the token is used, so a 400 leaves it usable.
 	 */
 	public Mono<SignInResponse> signUpWithSocial(SocialSignUpRequest request, String clientIp) {
+		log.info("Social sign-up completion attempt");
 		Query live = Query.query(Criteria.where("_id").is(Hashes.sha256(request.signUpToken()))
 			.and("expiresAt").gt(this.clock.instant()));
 		return limit(SignInBudget.SOCIAL_SIGN_UP, clientIp).then(Mono.fromRunnable(() -> requireAppDevice(request.device())))

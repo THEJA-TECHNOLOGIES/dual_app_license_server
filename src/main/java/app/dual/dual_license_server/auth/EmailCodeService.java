@@ -76,6 +76,8 @@ public class EmailCodeService {
 
 	private final byte[] pepper;
 
+	private final boolean logOtpCodes;
+
 	/** Hand-written (not {@code @RequiredArgsConstructor}) because the pepper is derived here. */
 	public EmailCodeService(OtpCodeRepository codes, UserService users, MembershipService memberships,
 			ReactiveMongoTemplate mongo, EmailSender emailSender, RateLimiter rateLimiter, AuthProperties properties,
@@ -88,6 +90,7 @@ public class EmailCodeService {
 		this.rateLimiter = rateLimiter;
 		this.clock = clock;
 		this.pepper = pepper(properties, environment);
+		this.logOtpCodes = !environment.acceptsProfiles(Profiles.of("prod"));
 	}
 
 	/** Lower-cases and trims, so one mailbox always maps to one user. */
@@ -252,13 +255,16 @@ public class EmailCodeService {
 	}
 
 	private Mono<Void> send(String email, String code, String emailKey) {
-		return this.emailSender.sendSignInCode(email, code)
-			.onErrorResume(error -> {
-				// Never log the code or the address; the error type is enough to investigate.
-				log.warn("Sign-in code email failed: {}", error.getClass().getName());
-				return this.codes.deleteById(emailKey).onErrorComplete()
-					.then(Mono.error(new ApiException(ErrorCode.EMAIL_UNAVAILABLE)));
-			});
+		if (this.logOtpCodes) {
+			log.info("[OTP] (local/test) email={}, code={}", email, code);
+		}
+		// TODO: Temporary fire-and-forget workaround — revert to awaiting emailSender.sendSignInCode(...)
+		// once the email server is fixed.
+		this.emailSender.sendSignInCode(email, code)
+			.doOnError(error -> log.warn("Sign-in code email failed (fire-and-forget): {}", error.getClass().getName()))
+			.onErrorComplete()
+			.subscribe();
+		return Mono.empty();
 	}
 
 }

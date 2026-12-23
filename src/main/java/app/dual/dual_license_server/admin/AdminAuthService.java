@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.Locale;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
@@ -33,6 +34,7 @@ import app.dual.dual_license_server.common.security.Totp;
  * (enrolment on the first sign-in); refresh with rotation and logout. Tokens, codes and secrets
  * are never logged; refresh tokens and pending tokens are stored as SHA-256 only.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class AdminAuthService {
@@ -74,6 +76,7 @@ public class AdminAuthService {
 	 */
 	public Mono<Void> emailStart(String email, String ip) {
 		String normalized = EmailCodeService.normalize(email);
+		log.info("Admin sign-in email start: email={}", normalized);
 		Mono<Boolean> eligible = !inAllowedDomain(normalized) ? Mono.just(false)
 				: this.staff.findByEmail(normalized)
 					.switchIfEmpty(Mono.defer(() -> bootstrapOwner(normalized)))
@@ -88,6 +91,7 @@ public class AdminAuthService {
 	 * new secret for INVITED staff. Unknown and DISABLED staff get 403 {@code /problems/admin-not-staff}.
 	 */
 	public Mono<AdminPendingSignInResponse> emailVerify(String email, String code, String ip) {
+		log.info("Admin sign-in email verify: email={}", EmailCodeService.normalize(email));
 		SignInBudget budget = SignInBudget.ADMIN_CODE_CHECK;
 		return this.rateLimiter.check(budget.keyPrefix + ip, budget.perHour, SignInBudget.WINDOW)
 			.then(this.codes.verifyStaff(email, code))

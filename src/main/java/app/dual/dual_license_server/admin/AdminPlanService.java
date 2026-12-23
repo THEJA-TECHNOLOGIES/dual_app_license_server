@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.TreeSet;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -18,6 +19,7 @@ import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 import tools.jackson.databind.JsonNode;
 
+import app.dual.dual_license_server.admin.dto.request.AdminCreatePlanRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminLinkPriceRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminPlanUpdateRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminPriceRequest;
@@ -42,6 +44,7 @@ import app.dual.dual_license_server.common.exception.ErrorCode;
  * {@code /v1/me}. Prices ("money": OWNER and FINANCE) are created through the Razorpay Plans API or
  * linked to an existing Razorpay plan, with step-up; deactivating needs only a reason.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class AdminPlanService {
@@ -61,6 +64,39 @@ public class AdminPlanService {
 	private final RazorpayClient razorpay;
 
 	private final Clock clock;
+
+	/** {@code POST /admin/v1/plans}: OWNER, step-up; audited {@code plan.create}. */
+	public Mono<AdminPlanResponse> create(StaffPrincipal principal, AdminCreatePlanRequest request) {
+		String code = Plan.codeFor(request.edition(), request.name());
+		if (code.endsWith("_")) {
+			return Mono.error(StaffAccess.badField("name", "must contain letters or digits"));
+		}
+		return this.access.caller(principal, StaffRole.OWNER)
+			.flatMap(caller -> this.mongo.exists(Query.query(Criteria.where("_id").is(code)), Plan.class)
+				.flatMap(exists -> exists
+						? Mono.<AdminPlanResponse>error(StaffAccess.badField("name", "plan '" + code + "' already exists"))
+						: this.access.stepUp(caller, request.totpCode()).flatMap(actor -> {
+							log.info("Creating plan: code={}, edition={}, name={}, paid={}, tier={}", code,
+									request.edition(), request.name().trim(), request.paid(), request.tier());
+							String entitlement = (request.revenuecatEntitlement() != null
+									&& !request.revenuecatEntitlement().isBlank())
+											? request.revenuecatEntitlement().trim() : null;
+							Plan plan = new Plan(code, request.edition(), request.name().trim(),
+									this.mapper.toLimits(request.limits()), request.paid(), Integer.valueOf(request.tier()),
+									entitlement, request.active(), this.clock.instant(), actor.id());
+							return this.mongo.insert(plan)
+								.flatMap(saved -> this.catalog.reload()
+									.then(this.audit.record(actor, StaffAuditService.Entry.builder()
+										.action("plan.create")
+										.targetType("plan")
+										.targetId(code)
+										.targetLabel(saved.name())
+										.reason(request.reason())
+										.details(snapshot(saved))
+										.build()))
+									.thenReturn(this.mapper.toPlan(saved)));
+						})));
+	}
 
 	/** {@code GET /admin/v1/plans}. */
 	public Mono<List<AdminPlanResponse>> list(StaffPrincipal principal) {
@@ -104,14 +140,23 @@ public class AdminPlanService {
 	 * stores the price with its id. A Razorpay refusal is 502 and nothing is stored.
 	 */
 	public Mono<AdminPriceResponse> createPrice(StaffPrincipal principal, String code, AdminPriceRequest request) {
+		String currency = request.currency().toUpperCase(Locale.ROOT);
+		if (!"INR".equals(currency)) {
+			return Mono.error(StaffAccess.badField("currency", "Razorpay currently supports INR only"));
+		}
+		long amountMinor = Math.multiplyExact(request.amount(), 100L);
 		return this.access.caller(principal, MONEY).flatMap(caller -> Mono.fromCallable(() -> paidPlan(code))
 			.flatMap(plan -> this.access.stepUp(caller, request.totpCode()).flatMap(actor -> {
 				String region = request.region().toUpperCase(Locale.ROOT);
-				String currency = request.currency().toUpperCase(Locale.ROOT);
 				Map<String, String> notes = Map.of("planCode", code, "region", region, "period", request.period().name());
-				String description = "Dual App " + plan.name() + " (" + region + ", " + request.period().razorpay() + ")";
-				return this.razorpay.createPlan(request.period().razorpay(), plan.name(), request.amount(), currency, description, notes)
-					.flatMap(created -> savePrice(actor, plan, region, request.period(), currency, request.amount(),
+				String description = "Dual App " + plan.name() + " (" + code + ", " + region + ", "
+						+ request.period().razorpay() + ")";
+				String razorpayPlanName = code.startsWith("dual_app_") ? code : "dual_app_" + code;
+				log.info("Creating Razorpay price: planCode={}, razorpayName={}, region={}, period={}, currency={}, amountMinor={}",
+						code, razorpayPlanName, region, request.period(), currency, amountMinor);
+				return this.razorpay
+					.createPlan(request.period().razorpay(), razorpayPlanName, amountMinor, currency, description, notes)
+					.flatMap(created -> savePrice(actor, plan, region, request.period(), currency, amountMinor,
 							created.path("id").asString(), "price.create", request.reason()));
 			})));
 	}

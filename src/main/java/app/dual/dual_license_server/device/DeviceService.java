@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.List;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Sort;
@@ -32,6 +33,7 @@ import app.dual.dual_license_server.user.ProductEvent;
 import app.dual.dual_license_server.user.ProductEventService;
 
 /** Registers devices at sign-in and enforces the plan's device limit on the server. */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class DeviceService {
@@ -68,6 +70,7 @@ public class DeviceService {
 	 * user errors with 404 {@code /problems/device-not-found}.
 	 */
 	public Mono<Void> remove(String userId, String deviceId) {
+		log.info("Removing device: userId={}, deviceId={}", userId, deviceId);
 		return this.devices.findByIdAndUserId(deviceId, userId)
 			.filter(Device::isActive)
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.DEVICE_NOT_FOUND)))
@@ -84,6 +87,7 @@ public class DeviceService {
 
 	/** Revokes all of the user's active devices and their refresh tokens (member suspended or removed). */
 	public Mono<Void> revokeAll(String userId) {
+		log.info("Revoking all devices: userId={}", userId);
 		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
 			.concatMap(device -> this.devices.save(device.withRevokedAt(this.clock.instant()))
 				.then(this.tokens.revokeDevice(device.id()))

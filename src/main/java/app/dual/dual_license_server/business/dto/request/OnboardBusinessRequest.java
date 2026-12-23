@@ -18,7 +18,7 @@ public record OnboardBusinessRequest(@NotBlank @Size(max = 120) String name, @Si
 		@Email @Size(max = 254) String billingEmail, @Size(max = 100) String contactName,
 		@Size(max = 32) String contactPhone, @NotBlank @Email @Size(max = 254) String ownerEmail,
 		@NotBlank @Size(max = 80) String ownerName, Boolean ownerUsesSeat,
-		@Schema(example = "business-free") @NotBlank @Pattern(regexp = "business-(free|plus|pro)", message = "must be a Business plan") String planCode,
+		@Schema(example = "business_free") @NotBlank String planCode,
 		@Min(0) Integer seats, @Valid LimitOverrides limitOverrides) {
 
 	@Override

@@ -12,6 +12,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
@@ -61,6 +62,7 @@ import app.dual.dual_license_server.user.UserService;
  * Business members sync the linked accounts of their workspaces instead; those are managed under
  * {@code /v1/business} by Owners, Admins and the workspaces' MANAGERs.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class LinkedAccountService {
@@ -104,6 +106,7 @@ public class LinkedAccountService {
 	 * {@code workspaces} list; the full list when their access changed after {@code since}.
 	 */
 	public Mono<LinkedAccountListResponse> list(String userId, Instant since) {
+		log.info("Listing linked accounts: userId={}, since={}", userId, since);
 		Instant now = this.clock.instant();
 		boolean full = since == null || since.isBefore(now.minus(SYNC_WINDOW));
 		return this.users.findById(userId)
@@ -354,6 +357,7 @@ public class LinkedAccountService {
 	 * returns the stored copy unchanged; another user's id is 404.
 	 */
 	public Mono<LinkedAccountResponse> put(String userId, String id, LinkedAccountRequest body) {
+		log.info("Upserting linked account: userId={}, accountId={}, type={}", userId, id, body.type());
 		return writeBudget(userId).then(Mono.fromCallable(() -> validLabel(id, body)))
 			.flatMap(label -> this.accounts.findById(id)
 				.flatMap(existing -> update(userId, existing, body, label))
@@ -363,6 +367,7 @@ public class LinkedAccountService {
 
 	/** Marks the item deleted and raises its version; already deleted is a no-op. */
 	public Mono<Void> delete(String userId, String id) {
+		log.info("Deleting linked account: userId={}, accountId={}", userId, id);
 		return writeBudget(userId).then(this.accounts.findById(id))
 			.filter(account -> account.userId().equals(userId))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.LINKED_ACCOUNT_NOT_FOUND)))
