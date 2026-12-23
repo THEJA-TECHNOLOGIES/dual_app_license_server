@@ -20,6 +20,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.common.PlanProperties;
+import app.dual.dual_license_server.user.User;
 
 /**
  * Plan limits from the {@code plans} collection, served from an in-memory copy. At startup any
@@ -42,13 +43,15 @@ public class PlanCatalog implements SmartInitializingSingleton {
 	private final AtomicReference<Map<String, Plan>> plans = new AtomicReference<>(Map.of());
 
 	/**
-	 * Seeds and loads once before the application serves anything. This blocks on purpose: it is
-	 * startup, not a request path, and nothing may read limits before the copy exists (a failure
-	 * stops startup rather than giving everyone {@code free}).
+	 * Loads plans from MongoDB once before serving requests. If {@code app.plans} is
+	 * configured (e.g. in test profiles), missing entries are seeded; in production all
+	 * plans come from the {@code plans} collection.
 	 */
 	@Override
 	public void afterSingletonsInstantiated() {
-		Flux.fromIterable(this.seed.plans().entrySet())
+		Map<String, PlanProperties.Plan> seedPlans = (this.seed != null && this.seed.plans() != null)
+				? this.seed.plans() : Map.of();
+		Flux.fromIterable(seedPlans.entrySet())
 			.concatMap(entry -> this.mongo.insert(Plan.seed(entry.getKey(), entry.getValue(), this.clock.instant()))
 				.onErrorResume(DuplicateKeyException.class, _ -> Mono.empty()))
 			.then(reload())
@@ -57,7 +60,10 @@ public class PlanCatalog implements SmartInitializingSingleton {
 
 	/** Reads every plan into the in-memory copy. */
 	public Mono<Void> reload() {
-		return this.mongo.findAll(Plan.class).collectMap(Plan::code).doOnNext(this.plans::set).then();
+		return this.mongo.findAll(Plan.class).collectMap(Plan::code).doOnNext(loaded -> {
+			this.plans.set(loaded);
+			log.info("PlanCatalog loaded {} plan(s): {}", loaded.size(), loaded.keySet());
+		}).then();
 	}
 
 	@Scheduled(fixedDelay = 60_000, initialDelay = 60_000)
@@ -65,13 +71,43 @@ public class PlanCatalog implements SmartInitializingSingleton {
 		reload().subscribe(null, error -> log.warn("Could not reload plans: {}", error.toString()));
 	}
 
-	/** Limits of a plan; an unknown plan code gets the {@code free} limits. */
+	/** Limits of a plan; an unknown plan code gets the edition's free plan or default free limits. */
 	public PlanProperties.Plan limits(String planCode) {
-		Plan plan = this.plans.get().getOrDefault(planCode, this.plans.get().get("free"));
-		if (plan == null) {
-			throw new IllegalStateException("No plan '" + planCode + "' or 'free'");
+		Plan exact = (planCode != null) ? this.plans.get().get(planCode) : null;
+		if (exact != null) {
+			return exact.limits();
 		}
-		return plan.limits();
+		User.Edition edition = (planCode != null && planCode.startsWith("business")) ? User.Edition.BUSINESS
+				: User.Edition.PERSONAL;
+		return freePlan(edition).map(Plan::limits)
+			.orElse(edition == User.Edition.BUSINESS ? PlanProperties.Plan.DEFAULT_BUSINESS_FREE
+					: PlanProperties.Plan.DEFAULT_FREE);
+	}
+
+	/** The free plan for an edition, if configured in the database. */
+	public Optional<Plan> freePlan(User.Edition edition) {
+		return this.plans.get()
+			.values()
+			.stream()
+			.filter(p -> p.edition() == edition && !p.paid())
+			.sorted(Comparator.comparing(Plan::tier).thenComparing(Plan::code))
+			.findFirst();
+	}
+
+	/** The free plan code for an edition (defaults to {@code personal_free} / {@code business_free} if none in DB). */
+	public String freePlanCode(User.Edition edition) {
+		return freePlan(edition).map(Plan::code)
+			.orElse(edition == User.Edition.BUSINESS ? "business_free" : "personal_free");
+	}
+
+	/** Whether a plan code is a paid plan. */
+	public boolean isPaid(String planCode) {
+		return plan(planCode).map(Plan::paid).orElse(false);
+	}
+
+	/** Tier rank for upgrade/downgrade ordering. */
+	public int tier(String planCode) {
+		return plan(planCode).map(Plan::tier).orElse(0);
 	}
 
 	/** Device limit for a plan, or {@value PlanProperties#UNLIMITED}; an unknown plan code gets the {@code free} limit. */

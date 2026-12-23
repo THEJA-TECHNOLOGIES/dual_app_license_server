@@ -128,7 +128,7 @@ public class DailyStatsService {
 			});
 	}
 
-	static DailyStats.Edition edition(String edition, List<Document> users, List<Document> devices,
+	DailyStats.Edition edition(String edition, List<Document> users, List<Document> devices,
 			Map<String, Long> accounts) {
 		Map<String, Long> byStatus = new TreeMap<>();
 		Map<String, Long> byPlan = new TreeMap<>();
@@ -145,7 +145,7 @@ public class DailyStatsService {
 			total += count;
 			byStatus.merge(status, count, Long::sum);
 			byPlan.merge(plan, count, Long::sum);
-			if (User.Status.ACTIVE.name().equals(status) && !FREE_PLANS.contains(plan)) {
+			if (User.Status.ACTIVE.name().equals(status) && this.plans.isPaid(plan)) {
 				paying.merge(plan, count, Long::sum);
 			}
 		}

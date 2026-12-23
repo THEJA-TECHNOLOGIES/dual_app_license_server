@@ -5,6 +5,7 @@ import java.util.Locale;
 import java.util.Objects;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -17,6 +18,7 @@ import app.dual.dual_license_server.billing.dto.response.PublicPriceResponse;
 import app.dual.dual_license_server.billing.mapper.BillingMapper;
 
 /** Which price a plan has for a region and period: the newest active one, else the US one. */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class PriceService {
@@ -47,10 +49,15 @@ public class PriceService {
 	 */
 	public Mono<List<PublicPlanResponse>> publicPlans(String region) {
 		String wanted = region(region);
-		return active().map(prices -> this.catalog.all().stream().filter(Plan::active)
-			.map(plan -> this.mapper.toPublicPlan(plan, price(prices, plan.code(), wanted, BillingPeriod.MONTHLY),
-					price(prices, plan.code(), wanted, BillingPeriod.YEARLY)))
-			.toList());
+		return active().map(prices -> {
+			List<PublicPlanResponse> result = this.catalog.all().stream().filter(Plan::active)
+				.map(plan -> this.mapper.toPublicPlan(plan, price(prices, plan.code(), wanted, BillingPeriod.MONTHLY),
+						price(prices, plan.code(), wanted, BillingPeriod.YEARLY)))
+				.toList();
+			log.info("Public plans resolved: requestedRegion={}, resolvedRegion={}, count={}", region, wanted,
+					result.size());
+			return result;
+		});
 	}
 
 	private PublicPriceResponse price(List<PlanPrice> newestFirst,

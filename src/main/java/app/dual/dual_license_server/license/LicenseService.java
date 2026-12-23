@@ -14,6 +14,7 @@ import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.ECDSASigner;
+import lombok.extern.slf4j.Slf4j;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import org.springframework.stereotype.Service;
@@ -41,6 +42,7 @@ import app.dual.dual_license_server.user.UserService;
  * Issues license tokens the apps verify offline, and publishes the key that verifies them. Uses
  * the access-token signing key and {@code kid}; signing is CPU-only, so it runs inline.
  */
+@Slf4j
 @Service
 public class LicenseService {
 
@@ -100,6 +102,7 @@ public class LicenseService {
 	 * A Business member's license also carries {@code pol} (lock required, allowed types).
 	 */
 	public Mono<LicenseResponse> issue(String userId, String deviceId) {
+		log.info("Issuing license: userId={}, deviceId={}", userId, deviceId);
 		SignInBudget budget = SignInBudget.LICENSE;
 		return this.rateLimiter.check(budget.keyPrefix + deviceId, budget.perHour, SignInBudget.WINDOW)
 			.then(this.devices.isWeb(deviceId))

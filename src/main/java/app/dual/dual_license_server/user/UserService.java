@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Optional;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.reactive.TransactionalEventPublisher;
@@ -23,6 +24,7 @@ import app.dual.dual_license_server.user.event.UserSignedUpEvent;
 import app.dual.dual_license_server.user.mapper.UserMapper;
 
 /** Users and their sign-in identities: lookup, linking a new identity, explicit creation, profile. */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class UserService {
@@ -52,6 +54,7 @@ public class UserService {
 
 	/** {@code PATCH /v1/me}: saves the trimmed display name, or 400 if it breaks the name rules. */
 	public Mono<MeResponse> updateDisplayName(String userId, String displayName) {
+		log.info("Updating display name: userId={}", userId);
 		return Mono.fromCallable(() -> requireDisplayName(displayName))
 			.flatMap(name -> this.users.findById(userId).flatMap(user -> this.users.save(user.withDisplayName(name))))
 			.flatMap(this::toMe);

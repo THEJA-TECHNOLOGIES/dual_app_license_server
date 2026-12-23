@@ -28,7 +28,9 @@ import reactor.core.publisher.Mono;
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
 	@ExceptionHandler(ApiException.class)
-	Mono<ResponseEntity<ProblemDetail>> handleApiException(ApiException ex) {
+	Mono<ResponseEntity<ProblemDetail>> handleApiException(ApiException ex, ServerWebExchange exchange) {
+		log.warn("[API] ! {} {} -> {} {} ({})", exchange.getRequest().getMethod(), exchange.getRequest().getPath(),
+				ex.getCode().getStatus().value(), ex.getCode().getType(), ex.getMessage());
 		return Mono.just(ResponseEntity.status(ex.getCode().getStatus()).headers(ex.getHeaders()).body(ex.toProblemDetail()));
 	}
 
@@ -38,13 +40,13 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 	 * as those do instead of letting the catch-all turn them into a 500.
 	 */
 	@ExceptionHandler(AuthenticationException.class)
-	Mono<ResponseEntity<ProblemDetail>> handleAuthentication(AuthenticationException ex) {
-		return handleApiException(new ApiException(ErrorCode.UNAUTHORIZED));
+	Mono<ResponseEntity<ProblemDetail>> handleAuthentication(AuthenticationException ex, ServerWebExchange exchange) {
+		return handleApiException(new ApiException(ErrorCode.UNAUTHORIZED), exchange);
 	}
 
 	@ExceptionHandler(AccessDeniedException.class)
-	Mono<ResponseEntity<ProblemDetail>> handleAccessDenied(AccessDeniedException ex) {
-		return handleApiException(new ApiException(ErrorCode.FORBIDDEN));
+	Mono<ResponseEntity<ProblemDetail>> handleAccessDenied(AccessDeniedException ex, ServerWebExchange exchange) {
+		return handleApiException(new ApiException(ErrorCode.FORBIDDEN), exchange);
 	}
 
 	/** Unknown failures: logged with the stack trace, answered without the exception message. */

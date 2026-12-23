@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -62,6 +63,7 @@ import app.dual.dual_license_server.user.UserRepository;
  * Theja Admin search and user support: read views for every role; linked accounts, reveal and
  * the support actions for OWNER and SUPPORT. Every write is audited with its reason.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class AdminUserService {
@@ -190,6 +192,8 @@ public class AdminUserService {
 	/** {@code POST /admin/v1/users/{id}/complimentary-subscription} (OWNER only, reason required). */
 	public Mono<AdminUserDetailResponse> grantComplimentary(StaffPrincipal principal, String userId,
 			AdminComplimentaryRequest request) {
+		log.info("Admin granting complimentary subscription: userId={}, planCode={}, mode={}", userId,
+				request.planCode(), request.mode());
 		if (!PERSONAL_PAID_PLANS.contains(request.planCode())) {
 			return Mono.error(StaffAccess.badField("planCode", "must be plus or pro"));
 		}

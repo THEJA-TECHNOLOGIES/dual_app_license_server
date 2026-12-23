@@ -65,12 +65,6 @@ public class SubscriptionService {
 	/** Statuses Razorpay may still charge. */
 	static final Set<Status> LIVE = EnumSet.of(Status.CREATED, Status.ACTIVE, Status.PENDING, Status.HALTED);
 
-	private static final Map<String, Integer> RANK = Map.of("plus", 1, "pro", 2, "business-plus", 1, "business-pro", 2);
-
-	private static final String FREE = "free";
-
-	private static final String BUSINESS_FREE = "business-free";
-
 	/** RevenueCat statuses that give the plan. */
 	static final Set<Status> STORE_PAYING = EnumSet.of(Status.ACTIVE, Status.BILLING_ISSUE);
 
@@ -312,8 +306,8 @@ public class SubscriptionService {
 			.flatMap(sub -> this.prices.current(request.planCode(), sub.region(), request.period())
 				.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.NO_PRICE)))
 				.flatMap(price -> {
-					int from = RANK.getOrDefault(sub.planCode(), 0);
-					int to = RANK.getOrDefault(request.planCode(), 0);
+					int from = this.catalog.tier(sub.planCode());
+					int to = this.catalog.tier(request.planCode());
 					boolean upgrade = to > from
 							|| (to == from && request.period() == BillingPeriod.YEARLY && sub.period() == BillingPeriod.MONTHLY);
 					Map<String, Object> body = new HashMap<>();
@@ -437,7 +431,8 @@ public class SubscriptionService {
 					return userBackToFree(sub, notify);
 				}
 				return liveBusiness(sub.ownerId())
-					.flatMap(b -> this.business.applyPlan(paymentRecovered(b), BUSINESS_FREE, b.seats()))
+					.flatMap(b -> this.business.applyPlan(paymentRecovered(b),
+							this.catalog.freePlanCode(User.Edition.BUSINESS), b.seats()))
 					.doOnSuccess(b -> {
 						if (b != null && notify) {
 							email(BillingEmailEvent.Kind.BACK_TO_FREE, sub.id(), null, sub.planCode());
@@ -609,7 +604,7 @@ public class SubscriptionService {
 				String lookupKey = entitlement.path("lookup_key").asString("");
 				String plan = this.revenueCatProperties.entitlements().get(lookupKey);
 				log.info("RevenueCat entitlement candidate: userId={}, lookupKey={}, mappedPlan={}", userId, lookupKey, plan);
-				if (plan != null && (best == null || RANK.getOrDefault(plan, 0) > RANK.getOrDefault(best.planCode(), 0))) {
+				if (plan != null && (best == null || this.catalog.tier(plan) > this.catalog.tier(best.planCode()))) {
 					best = new StoreAccess(plan, item);
 				}
 			}
@@ -792,7 +787,8 @@ public class SubscriptionService {
 	record PlanChange(String before, String after) {
 
 		boolean endedOnFree() {
-			return FREE.equals(this.after) && !FREE.equals(this.before);
+			return !this.after.equals(this.before)
+					&& (this.after.endsWith("free") || this.after.equals("free"));
 		}
 
 	}
@@ -809,9 +805,10 @@ public class SubscriptionService {
 					Criteria.where("source").is(Subscription.Source.COMPLIMENTARY).and("status").is(Status.ACTIVE)));
 		Query personal = Query.query(Criteria.where("_id").is(userId).and("status").ne(User.Status.DELETED)
 			.and("edition").ne(User.Edition.BUSINESS));
+		String freeCode = this.catalog.freePlanCode(User.Edition.PERSONAL);
 		return this.mongo.find(paying, Subscription.class)
 			.map(Subscription::planCode)
-			.reduce(FREE, (best, code) -> (RANK.getOrDefault(code, 0) > RANK.getOrDefault(best, 0)) ? code : best)
+			.reduce(freeCode, (best, code) -> (this.catalog.tier(code) > this.catalog.tier(best)) ? code : best)
 			.flatMap(plan -> this.mongo.findAndModify(personal, new Update().set("planCode", plan),
 					FindAndModifyOptions.options().returnNew(false), User.class)
 				.map(before -> new PlanChange(before.planCode(), plan)));
@@ -995,7 +992,8 @@ public class SubscriptionService {
 		return liveBusiness(ownerId)
 			.flatMap(b -> this.mongo.findOne(paidBusiness, Subscription.class)
 				.flatMap(paid -> this.business.applyPlan(b, paid.planCode(), paid.seats()))
-				.switchIfEmpty(Mono.defer(() -> this.business.applyPlan(b, BUSINESS_FREE, b.seats()))))
+				.switchIfEmpty(Mono.defer(() -> this.business.applyPlan(b,
+						this.catalog.freePlanCode(User.Edition.BUSINESS), b.seats()))))
 			.then();
 	}
 

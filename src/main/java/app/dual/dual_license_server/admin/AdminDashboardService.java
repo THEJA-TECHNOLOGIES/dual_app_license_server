@@ -74,8 +74,8 @@ public class AdminDashboardService {
 				DailyStats.Businesses businesses = found.getT1().getT1().getT1().getT2();
 				long[] p = found.getT1().getT1().getT2();
 				long[] b = found.getT1().getT2();
-				DailyStats.Edition personal = DailyStatsService.edition(DailyStatsService.PERSONAL, users, devices, Map.of());
-				DailyStats.Edition business = DailyStatsService.edition(DailyStatsService.BUSINESS, users, devices, Map.of());
+				DailyStats.Edition personal = this.stats.edition(DailyStatsService.PERSONAL, users, devices, Map.of());
+				DailyStats.Edition business = this.stats.edition(DailyStatsService.BUSINESS, users, devices, Map.of());
 				return new AdminDashboardResponse(now,
 						new AdminDashboardResponse.Edition(notDeleted(personal), p[0], p[1], p[2], personal.devices(),
 								personal.payingUsersByPlan()),

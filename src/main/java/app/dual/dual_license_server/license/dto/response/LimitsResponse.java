@@ -6,5 +6,5 @@ import io.swagger.v3.oas.annotations.media.Schema;
 @Schema(name = "Limits", description = "What the plan allows. -1 means unlimited.")
 public record LimitsResponse(@Schema(example = "2") int linkedAccounts, @Schema(example = "1") int devices,
 		@Schema(example = "true") boolean desktop, @Schema(example = "true") boolean sync,
-		@Schema(example = "false") boolean loginSync) {
+		@Schema(example = "false") boolean loginSync, @Schema(example = "false") boolean appLock) {
 }

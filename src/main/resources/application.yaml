@@ -55,54 +55,6 @@ app:
   admin:
     # Local runs use plain http; application-test.yaml and application-prod.yaml set true.
     cookie-secure: false
-  # Limits per plan (also in licenses and /v1/me); -1 means unlimited. Only the seed: a plan
-  # missing from the plans collection is inserted at startup; after that the database wins.
-  plans:
-    free:
-      max-devices: 1
-      max-linked-accounts: 2
-      desktop: true
-      sync: true
-      login-sync: false
-    plus:
-      max-devices: -1
-      max-linked-accounts: 4
-      desktop: true
-      sync: true
-      login-sync: true
-    pro:
-      max-devices: -1
-      max-linked-accounts: -1
-      desktop: true
-      sync: true
-      login-sync: true
-    # Business plans: a member's plan is their Business's. Seats: included-seats (business-free)
-    # or the Business's own seats. max-linked-accounts does not apply (-1).
-    business-free:
-      max-devices: 1
-      max-linked-accounts: -1
-      desktop: true
-      sync: true
-      login-sync: false
-      max-workspaces: 2
-      max-linked-accounts-per-workspace: 5
-      included-seats: 2
-    business-plus:
-      max-devices: -1
-      max-linked-accounts: -1
-      desktop: true
-      sync: true
-      login-sync: false
-      max-workspaces: 4
-      max-linked-accounts-per-workspace: 10
-    business-pro:
-      max-devices: -1
-      max-linked-accounts: -1
-      desktop: true
-      sync: true
-      login-sync: false
-      max-workspaces: -1
-      max-linked-accounts-per-workspace: -1
   # Razorpay (desktop, web and every Business plan). The key id is not secret (Checkout gets it);
   # the key secret and webhook secret come only from APP_RAZORPAY_KEY_SECRET and
   # APP_RAZORPAY_WEBHOOK_SECRET. All three are required under prod and test.

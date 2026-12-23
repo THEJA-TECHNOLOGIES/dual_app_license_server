@@ -11,6 +11,6 @@ import app.dual.dual_license_server.billing.BillingPeriod;
 
 @Schema(name = "BusinessCheckout", description = "A Business plan and seats to buy; the price is per seat.")
 public record BusinessCheckoutRequest(
-		@Schema(example = "business-plus") @NotBlank @Pattern(regexp = "business-plus|business-pro", message = "must be business-plus or business-pro") String planCode,
+		@Schema(example = "business_premium") @NotBlank String planCode,
 		@NotNull BillingPeriod period, @Schema(example = "10") @Min(1) @Max(10000) int seats) {
 }

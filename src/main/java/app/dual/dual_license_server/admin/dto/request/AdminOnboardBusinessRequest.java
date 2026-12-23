@@ -22,7 +22,7 @@ public record AdminOnboardBusinessRequest(@Schema(example = "Acme Digital") @Not
 		@Schema(example = "owner@acme.example") @NotBlank @Email @Size(max = 254) String ownerEmail,
 		@NotBlank @Size(max = 80) String ownerName,
 		@Schema(description = "Whether the Owner uses Dual App (takes a seat); default true.") Boolean ownerUsesSeat,
-		@Schema(example = "business-plus") @NotBlank @Pattern(regexp = "business-(free|plus|pro)", message = "must be a Business plan") String planCode,
+		@Schema(example = "business_premium") @NotBlank String planCode,
 		@Min(0) Integer seats, @Valid Business.LimitOverrides limitOverrides,
 		@Schema(example = "Signed order form 2026-118") @NotBlank @Size(min = 5, max = 500) String reason) {
 
