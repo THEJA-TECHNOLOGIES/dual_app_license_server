@@ -90,7 +90,7 @@ public class EmailCodeService {
 		this.rateLimiter = rateLimiter;
 		this.clock = clock;
 		this.pepper = pepper(properties, environment);
-		this.logOtpCodes = !environment.acceptsProfiles(Profiles.of("prod"));
+		this.logOtpCodes = environment.acceptsProfiles(Profiles.of("local | test"));
 	}
 
 	/** Lower-cases and trims, so one mailbox always maps to one user. */

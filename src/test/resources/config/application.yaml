@@ -7,3 +7,47 @@ app:
     # No nightly job or startup snapshot in tests, and no reuse of live answers between requests.
     nightly-enabled: false
     cache-ttl: 0s
+  plans:
+    free:
+      max-devices: 1
+      max-linked-accounts: 2
+      desktop: true
+      sync: true
+      login-sync: false
+    plus:
+      max-devices: -1
+      max-linked-accounts: 4
+      desktop: true
+      sync: true
+      login-sync: true
+    pro:
+      max-devices: -1
+      max-linked-accounts: -1
+      desktop: true
+      sync: true
+      login-sync: true
+    business-free:
+      max-devices: 1
+      max-linked-accounts: -1
+      desktop: true
+      sync: true
+      login-sync: false
+      max-workspaces: 2
+      max-linked-accounts-per-workspace: 5
+      included-seats: 2
+    business-plus:
+      max-devices: -1
+      max-linked-accounts: -1
+      desktop: true
+      sync: true
+      login-sync: false
+      max-workspaces: 4
+      max-linked-accounts-per-workspace: 10
+    business-pro:
+      max-devices: -1
+      max-linked-accounts: -1
+      desktop: true
+      sync: true
+      login-sync: false
+      max-workspaces: -1
+      max-linked-accounts-per-workspace: -1

@@ -209,6 +209,10 @@ public class AdminBusinessService {
 	 * one transaction (their access time stays, so sync is not reset).
 	 */
 	public Mono<AdminBusinessDetailResponse> changePlan(StaffPrincipal principal, String id, AdminPlanRequest request) {
+		var plan = this.plans.plan(request.planCode()).orElse(null);
+		if (plan == null || plan.edition() != User.Edition.BUSINESS) {
+			return Mono.error(StaffAccess.badField("planCode", "must be a Business plan"));
+		}
 		return this.access.caller(principal, MONEY).flatMap(caller -> liveBusiness(id).flatMap(before -> this.business
 			.seats(before, this.clock.instant())
 			.flatMap(seats -> {
