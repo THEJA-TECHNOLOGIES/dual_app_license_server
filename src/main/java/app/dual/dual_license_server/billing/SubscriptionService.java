@@ -107,6 +107,9 @@ public class SubscriptionService {
 	/** {@code POST /v1/billing/razorpay/subscriptions}. */
 	public Mono<CheckoutResponse> personalCheckout(String userId, CheckoutRequest request) {
 		String region = PriceService.region(request.region());
+		if (!paidPlanOf(request.planCode(), User.Edition.PERSONAL)) {
+			return Mono.error(badField("planCode", "must be a paid Personal plan"));
+		}
 		return personalUser(userId).then(checkout(new Owner(OwnerType.USER, userId), request.planCode(), request.period(), region, 1,
 				Map.of("userId", userId, "planCode", request.planCode(), "period", request.period().name(), "region", region)));
 	}
@@ -141,6 +144,9 @@ public class SubscriptionService {
 
 	/** {@code POST /v1/business/billing/subscription}: OWNER or BILLING; seats at least those in use. */
 	public Mono<CheckoutResponse> businessCheckout(String userId, BusinessCheckoutRequest request) {
+		if (!paidPlanOf(request.planCode(), User.Edition.BUSINESS)) {
+			return Mono.error(badField("planCode", "must be a paid Business plan"));
+		}
 		return billingBusiness(userId).flatMap(b -> requireSeats(b, request.seats()).then(Mono.defer(() -> {
 			String region = PriceService.region(b.country());
 			return checkout(owner(b), request.planCode(), request.period(), region, request.seats(), Map.of("businessId", b.id(),
@@ -298,9 +304,9 @@ public class SubscriptionService {
 
 	/** {@code change}: an upgrade (higher plan, or monthly to yearly) now, a downgrade at cycle end. */
 	private Mono<SubscriptionResponse> change(Owner owner, ChangePlanRequest request) {
-		boolean businessPlan = request.planCode().startsWith("business-");
-		if (businessPlan != (owner.type() == OwnerType.BUSINESS)) {
-			return Mono.error(badField("planCode", (owner.type() == OwnerType.BUSINESS) ? "must be a Business plan" : "must be plus or pro"));
+		User.Edition edition = (owner.type() == OwnerType.BUSINESS) ? User.Edition.BUSINESS : User.Edition.PERSONAL;
+		if (!paidPlanOf(request.planCode(), edition)) {
+			return Mono.error(badField("planCode", (edition == User.Edition.BUSINESS) ? "must be a paid Business plan" : "must be a paid Personal plan"));
 		}
 		return subscribed(owner).switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.NO_SUBSCRIPTION)))
 			.flatMap(sub -> this.prices.current(request.planCode(), sub.region(), request.period())
@@ -1041,6 +1047,11 @@ public class SubscriptionService {
 
 	private static String nullIfBlank(String value) {
 		return value.isBlank() ? null : value;
+	}
+
+	/** Whether {@code planCode} is a paid plan of {@code edition} in the plan catalog. */
+	private boolean paidPlanOf(String planCode, User.Edition edition) {
+		return this.catalog.plan(planCode).filter(plan -> plan.paid() && plan.edition() == edition).isPresent();
 	}
 
 	private static ApiException badField(String field, String message) {

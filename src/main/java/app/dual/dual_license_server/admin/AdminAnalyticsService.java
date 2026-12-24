@@ -32,6 +32,7 @@ import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.admin.dto.response.AnalyticsResponse;
+import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.device.Device;
 import app.dual.dual_license_server.user.ProductEvent;
@@ -66,8 +67,11 @@ public class AdminAnalyticsService {
 
 	private final LiveCache<AnalyticsResponse> cache;
 
+	private final PlanCatalog plans;
+
 	AdminAnalyticsService(StaffAccess access, StaffAuditService audit, ReactiveMongoTemplate mongo, Clock clock,
-			AnalyticsProperties properties) {
+			AnalyticsProperties properties, PlanCatalog plans) {
+		this.plans = plans;
 		this.access = access;
 		this.audit = audit;
 		this.mongo = mongo;
@@ -447,7 +451,7 @@ public class AdminAnalyticsService {
 		return this.mongo.find(Query.query(cohort), User.class).collectList().flatMap(users -> {
 			List<String> ids = users.stream().map(User::id).toList();
 			long paying = users.stream()
-				.filter(u -> u.status() == User.Status.ACTIVE && !DailyStatsService.FREE_PLANS.contains(u.planCode()))
+				.filter(u -> u.status() == User.Status.ACTIVE && this.plans.isPaid(u.planCode()))
 				.count();
 			Mono<Long> added = distinctUsers("linked_accounts",
 					new Criteria().orOperator(Criteria.where("userId").in(ids), Criteria.where("addedBy").in(ids)), ids);

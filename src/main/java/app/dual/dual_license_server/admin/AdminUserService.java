@@ -7,7 +7,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.regex.Pattern;
 
 import lombok.RequiredArgsConstructor;
@@ -34,6 +33,7 @@ import app.dual.dual_license_server.admin.dto.response.SearchResponse;
 import app.dual.dual_license_server.admin.mapper.AdminBillingMapper;
 import app.dual.dual_license_server.admin.mapper.AdminMapper;
 import app.dual.dual_license_server.auth.SignInBudget;
+import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.billing.Subscription;
 import app.dual.dual_license_server.billing.SubscriptionService;
 import app.dual.dual_license_server.business.Business;
@@ -103,6 +103,8 @@ public class AdminUserService {
 	private final AdminBillingMapper billingMapper;
 
 	private final SubscriptionService subscriptions;
+
+	private final PlanCatalog plans;
 
 	private final Clock clock;
 
@@ -187,15 +189,14 @@ public class AdminUserService {
 						found.getT1().getT2().orElse(null), found.getT2().orElse(null))));
 	}
 
-	private static final Set<String> PERSONAL_PAID_PLANS = Set.of("plus", "pro");
-
 	/** {@code POST /admin/v1/users/{id}/complimentary-subscription} (OWNER only, reason required). */
 	public Mono<AdminUserDetailResponse> grantComplimentary(StaffPrincipal principal, String userId,
 			AdminComplimentaryRequest request) {
 		log.info("Admin granting complimentary subscription: userId={}, planCode={}, mode={}", userId,
 				request.planCode(), request.mode());
-		if (!PERSONAL_PAID_PLANS.contains(request.planCode())) {
-			return Mono.error(StaffAccess.badField("planCode", "must be plus or pro"));
+		var plan = this.plans.plan(request.planCode()).orElse(null);
+		if (plan == null || plan.edition() != User.Edition.PERSONAL || !plan.paid()) {
+			return Mono.error(StaffAccess.badField("planCode", "must be an active paid Personal plan"));
 		}
 		if (request.mode() == SubscriptionService.ComplimentaryMode.FIXED
 				&& (request.expiresAt() == null || !request.expiresAt().isAfter(this.clock.instant()))) {

@@ -133,7 +133,7 @@ public class UserService {
 				.id(Ids.newId())
 				.email(email)
 				.status(User.Status.ACTIVE)
-				.planCode(User.DEFAULT_PLAN)
+				.planCode(this.plans.freePlanCode(User.Edition.PERSONAL))
 				.displayName(displayName)
 				.edition(User.Edition.PERSONAL)
 				.createdAt(now)
