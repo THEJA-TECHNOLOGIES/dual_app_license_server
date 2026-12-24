@@ -3,8 +3,8 @@ package app.dual.dual_license_server.common;
 import java.util.Map;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
-import org.springframework.data.annotation.PersistenceCreator;
 
 /**
  * Per-plan limits ({@code app.plans.<code>.*}), keyed by plan code ({@code free},
@@ -22,18 +22,18 @@ public record PlanProperties(@DefaultValue Map<String, Plan> plans) {
 	 * for business-free, {@code includedSeats}; they are 0 (not used) for personal plans.
 	 */
 	public record Plan(int maxDevices, int maxLinkedAccounts, boolean desktop, boolean sync, boolean loginSync,
-			boolean appLock, int maxWorkspaces, int maxLinkedAccountsPerWorkspace, int includedSeats) {
+			Boolean appLock, int maxWorkspaces, int maxLinkedAccountsPerWorkspace, int includedSeats) {
 
-		@PersistenceCreator
-		public Plan(int maxDevices, int maxLinkedAccounts, boolean desktop, boolean sync, boolean loginSync,
-				Boolean appLock, int maxWorkspaces, int maxLinkedAccountsPerWorkspace, int includedSeats) {
-			this(maxDevices, maxLinkedAccounts, desktop, sync, loginSync, Boolean.TRUE.equals(appLock),
-					maxWorkspaces, maxLinkedAccountsPerWorkspace, includedSeats);
+		@ConstructorBinding
+		public Plan {
+			if (appLock == null) {
+				appLock = false;
+			}
 		}
 
 		public Plan(int maxDevices, int maxLinkedAccounts, boolean desktop, boolean sync, boolean loginSync,
 				int maxWorkspaces, int maxLinkedAccountsPerWorkspace, int includedSeats) {
-			this(maxDevices, maxLinkedAccounts, desktop, sync, loginSync, false, maxWorkspaces,
+			this(maxDevices, maxLinkedAccounts, desktop, sync, loginSync, Boolean.FALSE, maxWorkspaces,
 					maxLinkedAccountsPerWorkspace, includedSeats);
 		}
 
