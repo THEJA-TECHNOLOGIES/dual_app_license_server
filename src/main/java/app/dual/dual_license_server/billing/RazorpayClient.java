@@ -1,6 +1,8 @@
 package app.dual.dual_license_server.billing;
 
+import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.TimeoutException;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatusCode;
@@ -28,7 +30,10 @@ public class RazorpayClient {
 
 	private final WebClient web;
 
+	private final Duration responseTimeout;
+
 	public RazorpayClient(RazorpayProperties properties) {
+		this.responseTimeout = properties.responseTimeout();
 		this.web = WebClient.builder()
 			.baseUrl(properties.baseUrl())
 			.defaultHeaders(headers -> {
@@ -87,7 +92,8 @@ public class RazorpayClient {
 		return request.retrieve()
 			.onStatus(HttpStatusCode::isError, RazorpayClient::refusal)
 			.bodyToMono(JsonNode.class)
-			.onErrorMap(WebClientRequestException.class, error -> {
+			.timeout(this.responseTimeout)
+			.onErrorMap(error -> error instanceof WebClientRequestException || error instanceof TimeoutException, error -> {
 				log.warn("Razorpay unreachable: {}", error.getClass().getSimpleName());
 				return new ApiException(ErrorCode.PAYMENT_PROVIDER_ERROR, "The payment provider could not be reached.");
 			});

@@ -51,3 +51,47 @@ app:
       login-sync: false
       max-workspaces: -1
       max-linked-accounts-per-workspace: -1
+    # The production codes (<edition>_<name>), same limits as above; the billing tests use only these.
+    "[personal_free]":
+      max-devices: 1
+      max-linked-accounts: 2
+      desktop: true
+      sync: true
+      login-sync: false
+    "[personal_plus]":
+      max-devices: -1
+      max-linked-accounts: 4
+      desktop: true
+      sync: true
+      login-sync: true
+    "[personal_pro]":
+      max-devices: -1
+      max-linked-accounts: -1
+      desktop: true
+      sync: true
+      login-sync: true
+    "[business_free]":
+      max-devices: 1
+      max-linked-accounts: -1
+      desktop: true
+      sync: true
+      login-sync: false
+      max-workspaces: 2
+      max-linked-accounts-per-workspace: 5
+      included-seats: 2
+    "[business_plus]":
+      max-devices: -1
+      max-linked-accounts: -1
+      desktop: true
+      sync: true
+      login-sync: false
+      max-workspaces: 4
+      max-linked-accounts-per-workspace: 10
+    "[business_pro]":
+      max-devices: -1
+      max-linked-accounts: -1
+      desktop: true
+      sync: true
+      login-sync: false
+      max-workspaces: -1
+      max-linked-accounts-per-workspace: -1
