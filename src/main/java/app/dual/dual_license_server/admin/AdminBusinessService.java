@@ -209,11 +209,12 @@ public class AdminBusinessService {
 	 * one transaction (their access time stays, so sync is not reset).
 	 */
 	public Mono<AdminBusinessDetailResponse> changePlan(StaffPrincipal principal, String id, AdminPlanRequest request) {
-		var plan = this.plans.plan(request.planCode()).orElse(null);
-		if (plan == null || plan.edition() != User.Edition.BUSINESS) {
-			return Mono.error(StaffAccess.badField("planCode", "must be a Business plan"));
-		}
-		return this.access.caller(principal, MONEY).flatMap(caller -> liveBusiness(id).flatMap(before -> this.business
+		return this.access.caller(principal, MONEY).flatMap(caller -> {
+			var plan = this.plans.plan(request.planCode()).orElse(null);
+			if (plan == null || plan.edition() != User.Edition.BUSINESS) {
+				return Mono.error(StaffAccess.badField("planCode", "must be a Business plan"));
+			}
+			return liveBusiness(id).flatMap(before -> this.business
 			.seats(before, this.clock.instant())
 			.flatMap(seats -> {
 				int inUse = seats.used() + seats.invited();
@@ -228,7 +229,8 @@ public class AdminBusinessService {
 				return this.business.applyPlan(before, request.planCode(), request.seats())
 					.flatMap(saved -> record(caller, "business.plan-change", saved.id(), saved.name(), request.reason(), details)
 						.then(toDetail(saved)));
-			})));
+			}));
+		});
 	}
 
 	/**

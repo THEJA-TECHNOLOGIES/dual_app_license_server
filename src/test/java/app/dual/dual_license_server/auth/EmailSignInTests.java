@@ -316,7 +316,6 @@ class EmailSignInTests {
 	}
 
 	@Test
-	@org.junit.jupiter.api.Disabled("Temporary fire-and-forget OTP email workaround in EmailCodeService.send")
 	void failedCodeEmailIs503AndStoresNoCode() {
 		String email = randomEmail();
 		((CapturingEmailSender) this.emailSender).failFor(email);
