@@ -12,9 +12,14 @@ spring:
     host: ""
     port: 465
     properties:
-      mail.smtp.auth: true
-      mail.smtp.starttls.enable: false
-      mail.smtp.ssl.enable: true
+      mail:
+        smtp:
+          auth: true
+          starttls:
+              enable: false
+          ssl:
+            enable: true
+            trust: mail.theja.in
   data:
     mongodb:
       # Indexes are declared on the documents (@Indexed, @CompoundIndex, TTL, partial) and created
@@ -114,7 +119,7 @@ app:
   # Shared email values. from is required under prod (APP_MAIL_FROM); the links fill the
   # templates in src/main/resources/templates/ (APP_MAIL_LOGO_URL and so on).
   mail:
-    from: "no_reply@jollyjunction.in"
+    from: "noreply@mail.theja.in"
     logo-url: "https://dualapp.theja.in/logo.png"
     support-url: "https://dualapp.theja.in/support/"
     privacy-url: "https://dualapp.theja.in/privacy/"

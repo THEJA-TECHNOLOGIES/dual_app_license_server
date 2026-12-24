@@ -58,213 +58,221 @@ public class EmailCodeService {
 	/** Account deletion codes, kept apart from sign-in codes the same way. */
 	static final String DELETE = "delete:";
 
-	private static final SecureRandom RANDOM = new SecureRandom();
+    private static final SecureRandom RANDOM = new SecureRandom();
 
-	private final OtpCodeRepository codes;
+    private final OtpCodeRepository codes;
 
-	private final UserService users;
+    private final UserService users;
 
-	private final MembershipService memberships;
+    private final MembershipService memberships;
 
-	private final ReactiveMongoTemplate mongo;
+    private final ReactiveMongoTemplate mongo;
 
-	private final EmailSender emailSender;
+    private final EmailSender emailSender;
 
-	private final RateLimiter rateLimiter;
+    private final RateLimiter rateLimiter;
 
-	private final Clock clock;
+    private final Clock clock;
 
-	private final byte[] pepper;
+    private final byte[] pepper;
 
-	private final boolean logOtpCodes;
+    private final boolean logOtpCodes;
 
-	/** Hand-written (not {@code @RequiredArgsConstructor}) because the pepper is derived here. */
-	public EmailCodeService(OtpCodeRepository codes, UserService users, MembershipService memberships,
-			ReactiveMongoTemplate mongo, EmailSender emailSender, RateLimiter rateLimiter, AuthProperties properties,
-			Environment environment, Clock clock) {
-		this.codes = codes;
-		this.users = users;
-		this.memberships = memberships;
-		this.mongo = mongo;
-		this.emailSender = emailSender;
-		this.rateLimiter = rateLimiter;
-		this.clock = clock;
-		this.pepper = pepper(properties, environment);
-		this.logOtpCodes = environment.acceptsProfiles(Profiles.of("local | test"));
-	}
+    /**
+     * Hand-written (not {@code @RequiredArgsConstructor}) because the pepper is derived here.
+     */
+    public EmailCodeService(OtpCodeRepository codes, UserService users, MembershipService memberships,
+                            ReactiveMongoTemplate mongo, EmailSender emailSender, RateLimiter rateLimiter, AuthProperties properties,
+                            Environment environment, Clock clock) {
+        this.codes = codes;
+        this.users = users;
+        this.memberships = memberships;
+        this.mongo = mongo;
+        this.emailSender = emailSender;
+        this.rateLimiter = rateLimiter;
+        this.clock = clock;
+        this.pepper = pepper(properties, environment);
+        this.logOtpCodes = environment.acceptsProfiles(Profiles.of("local | test"));
+    }
 
-	/** Lower-cases and trims, so one mailbox always maps to one user. */
-	public static String normalize(String email) {
-		return email.trim().toLowerCase(Locale.ROOT);
-	}
+    /**
+     * Lower-cases and trims, so one mailbox always maps to one user.
+     */
+    public static String normalize(String email) {
+        return email.trim().toLowerCase(Locale.ROOT);
+    }
 
-	/**
-	 * Stores a new code for the email, replacing any earlier one, with the request's intent, and
-	 * sends it within the request: the 202 means the code was handed to the email sender. If
-	 * sending fails the code is deleted and the answer is 503 {@code /problems/email-unavailable},
-	 * so a failure is never silent. Limits run first (5 per
-	 * hour per email, 100 per hour per IP, loose for carrier NAT), so refused requests count too.
-	 * Then: {@code SIGN_IN} without a user is 404 {@code /problems/account-not-found},
-	 * {@code SIGN_UP} with a user is 409 {@code /problems/account-exists}; neither stores or sends a code.
-	 */
-	public Mono<Void> start(EmailStartRequest request, String clientIp) {
-		String normalized = normalize(request.email());
-		String emailKey = Hashes.sha256(normalized);
-		SignInIntent intent = request.intent();
-		boolean console = request.client() == SignInClient.CONSOLE;
-		Mono<Void> sendCode = Mono.defer(() -> {
-			String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
-			OtpCode otp = new OtpCode(emailKey, hmac(normalized, code), 0, this.clock.instant().plus(CODE_TTL), intent);
-			return this.codes.save(otp).then(send(normalized, code, emailKey));
-		});
-		Mono<Void> limits = this.rateLimiter.check("code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
-			.then(this.rateLimiter.check("code-email:" + emailKey, 5, Duration.ofHours(1)));
-		if (console) {
-			// Console: only Owner, Admin and Billing members (or people invited as one) get a code;
-			// everyone else gets the same 403.
-			Mono<Void> allowed = (intent == SignInIntent.SIGN_UP) ? this.memberships.consoleJoinCheck(normalized, null)
-					: this.memberships.consoleCheck(normalized);
-			return limits.then(allowed).then(sendCode);
-		}
-		return limits.then(this.users.emailExists(normalized))
-			.flatMap(found -> {
-				if (intent == SignInIntent.SIGN_IN && !found) {
-					return Mono.error(new ApiException(ErrorCode.ACCOUNT_NOT_FOUND));
-				}
-				if (intent == SignInIntent.SIGN_UP && found) {
-					// A removed Business member who was invited again joins with the same account.
-					return this.memberships.canRejoin(normalized)
-						.flatMap(rejoin -> rejoin ? sendCode : Mono.error(new ApiException(ErrorCode.ACCOUNT_EXISTS)));
-				}
-				return sendCode;
-			});
-	}
+    private static byte[] pepper(AuthProperties properties, Environment environment) {
+        if (StringUtils.hasText(properties.codePepper())) {
+            return properties.codePepper().getBytes(StandardCharsets.UTF_8);
+        }
+        if (environment.acceptsProfiles(Profiles.of("prod | test"))) {
+            throw new IllegalStateException("APP_AUTH_CODE_PEPPER is required under profiles 'prod' and 'test'");
+        }
+        log.warn("No app.auth.code-pepper set: using a random one. Codes sent before a restart will not work.");
+        byte[] random = new byte[32];
+        RANDOM.nextBytes(random);
+        return random;
+    }
 
-	/**
-	 * Checks {@code code} for {@code email}. On success the code is deleted and the normalized
-	 * email is returned with the intent the code was requested with. Errors: 401 {@code /problems/invalid-code} (wrong, unknown or already
-	 * used), 401 {@code /problems/code-expired}, 429 {@code /problems/too-many-attempts} (the
-	 * code is deleted after 5 wrong attempts). {@code beforeUse} gets the intent of a matching code
-	 * before it is deleted; if it throws, that is the error and the code stays usable.
-	 */
-	public Mono<VerifiedEmail> verify(String email, String code, Consumer<SignInIntent> beforeUse) {
-		return verify("", email, code, beforeUse);
-	}
+    /**
+     * Stores a new code for the email, replacing any earlier one, with the request's intent, and
+     * sends it within the request: the 202 means the code was handed to the email sender. If
+     * sending fails the code is deleted and the answer is 503 {@code /problems/email-unavailable},
+     * so a failure is never silent. Limits run first (5 per
+     * hour per email, 100 per hour per IP, loose for carrier NAT), so refused requests count too.
+     * Then: {@code SIGN_IN} without a user is 404 {@code /problems/account-not-found},
+     * {@code SIGN_UP} with a user is 409 {@code /problems/account-exists}; neither stores or sends a code.
+     */
+    public Mono<Void> start(EmailStartRequest request, String clientIp) {
+        String normalized = normalize(request.email());
+        String emailKey = Hashes.sha256(normalized);
+        SignInIntent intent = request.intent();
+        boolean console = request.client() == SignInClient.CONSOLE;
+        Mono<Void> sendCode = Mono.defer(() -> {
+            String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
+            OtpCode otp = new OtpCode(emailKey, hmac(normalized, code), 0, this.clock.instant().plus(CODE_TTL), intent);
+            return this.codes.save(otp).then(send(normalized, code, emailKey));
+        });
+        Mono<Void> limits = this.rateLimiter.check("code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
+                .then(this.rateLimiter.check("code-email:" + emailKey, 5, Duration.ofHours(1)));
+        if (console) {
+            // Console: only Owner, Admin and Billing members (or people invited as one) get a code;
+            // everyone else gets the same 403.
+            Mono<Void> allowed = (intent == SignInIntent.SIGN_UP) ? this.memberships.consoleJoinCheck(normalized, null)
+                    : this.memberships.consoleCheck(normalized);
+            return limits.then(allowed).then(sendCode);
+        }
+        return limits.then(this.users.emailExists(normalized))
+                .flatMap(found -> {
+                    if (intent == SignInIntent.SIGN_IN && !found) {
+                        return Mono.error(new ApiException(ErrorCode.ACCOUNT_NOT_FOUND));
+                    }
+                    if (intent == SignInIntent.SIGN_UP && found) {
+                        // A removed Business member who was invited again joins with the same account.
+                        return this.memberships.canRejoin(normalized)
+                                .flatMap(rejoin -> rejoin ? sendCode : Mono.error(new ApiException(ErrorCode.ACCOUNT_EXISTS)));
+                    }
+                    return sendCode;
+                });
+    }
 
-	/**
-	 * Theja Admin staff: sends a code (same limits, storage, pepper and email as users, under
-	 * {@link #STAFF}) only when {@code eligible} is true; always completes empty, so the answer
-	 * never shows who is staff. A failed send is only logged, for the same reason.
-	 */
-	public Mono<Void> startStaff(String email, String clientIp, Mono<Boolean> eligible) {
-		String normalized = normalize(email);
-		String emailKey = Hashes.sha256(STAFF + normalized);
-		return this.rateLimiter.check("staff-code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
-			.then(this.rateLimiter.check("staff-code-email:" + emailKey, 5, Duration.ofHours(1)))
-			.then(eligible)
-			.filter(Boolean::booleanValue)
-			.flatMap(_ -> {
-				String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
-				OtpCode otp = new OtpCode(emailKey, hmac(STAFF + normalized, code), 0, this.clock.instant().plus(CODE_TTL),
-						SignInIntent.SIGN_IN);
-				return this.codes.save(otp).then(send(normalized, code, emailKey)).onErrorResume(
-						error -> ApiException.is(error, ErrorCode.EMAIL_UNAVAILABLE), _ -> Mono.empty());
-			});
-	}
+    /**
+     * Checks {@code code} for {@code email}. On success the code is deleted and the normalized
+     * email is returned with the intent the code was requested with. Errors: 401 {@code /problems/invalid-code} (wrong, unknown or already
+     * used), 401 {@code /problems/code-expired}, 429 {@code /problems/too-many-attempts} (the
+     * code is deleted after 5 wrong attempts). {@code beforeUse} gets the intent of a matching code
+     * before it is deleted; if it throws, that is the error and the code stays usable.
+     */
+    public Mono<VerifiedEmail> verify(String email, String code, Consumer<SignInIntent> beforeUse) {
+        return verify("", email, code, beforeUse);
+    }
 
-	/**
-	 * Account deletion: sends a code for the signed-in user's email under {@link #DELETE} (same
-	 * lifetime, tries and limits as sign-in codes); a failed send is 503
-	 * {@code /problems/email-unavailable}.
-	 */
-	public Mono<Void> startDeletion(String email, String clientIp) {
-		String normalized = normalize(email);
-		String emailKey = Hashes.sha256(DELETE + normalized);
-		return this.rateLimiter.check("delete-code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
-			.then(this.rateLimiter.check("delete-code-email:" + emailKey, 5, Duration.ofHours(1)))
-			.then(Mono.defer(() -> {
-				String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
-				OtpCode otp = new OtpCode(emailKey, hmac(DELETE + normalized, code), 0, this.clock.instant().plus(CODE_TTL),
-						SignInIntent.SIGN_IN);
-				return this.codes.save(otp).then(send(normalized, code, emailKey));
-			}));
-	}
+    /**
+     * Theja Admin staff: sends a code (same limits, storage, pepper and email as users, under
+     * {@link #STAFF}) only when {@code eligible} is true; always completes empty, so the answer
+     * never shows who is staff. A failed send is only logged, for the same reason.
+     */
+    public Mono<Void> startStaff(String email, String clientIp, Mono<Boolean> eligible) {
+        String normalized = normalize(email);
+        String emailKey = Hashes.sha256(STAFF + normalized);
+        return this.rateLimiter.check("staff-code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
+                .then(this.rateLimiter.check("staff-code-email:" + emailKey, 5, Duration.ofHours(1)))
+                .then(eligible)
+                .filter(Boolean::booleanValue)
+                .flatMap(_ -> {
+                    String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
+                    OtpCode otp = new OtpCode(emailKey, hmac(STAFF + normalized, code), 0, this.clock.instant().plus(CODE_TTL),
+                            SignInIntent.SIGN_IN);
+                    return this.codes.save(otp).then(send(normalized, code, emailKey)).onErrorResume(
+                            error -> ApiException.is(error, ErrorCode.EMAIL_UNAVAILABLE), _ -> Mono.empty());
+                });
+    }
 
-	/** Checks an account deletion code like {@link #verify}. */
-	public Mono<Void> verifyDeletion(String email, String code) {
-		return verify(DELETE, email, code, _ -> {
-		}).then();
-	}
+    /**
+     * Account deletion: sends a code for the signed-in user's email under {@link #DELETE} (same
+     * lifetime, tries and limits as sign-in codes); a failed send is 503
+     * {@code /problems/email-unavailable}.
+     */
+    public Mono<Void> startDeletion(String email, String clientIp) {
+        String normalized = normalize(email);
+        String emailKey = Hashes.sha256(DELETE + normalized);
+        return this.rateLimiter.check("delete-code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
+                .then(this.rateLimiter.check("delete-code-email:" + emailKey, 5, Duration.ofHours(1)))
+                .then(Mono.defer(() -> {
+                    String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
+                    OtpCode otp = new OtpCode(emailKey, hmac(DELETE + normalized, code), 0, this.clock.instant().plus(CODE_TTL),
+                            SignInIntent.SIGN_IN);
+                    return this.codes.save(otp).then(send(normalized, code, emailKey));
+                }));
+    }
 
-	/** Checks a staff code like {@link #verify}; returns the normalized email. */
-	public Mono<String> verifyStaff(String email, String code) {
-		return verify(STAFF, email, code, _ -> {
-		}).map(VerifiedEmail::email);
-	}
+    /**
+     * Checks an account deletion code like {@link #verify}.
+     */
+    public Mono<Void> verifyDeletion(String email, String code) {
+        return verify(DELETE, email, code, _ -> {
+        }).then();
+    }
 
-	private Mono<VerifiedEmail> verify(String purpose, String email, String code, Consumer<SignInIntent> beforeUse) {
-		String normalized = normalize(email);
-		String emailKey = Hashes.sha256(purpose + normalized);
-		Instant now = this.clock.instant();
-		return this.codes.findById(emailKey).switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_CODE))).flatMap(otp -> {
-			if (!otp.expiresAt().isAfter(now)) {
-				return this.codes.deleteById(emailKey).then(Mono.error(new ApiException(ErrorCode.CODE_EXPIRED)));
-			}
-			if (otp.attempts() >= MAX_WRONG_ATTEMPTS) {
-				return this.codes.deleteById(emailKey).then(Mono.error(new ApiException(ErrorCode.TOO_MANY_ATTEMPTS)));
-			}
-			String presented = hmac(purpose + normalized, code);
-			if (MessageDigest.isEqual(presented.getBytes(StandardCharsets.US_ASCII),
-					otp.codeHash().getBytes(StandardCharsets.US_ASCII))) {
-				beforeUse.accept(otp.intentOrSignIn());
-				// Delete only this exact code: if two requests race, only one signs in.
-				Query exact = Query.query(Criteria.where("_id").is(emailKey).and("codeHash").is(otp.codeHash()));
-				return this.mongo.findAndRemove(exact, OtpCode.class)
-					.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_CODE)))
-					.thenReturn(new VerifiedEmail(normalized, otp.intentOrSignIn()));
-			}
-			Query sameCode = Query.query(Criteria.where("_id").is(emailKey).and("codeHash").is(otp.codeHash()));
-			return this.mongo.updateFirst(sameCode, new Update().inc("attempts", 1), OtpCode.class)
-				.then(Mono.error(new ApiException(ErrorCode.INVALID_CODE)));
-		});
-	}
+    /**
+     * Checks a staff code like {@link #verify}; returns the normalized email.
+     */
+    public Mono<String> verifyStaff(String email, String code) {
+        return verify(STAFF, email, code, _ -> {
+        }).map(VerifiedEmail::email);
+    }
 
-	String hmac(String normalizedEmail, String code) {
-		try {
-			Mac mac = Mac.getInstance("HmacSHA256");
-			mac.init(new SecretKeySpec(this.pepper, "HmacSHA256"));
-			byte[] digest = mac.doFinal((normalizedEmail + "\n" + code).getBytes(StandardCharsets.UTF_8));
-			return Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
-		}
-		catch (GeneralSecurityException ex) {
-			throw new IllegalStateException("HmacSHA256 is always available", ex);
-		}
-	}
+    private Mono<VerifiedEmail> verify(String purpose, String email, String code, Consumer<SignInIntent> beforeUse) {
+        String normalized = normalize(email);
+        String emailKey = Hashes.sha256(purpose + normalized);
+        Instant now = this.clock.instant();
+        return this.codes.findById(emailKey).switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_CODE))).flatMap(otp -> {
+            if (!otp.expiresAt().isAfter(now)) {
+                return this.codes.deleteById(emailKey).then(Mono.error(new ApiException(ErrorCode.CODE_EXPIRED)));
+            }
+            if (otp.attempts() >= MAX_WRONG_ATTEMPTS) {
+                return this.codes.deleteById(emailKey).then(Mono.error(new ApiException(ErrorCode.TOO_MANY_ATTEMPTS)));
+            }
+            String presented = hmac(purpose + normalized, code);
+            if (MessageDigest.isEqual(presented.getBytes(StandardCharsets.US_ASCII),
+                    otp.codeHash().getBytes(StandardCharsets.US_ASCII))) {
+                beforeUse.accept(otp.intentOrSignIn());
+                // Delete only this exact code: if two requests race, only one signs in.
+                Query exact = Query.query(Criteria.where("_id").is(emailKey).and("codeHash").is(otp.codeHash()));
+                return this.mongo.findAndRemove(exact, OtpCode.class)
+                        .switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_CODE)))
+                        .thenReturn(new VerifiedEmail(normalized, otp.intentOrSignIn()));
+            }
+            Query sameCode = Query.query(Criteria.where("_id").is(emailKey).and("codeHash").is(otp.codeHash()));
+            return this.mongo.updateFirst(sameCode, new Update().inc("attempts", 1), OtpCode.class)
+                    .then(Mono.error(new ApiException(ErrorCode.INVALID_CODE)));
+        });
+    }
 
-	private static byte[] pepper(AuthProperties properties, Environment environment) {
-		if (StringUtils.hasText(properties.codePepper())) {
-			return properties.codePepper().getBytes(StandardCharsets.UTF_8);
-		}
-		if (environment.acceptsProfiles(Profiles.of("prod | test"))) {
-			throw new IllegalStateException("APP_AUTH_CODE_PEPPER is required under profiles 'prod' and 'test'");
-		}
-		log.warn("No app.auth.code-pepper set: using a random one. Codes sent before a restart will not work.");
-		byte[] random = new byte[32];
-		RANDOM.nextBytes(random);
-		return random;
-	}
+    String hmac(String normalizedEmail, String code) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(this.pepper, "HmacSHA256"));
+            byte[] digest = mac.doFinal((normalizedEmail + "\n" + code).getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+        } catch (GeneralSecurityException ex) {
+            throw new IllegalStateException("HmacSHA256 is always available", ex);
+        }
+    }
 
-	private Mono<Void> send(String email, String code, String emailKey) {
-		if (this.logOtpCodes) {
-			log.info("[OTP] (local/test) email={}, code={}", email, code);
-		}
-		return this.emailSender.sendSignInCode(email, code)
-			.onErrorResume(error -> {
+    private Mono<Void> send(String email, String code, String emailKey) {
+        if (this.logOtpCodes) {
+            log.info("[OTP] (local/test) email={}, code={}", email, code);
+        }
+        return
+        this.emailSender.sendSignInCode(email, code)
+                .onErrorResume(error -> {
 				// Never log the code or the address in prod; the error type is enough to investigate.
-				log.warn("Sign-in code email failed: {}", error.getClass().getName());
-				return this.codes.deleteById(emailKey).onErrorComplete()
-					.then(Mono.error(new ApiException(ErrorCode.EMAIL_UNAVAILABLE)));
+				log.warn("Sign-in code email failed: {}", error.getClass().getName(), error);
+                return this.codes.deleteById(emailKey).onErrorComplete()
+                .then(Mono.error(new ApiException(ErrorCode.EMAIL_UNAVAILABLE)));
 			});
-	}
+    }
 
 }
