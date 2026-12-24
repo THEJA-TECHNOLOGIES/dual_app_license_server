@@ -73,7 +73,7 @@ public class PlanCatalog implements SmartInitializingSingleton {
 
 	/** Limits of a plan; an unknown plan code gets the edition's free plan or default free limits. */
 	public PlanProperties.Plan limits(String planCode) {
-		Plan exact = (planCode != null) ? this.plans.get().get(planCode) : null;
+		Plan exact = find(planCode);
 		if (exact != null) {
 			return exact.limits();
 		}
@@ -121,7 +121,28 @@ public class PlanCatalog implements SmartInitializingSingleton {
 
 	/** The stored plan, if any. */
 	public Optional<Plan> plan(String code) {
-		return Optional.ofNullable(this.plans.get().get(code));
+		return Optional.ofNullable(find(code));
+	}
+
+	/**
+	 * Codes used before plans were renamed to {@code <edition>_<name>}. Users, Businesses and
+	 * subscriptions stored with one of these still get the renamed plan.
+	 */
+	private static final Map<String, String> LEGACY_CODES = Map.of("free", "personal_free", "plus", "personal_plus", "pro",
+			"personal_pro", "business-free", "business_free", "business-plus", "business_plus", "business-pro", "business_pro");
+
+	/** The plan with this code, else the renamed plan for an old code, else null. */
+	private Plan find(String code) {
+		if (code == null) {
+			return null;
+		}
+		Map<String, Plan> loaded = this.plans.get();
+		Plan exact = loaded.get(code);
+		if (exact != null) {
+			return exact;
+		}
+		String renamed = LEGACY_CODES.get(code);
+		return (renamed != null) ? loaded.get(renamed) : null;
 	}
 
 	/** Every plan, Personal first, then by code. */
