@@ -1,6 +1,7 @@
 package app.dual.dual_license_server.admin;
 
 import static app.dual.dual_license_server.billing.BillingTestSupport.periodEnd;
+import static app.dual.dual_license_server.billing.BillingTestSupport.priceId;
 import static app.dual.dual_license_server.billing.BillingTestSupport.until;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -230,6 +231,58 @@ class ComplimentaryTests extends BillingTestBase {
 		assertThat(business(businessId).planCode()).isEqualTo("business_pro");
 		assertThat(business(businessId).seats()).isEqualTo(12);
 		assertThat(planOf(member)).isEqualTo("business_pro");
+	}
+
+	/** A Business's ACTIVE {@code business_plus} from Razorpay; returns its external id. */
+	String paidPlus(String businessId, int seats) {
+		String paid = "sub_" + Ids.newId();
+		this.mongo.insert(Subscription.builder().id(Ids.newId()).ownerType(OwnerType.BUSINESS).ownerId(businessId)
+			.source(Subscription.Source.RAZORPAY).externalId(paid).planCode("business_plus")
+			.razorpayPlanId(priceId("business_plus", "IN", BillingPeriod.MONTHLY)).period(BillingPeriod.MONTHLY)
+			.seats(seats).status(Status.ACTIVE).currentPeriodEnd(inDays(30)).createdAt(CLOCK.instant()).build()).block();
+		return paid;
+	}
+
+	@Test
+	void aPaymentNeverLowersABusinessBelowItsGrant() {
+		AppUser member = businessOwner();
+		String businessId = user(member).businessId();
+		String paid = paidPlus(businessId, 5);
+		post(businessUri(businessId), this.owner, grant("business_pro", "LIFETIME", Map.of("seats", 12))).expectStatus().isOk();
+		event("subscription.halted", paid, Map.of());
+		event("subscription.charged", paid, until(inDays(30)));
+		assertThat(subscription(paid).status()).isEqualTo(Status.ACTIVE);
+		event("subscription.updated", paid,
+				Map.of("plan_id", priceId("business_plus", "IN", BillingPeriod.MONTHLY), "quantity", 7));
+		assertThat(subscription(paid).seats()).isEqualTo(7);
+		assertThat(business(businessId).status()).isEqualTo(Business.Status.ACTIVE);
+		assertThat(business(businessId).planCode()).isEqualTo("business_pro");
+		assertThat(business(businessId).seats()).isEqualTo(12);
+		assertThat(planOf(member)).isEqualTo("business_pro");
+
+		// The same plan from both: the seats paid for count, even when the grant ends later.
+		post(businessUri(businessId), this.owner,
+				grant("business_plus", "FIXED", Map.of("seats", 5, "expiresAt", inDays(90).toString()))).expectStatus().isOk();
+		event("subscription.updated", paid,
+				Map.of("plan_id", priceId("business_plus", "IN", BillingPeriod.MONTHLY), "quantity", 10));
+		assertThat(business(businessId).planCode()).isEqualTo("business_plus");
+		assertThat(business(businessId).seats()).isEqualTo(10);
+	}
+
+	@Test
+	void theHaltedEmailIsSentOnlyWhenNoOtherPlanIsHeld() {
+		AppUser holder = businessOwner();
+		String granted = user(holder).businessId();
+		String paid = paidPlus(granted, 5);
+		post(businessUri(granted), this.owner, grant("business_pro", "LIFETIME", Map.of())).expectStatus().isOk();
+		event("subscription.halted", paid, Map.of());
+
+		AppUser other = businessOwner();
+		String restricted = user(other).businessId();
+		event("subscription.halted", paidPlus(restricted, 5), Map.of());
+		assertThat(business(restricted).status()).isEqualTo(Business.Status.RESTRICTED);
+		emailed(other.email(), "payment-failed", 1);
+		notEmailed(holder.email(), "payment-failed");
 	}
 
 	@Test

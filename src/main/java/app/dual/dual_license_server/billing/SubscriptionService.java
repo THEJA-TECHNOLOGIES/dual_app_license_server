@@ -392,14 +392,12 @@ public class SubscriptionService {
 								.then());
 	}
 
-	/** The subscription's plan on its owner; a GRACE or RESTRICTED Business is ACTIVE again. */
+	/** The best plan the subscription's owner holds, on the owner; a GRACE or RESTRICTED Business is ACTIVE again. */
 	private Mono<Void> applyPlan(Subscription sub) {
 		if (sub.ownerType() == OwnerType.USER) {
 			return applyUserPlan(sub.ownerId()).then();
 		}
-		return liveBusiness(sub.ownerId())
-			.flatMap(b -> this.business.applyPlan(paymentRecovered(b), sub.planCode(), sub.seats()))
-			.then();
+		return liveBusiness(sub.ownerId()).flatMap(this::applyHeldPlan).then();
 	}
 
 	/** PENDING (Razorpay retries): a Personal user keeps the plan; an ACTIVE Business becomes GRACE (no effect on members). */
@@ -414,7 +412,7 @@ public class SubscriptionService {
 	/**
 	 * HALTED (retries exhausted): a Personal user goes back to free; a Business becomes RESTRICTED
 	 * and its members get business-free limits, keeping its plan and seats for when payment resumes,
-	 * unless another subscription still gives it a plan.
+	 * unless another subscription still gives it a plan (then no email either).
 	 */
 	Mono<Void> halted(Subscription sub, Instant nextChargeAt) {
 		if (sub.ownerType() == OwnerType.USER) {
@@ -425,10 +423,10 @@ public class SubscriptionService {
 		return setStatus(sub, Status.HALTED)
 			.then(liveBusiness(sub.ownerId()).flatMap(this::applyHeldPlan).hasElement())
 			.filter(held -> !held)
-			.flatMap(_ -> this.mongo.updateFirst(restrictable, new Update().set("status", Business.Status.RESTRICTED), Business.class))
-			.flatMap(result -> (result.getModifiedCount() > 0)
-					? this.business.setMembersPlan(sub.ownerId(), BusinessService.RESTRICTED_PLAN) : Mono.empty())
-			.doOnSuccess(_ -> paymentFailed(sub, nextChargeAt, true));
+			.flatMap(_ -> this.mongo.updateFirst(restrictable, new Update().set("status", Business.Status.RESTRICTED), Business.class)
+				.flatMap(result -> (result.getModifiedCount() > 0)
+						? this.business.setMembersPlan(sub.ownerId(), BusinessService.RESTRICTED_PLAN) : Mono.<Void>empty())
+				.doOnSuccess(_ -> paymentFailed(sub, nextChargeAt, true)));
 	}
 
 	/** CANCELLED or COMPLETED: the plan ends now when the paid period is over, else the hourly job ends it. */
@@ -487,7 +485,7 @@ public class SubscriptionService {
 				if (periodEnd != null) {
 					update.set("currentPeriodEnd", periodEnd);
 				}
-				Mono<Void> apply = SUBSCRIBED.contains(sub.status()) ? applyPlanExact(after) : Mono.empty();
+				Mono<Void> apply = SUBSCRIBED.contains(sub.status()) ? applyPlan(after) : Mono.empty();
 				return this.mongo.updateFirst(byId(sub.id()), update, Subscription.class)
 					.then(apply)
 					.doOnSuccess(_ -> {
@@ -496,14 +494,6 @@ public class SubscriptionService {
 						}
 					});
 			});
-	}
-
-	/** Like {@link #applyPlan}, but a Business takes exactly the subscription's seats (a decrease at cycle end). */
-	private Mono<Void> applyPlanExact(Subscription sub) {
-		if (sub.ownerType() == OwnerType.USER) {
-			return applyPlan(sub);
-		}
-		return liveBusiness(sub.ownerId()).flatMap(b -> this.business.applyPlan(b, sub.planCode(), sub.seats())).then();
 	}
 
 	/** Stores a charge once; a new one sends the receipt. */
@@ -1022,7 +1012,8 @@ public class SubscriptionService {
 
 	/**
 	 * The subscription that gives a Business its plan: the highest of an ACTIVE or PENDING Razorpay
-	 * one and an ACTIVE complimentary one; empty when there is none.
+	 * one and an ACTIVE complimentary one, and the one with more seats when both give the same
+	 * tier; empty when there is none.
 	 */
 	private Mono<Subscription> payingBusiness(String businessId) {
 		Query paying = ofOwner(new Owner(OwnerType.BUSINESS, businessId)).addCriteria(new Criteria().orOperator(
@@ -1030,7 +1021,10 @@ public class SubscriptionService {
 				Criteria.where("source").is(Subscription.Source.COMPLIMENTARY).and("status").is(Status.ACTIVE)))
 			.with(Sort.by(Sort.Direction.DESC, "currentPeriodEnd"));
 		return this.mongo.find(paying, Subscription.class)
-			.reduce((best, sub) -> (this.catalog.tier(sub.planCode()) > this.catalog.tier(best.planCode())) ? sub : best);
+			.reduce((best, sub) -> {
+				int higher = Integer.compare(this.catalog.tier(sub.planCode()), this.catalog.tier(best.planCode()));
+				return (higher > 0 || (higher == 0 && sub.seats() > best.seats())) ? sub : best;
+			});
 	}
 
 	/** Gives a Business the best plan it still holds (a PENDING one keeps it in GRACE); empty when there is none. */
