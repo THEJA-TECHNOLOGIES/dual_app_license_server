@@ -96,6 +96,10 @@ class StatsTests extends BusinessTestBase {
 		Session owner = ownerOf("business-pro", 10);
 		Session plain = member(owner, null);
 		Query rows = Query.query(Criteria.where("userId").in(owner.userId(), plain.userId()));
+		// Rows are written after the sign-up answers: wait for both, or a late one lands after the remove.
+		for (int i = 0; i < 50 && this.mongo.count(rows, UserActivityDay.class).block() < 2; i++) {
+			Thread.sleep(100);
+		}
 		this.mongo.remove(rows, UserActivityDay.class).block();
 		LocalDate utcDate = LocalDate.now(ZoneOffset.UTC);
 		CLOCK.fixed = utcDate.atTime(20, 0).toInstant(ZoneOffset.UTC);

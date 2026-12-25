@@ -89,7 +89,7 @@ class AdminSignInTests extends AdminTestBase {
 		Staff invited = this.staff.insert(Staff.builder().id(Ids.newId()).email(staffEmail())
 			.name("New Staff").role(StaffRole.VIEWER).status(Staff.Status.INVITED).createdAt(Instant.now()).build()).block();
 		String body = emailStep(invited.email());
-		assertThat((String) JsonPath.read(body, "$.next")).isEqualTo("ENROLL");
+		assertThat((String) JsonPath.read(body, "$.next")).isEqualTo("CHOOSE");
 		String secret = JsonPath.read(body, "$.secret");
 		assertThat((String) JsonPath.read(body, "$.otpauthUri")).startsWith("otpauth://totp/").contains("secret=" + secret);
 		totpStep(JsonPath.read(body, "$.pendingToken"), nextCode(secret)).expectStatus().isOk().expectBody()
@@ -141,7 +141,7 @@ class AdminSignInTests extends AdminTestBase {
 	@Test
 	void theBootstrapOwnerIsCreatedOnlyWhileThereIsNoOwner() {
 		this.mongo.remove(new Query(), Staff.class).block();
-		assertThat((String) JsonPath.read(emailStep("boss@theja.in"), "$.next")).isEqualTo("ENROLL");
+		assertThat((String) JsonPath.read(emailStep("boss@theja.in"), "$.next")).isEqualTo("CHOOSE");
 		Staff boss = this.staff.findByEmail("boss@theja.in").block();
 		assertThat(boss.role()).isEqualTo(StaffRole.OWNER);
 		assertThat(boss.status()).isEqualTo(Staff.Status.INVITED);

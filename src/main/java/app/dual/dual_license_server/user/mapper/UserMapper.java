@@ -14,6 +14,7 @@ public interface UserMapper {
 
 	@Mapping(target = "id", source = "user.id")
 	@Mapping(target = "console2fa", expression = "java(business == null ? null : Boolean.TRUE.equals(user.consoleTotpEnabled()))")
+	@Mapping(target = "appLock", expression = "java(Boolean.TRUE.equals(limits.appLock()))")
 	MeResponse toMe(User user, Plan limits, BusinessSummaryResponse business);
 
 }

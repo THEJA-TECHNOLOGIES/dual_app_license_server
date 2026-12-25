@@ -8,16 +8,19 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.billing.dto.request.BusinessCheckoutRequest;
 import app.dual.dual_license_server.billing.dto.request.ChangePlanRequest;
+import app.dual.dual_license_server.billing.dto.request.RefundRequestRequest;
 import app.dual.dual_license_server.billing.dto.request.SeatsRequest;
 import app.dual.dual_license_server.billing.dto.request.VerifyPaymentRequest;
 import app.dual.dual_license_server.billing.dto.response.BusinessBillingResponse;
@@ -35,7 +38,9 @@ public class BusinessBillingController {
 
 	private final SubscriptionService subscriptions;
 
-	@Operation(summary = "Get Business billing", description = "Plan, seats, subscription and the latest payments. OWNER, BILLING.")
+	private final RefundService refunds;
+
+	@Operation(summary = "Get Business billing", description = "Plan, seats, subscription, the latest payments with their invoice links, billing email and GSTIN (read-only here), and Razorpay's page to update the payment method. OWNER, BILLING.")
 	@ApiResponse(responseCode = "200", description = "Business billing.")
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required` (allowed: OWNER, BILLING).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
@@ -67,6 +72,7 @@ public class BusinessBillingController {
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required` (allowed: OWNER, BILLING).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "404", description = "`/problems/no-subscription`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/subscription-not-active`: this subscription was halted, cancelled or has ended.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "502", description = "`/problems/payment-provider-error` with Razorpay's description.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)
 	@PostMapping("/verify")
@@ -114,6 +120,22 @@ public class BusinessBillingController {
 	@PostMapping("/cancel")
 	Mono<BusinessBillingResponse> cancelBusinessSubscription(@AuthenticationPrincipal CurrentPrincipal principal) {
 		return this.subscriptions.businessCancel(principal.userId());
+	}
+
+	@Operation(summary = "Ask for a refund", description = "Emails Theja support, who decide; nothing is refunded by this call. OWNER, BILLING; at most 5 per day per Business. Audited `refund.request`.")
+	@ApiResponse(responseCode = "202", description = "Sent to support.")
+	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required` (allowed: OWNER, BILLING).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/payment-not-found`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "503", description = "`/problems/email-unavailable`: no support address is set.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@PostMapping("/refund-request")
+	@ResponseStatus(HttpStatus.ACCEPTED)
+	Mono<Void> requestBusinessRefund(@AuthenticationPrincipal CurrentPrincipal principal,
+			@Valid @RequestBody RefundRequestRequest body) {
+		return this.refunds.request(principal.userId(), body);
 	}
 
 }

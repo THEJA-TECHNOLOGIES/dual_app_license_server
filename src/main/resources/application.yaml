@@ -60,6 +60,8 @@ app:
   admin:
     # Local runs use plain http; application-test.yaml and application-prod.yaml set true.
     cookie-secure: false
+    # true: every staff member must set up an authenticator app at sign-in; false: they choose.
+    require-totp: false
   # Razorpay (desktop, web and every Business plan). The key id is not secret (Checkout gets it);
   # the key secret and webhook secret come only from APP_RAZORPAY_KEY_SECRET and
   # APP_RAZORPAY_WEBHOOK_SECRET. All three are required under prod and test.
@@ -79,10 +81,8 @@ app:
     allow-sandbox: false
     base-url: https://api.revenuecat.com
     entitlements:
-      "[Plus]": plus
-      "[Pro]": pro
-      "[personal_plus]": plus
-      "[personal_pro]": pro
+      "[Plus]": personal_plus
+      "[Pro]": personal_pro
   # POST /dev/businesses (temporary Business onboarding). Off by default; local runs turn it on
   # with APP_DEV_TOOLS_ENABLED=true in the run configuration. Never true under prod.
   dev-tools:

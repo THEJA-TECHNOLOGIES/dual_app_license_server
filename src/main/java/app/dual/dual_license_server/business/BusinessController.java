@@ -53,7 +53,7 @@ public class BusinessController {
 
 	private final BusinessService business;
 
-	@Operation(summary = "Get the Business", description = "Any member: profile, plan, limits (overrides applied), seats, status and the caller's role.")
+	@Operation(summary = "Get the Business", description = "Any member: profile, plan, limits, seats, status and the caller's role.")
 	@ApiResponse(responseCode = "200", description = "The Business.")
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required` (not a member), `/problems/business-suspended` or `/problems/member-suspended`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
@@ -262,7 +262,7 @@ public class BusinessController {
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "404", description = "`/problems/workspace-not-found`: a `workspaceRoles` workspace is not a non-archived one of this Business.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "409", description = "`/problems/not-enough-seats` (with `freeSeats` and `needed`), or `/problems/invalid-workspace-member` (`workspaceRoles` for a Billing invite).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/not-enough-seats` (with `freeSeats` and `needed`), or `/problems/invalid-workspace-member` (`workspaceRoles` for a Billing invite), or `/problems/plan-limit-locked` (`workspaceRoles` in a locked workspace).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)
 	@PostMapping("/invites")
 	Mono<InviteResultsResponse> inviteMembers(@AuthenticationPrincipal CurrentPrincipal principal,

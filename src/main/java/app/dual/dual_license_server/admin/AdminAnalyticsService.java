@@ -32,6 +32,8 @@ import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.admin.dto.response.AnalyticsResponse;
+import app.dual.dual_license_server.billing.PlanCatalog;
+import app.dual.dual_license_server.billing.Subscription;
 import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.device.Device;
 import app.dual.dual_license_server.user.ProductEvent;
@@ -42,7 +44,8 @@ import app.dual.dual_license_server.user.UserActivityDay;
  * {@code GET /admin/v1/analytics/{tab}}: live numbers aggregated from stored rows (reused for
  * {@code app.analytics.cache-ttl}) and day totals from {@code daily_stats}. Days are IST; the
  * range is {@code from} to {@code to} inclusive, at most 400 days, default the last 30. Filters
- * that a figure can't use are listed in {@code ignoredFilters}. Billing figures are null.
+ * that a figure can't use are listed in {@code ignoredFilters}. Billing figures are
+ * for OWNER and FINANCE; other roles get null.
  */
 @Service
 public class AdminAnalyticsService {
@@ -66,8 +69,14 @@ public class AdminAnalyticsService {
 
 	private final LiveCache<AnalyticsResponse> cache;
 
+	private final PlanCatalog plans;
+
+	private final RevenueService revenue;
+
 	AdminAnalyticsService(StaffAccess access, StaffAuditService audit, ReactiveMongoTemplate mongo, Clock clock,
-			AnalyticsProperties properties) {
+			AnalyticsProperties properties, PlanCatalog plans, RevenueService revenue) {
+		this.revenue = revenue;
+		this.plans = plans;
 		this.access = access;
 		this.audit = audit;
 		this.mongo = mongo;
@@ -190,18 +199,18 @@ public class AdminAnalyticsService {
 				new LinkedHashMap<>());
 	}
 
-	/** Every role (SUPPORT would get no money figures; they are all null until billing). */
+	/** Every role; money figures are null for SUPPORT and VIEWER. */
 	public Mono<AnalyticsResponse> tab(StaffPrincipal principal, String tab, LocalDate from, LocalDate to, String groupBy,
 			User.Edition edition, String plan, Device.Platform platform) {
 		return Mono.fromCallable(() -> query(tab, from, to, groupBy, edition, plan, platform))
-			.flatMap(q -> this.access.caller(principal, StaffRole.values()).then(answer(q)));
+			.flatMap(q -> this.access.caller(principal, StaffRole.values()).flatMap(caller -> answer(q, AdminBillingService.money(caller))));
 	}
 
 	/** {@code GET /admin/v1/analytics/export} (OWNER): the tab as CSV ({@code section,period,key,value}); audited. */
 	public Mono<String> export(StaffPrincipal principal, String tab, LocalDate from, LocalDate to, String groupBy,
 			User.Edition edition, String plan, Device.Platform platform) {
 		return Mono.fromCallable(() -> query(tab, from, to, groupBy, edition, plan, platform))
-			.flatMap(q -> this.access.caller(principal, StaffRole.OWNER).flatMap(caller -> answer(q).flatMap(found -> {
+			.flatMap(q -> this.access.caller(principal, StaffRole.OWNER).flatMap(caller -> answer(q, true).flatMap(found -> {
 				Map<String, Object> details = new LinkedHashMap<>();
 				details.put("from", found.from().toString());
 				details.put("to", found.to().toString());
@@ -244,20 +253,20 @@ public class AdminAnalyticsService {
 		return text.matches("[A-Za-z0-9 ._:+-]*") ? text : "\"" + text.replace("\"", "\"\"") + "\"";
 	}
 
-	private Mono<AnalyticsResponse> answer(Q q) {
+	private Mono<AnalyticsResponse> answer(Q q, boolean money) {
 		String key = String.join("|", q.tab(), q.from().toString(), q.to().toString(), q.groupBy().name(), String.valueOf(q.edition()),
-				String.valueOf(q.plan()), String.valueOf(q.platform()));
+				String.valueOf(q.plan()), String.valueOf(q.platform()), String.valueOf(money));
 		return this.cache.get(key, () -> {
 			Map<String, Object> metrics = new LinkedHashMap<>();
 			Map<String, List<Map<String, Object>>> series = new LinkedHashMap<>();
 			Mono<Void> work = switch (q.tab()) {
-				case "overview" -> overview(q, metrics);
+				case "overview" -> overview(q, money, metrics);
 				case "growth" -> growth(q, series);
 				case "engagement" -> engagement(q, metrics, series);
 				case "devices" -> devices(q, series);
 				case "linked-accounts" -> linkedAccounts(q, metrics, series);
-				case "businesses" -> businesses(q, metrics, series);
-				case "revenue" -> revenue(q, metrics);
+				case "businesses" -> businesses(q, money, metrics, series);
+				case "revenue" -> revenue(q, money, metrics, series);
 				case "funnel" -> funnel(q, metrics, series);
 				default -> retention(q, series);
 			};
@@ -268,7 +277,7 @@ public class AdminAnalyticsService {
 
 	// --- tabs
 
-	private Mono<Void> overview(Q q, Map<String, Object> metrics) {
+	private Mono<Void> overview(Q q, boolean money, Map<String, Object> metrics) {
 		q.ignore("platform", "totalUsers", "newUsers", "payingUsers", "conversionToPaid");
 		q.ignore("plan", "dau", "wau", "mau", "stickiness");
 		Criteria newUsers = Criteria.where("createdAt").gte(q.start()).lt(q.end()).andOperator(q.edition("edition"), q.plan("planCode"));
@@ -294,7 +303,10 @@ public class AdminAnalyticsService {
 				metrics.put("conversionToPaid", (latest == null) ? null : ratio(paying, total));
 				metrics.put("mrr", null);
 			})
-			.then();
+			.then(money ? this.revenue.mrr(ownerType(q), q.plan()).doOnNext(mrr -> {
+				q.ignore("platform", "mrr");
+				metrics.put("mrr", mrr);
+			}).then() : Mono.empty());
 	}
 
 	private Mono<Void> growth(Q q, Map<String, List<Map<String, Object>>> series) {
@@ -410,7 +422,7 @@ public class AdminAnalyticsService {
 			.then();
 	}
 
-	private Mono<Void> businesses(Q q, Map<String, Object> metrics, Map<String, List<Map<String, Object>>> series) {
+	private Mono<Void> businesses(Q q, boolean money, Map<String, Object> metrics, Map<String, List<Map<String, Object>>> series) {
 		q.ignore("edition", "byStatus", "seats", "workspacesPerBusiness");
 		q.ignore("plan", "byStatus", "seats", "workspacesPerBusiness");
 		q.ignore("platform", "byStatus", "seats", "workspacesPerBusiness");
@@ -426,18 +438,38 @@ public class AdminAnalyticsService {
 				row.put("value", ratio(s.businesses().workspaces(), businesses));
 				return row;
 			}));
-		}).then();
+		})
+			.then(money ? this.revenue.mrr(Subscription.OwnerType.BUSINESS, q.plan())
+				.zipWhen(_ -> this.revenue.overdue())
+				.doOnNext(found -> {
+					q.ignore("edition", "overdueInvoices", "businessMrr");
+					q.ignore("plan", "overdueInvoices");
+					q.ignore("platform", "overdueInvoices", "businessMrr");
+					metrics.put("businessMrr", found.getT1());
+					metrics.put("overdueInvoices", found.getT2());
+				}).then() : Mono.empty());
 	}
 
-	private Mono<Void> revenue(Q q, Map<String, Object> metrics) {
+	private Mono<Void> revenue(Q q, boolean money, Map<String, Object> metrics, Map<String, List<Map<String, Object>>> series) {
 		List<String> all = List.of("mrr", "revenue", "arpu", "churnedMrr", "renewals", "failedRenewals", "refunds",
 				"conversionByPaymentSource");
 		all.forEach(name -> metrics.put(name, null));
 		String[] figures = all.toArray(String[]::new);
+		q.ignore("platform", figures);
+		if (money) {
+			q.ignore("edition", "failedRenewals", "conversionByPaymentSource");
+			q.ignore("plan", "failedRenewals", "conversionByPaymentSource");
+			return this.revenue.revenue(q, ownerType(q), metrics, series);
+		}
 		q.ignore("edition", figures);
 		q.ignore("plan", figures);
-		q.ignore("platform", figures);
 		return Mono.empty();
+	}
+
+	/** Who pays in the edition asked for; null without the filter. */
+	private static Subscription.OwnerType ownerType(Q q) {
+		return (q.edition() == null) ? null
+				: (q.edition() == User.Edition.BUSINESS) ? Subscription.OwnerType.BUSINESS : Subscription.OwnerType.USER;
 	}
 
 	/** Users who signed up in the range, through the steps; each step counted among them, percent of the first. */
@@ -447,7 +479,7 @@ public class AdminAnalyticsService {
 		return this.mongo.find(Query.query(cohort), User.class).collectList().flatMap(users -> {
 			List<String> ids = users.stream().map(User::id).toList();
 			long paying = users.stream()
-				.filter(u -> u.status() == User.Status.ACTIVE && !DailyStatsService.FREE_PLANS.contains(u.planCode()))
+				.filter(u -> u.status() == User.Status.ACTIVE && this.plans.isPaid(u.planCode()))
 				.count();
 			Mono<Long> added = distinctUsers("linked_accounts",
 					new Criteria().orOperator(Criteria.where("userId").in(ids), Criteria.where("addedBy").in(ids)), ids);

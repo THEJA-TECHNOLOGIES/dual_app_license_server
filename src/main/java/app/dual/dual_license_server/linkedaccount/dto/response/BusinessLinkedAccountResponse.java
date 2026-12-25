@@ -20,7 +20,8 @@ public record BusinessLinkedAccountResponse(@Schema(example = "0f8b1c2d-3e4f-4a5
 		@Schema(example = "1") long version,
 		@Schema(example = "2026-12-17T10:00:00Z") Instant createdAt,
 		@Schema(example = "2026-12-17T10:00:00Z") Instant updatedAt,
-		@Schema(description = "Devices with this login set up in Dual App.", example = "2") long devicesUsing) {
+		@Schema(description = "Devices with this login set up in Dual App.", example = "2") long devicesUsing,
+		@Schema(description = "Over the plan's limit, or in a locked workspace: it can be viewed and deleted, but not changed.", example = "false") boolean locked) {
 
 	@Override
 	public String toString() {

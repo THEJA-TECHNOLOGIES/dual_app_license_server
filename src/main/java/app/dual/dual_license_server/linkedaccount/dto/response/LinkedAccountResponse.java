@@ -20,7 +20,8 @@ public record LinkedAccountResponse(
 		@Schema(example = "2026-12-17T10:00:00Z", nullable = true) Instant createdAt,
 		@Schema(example = "2026-12-17T10:00:00Z", nullable = true) Instant updatedAt,
 		@Schema(description = "Set when deleted.", example = "2026-12-18T09:00:00Z", nullable = true) Instant deletedAt,
-		@Schema(description = "Business members only: the item's workspace (absent for Personal users).", nullable = true) @JsonInclude(JsonInclude.Include.NON_NULL) String workspaceId) {
+		@Schema(description = "Business members only: the item's workspace (absent for Personal users).", nullable = true) @JsonInclude(JsonInclude.Include.NON_NULL) String workspaceId,
+		@Schema(description = "Business members only: over the plan's limit when sent (absent for Personal users and tombstones). `lockedLinkedAccountIds` of the latest sync wins.", nullable = true) @JsonInclude(JsonInclude.Include.NON_NULL) Boolean locked) {
 
 	@Override
 	public String toString() {

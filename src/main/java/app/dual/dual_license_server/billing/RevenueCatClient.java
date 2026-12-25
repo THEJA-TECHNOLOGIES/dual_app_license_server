@@ -1,6 +1,7 @@
 package app.dual.dual_license_server.billing;
 
 import java.util.List;
+import java.util.concurrent.TimeoutException;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
@@ -58,6 +59,7 @@ public class RevenueCatClient {
 			.retrieve()
 			.onStatus(HttpStatusCode::isError, response -> response.createException().map(error -> (Throwable) error))
 			.bodyToMono(JsonNode.class)
+			.timeout(this.properties.responseTimeout())
 			.map(found -> {
 				List<JsonNode> items = found.path("items").valueStream().toList();
 				log.info("RevenueCat GET subscriptions response: customerId={}, itemCount={}", customerId, items.size());
@@ -72,7 +74,7 @@ public class RevenueCatClient {
 						error.getStatusCode().value(), error.getResponseBodyAsString());
 				return Mono.error(new ApiException(ErrorCode.PAYMENT_PROVIDER_ERROR, "The store billing service refused the request."));
 			})
-			.onErrorMap(WebClientRequestException.class, error -> {
+			.onErrorMap(error -> error instanceof WebClientRequestException || error instanceof TimeoutException, error -> {
 				log.warn("RevenueCat unreachable: customerId={}, error={}", customerId, error.getMessage());
 				return new ApiException(ErrorCode.PAYMENT_PROVIDER_ERROR, "The store billing service could not be reached.");
 			});

@@ -31,30 +31,32 @@ public class AdminDashboardService {
 
 	private final SiteHealthService siteHealth;
 
+	private final RevenueService revenue;
+
 	private final ReactiveMongoTemplate mongo;
 
 	private final Clock clock;
 
 	private final LiveCache<AdminDashboardResponse> cache;
 
-	AdminDashboardService(StaffAccess access, DailyStatsService stats, SiteHealthService siteHealth, ReactiveMongoTemplate mongo,
-			Clock clock, AnalyticsProperties properties) {
+	AdminDashboardService(StaffAccess access, DailyStatsService stats, SiteHealthService siteHealth, RevenueService revenue,
+			ReactiveMongoTemplate mongo, Clock clock, AnalyticsProperties properties) {
 		this.access = access;
 		this.stats = stats;
 		this.siteHealth = siteHealth;
+		this.revenue = revenue;
 		this.mongo = mongo;
 		this.clock = clock;
 		this.cache = new LiveCache<>(properties.cacheTtl());
 	}
 
-	/** Every role; {@code money} only for OWNER and FINANCE, and null inside until billing. */
+	/** Every role; {@code money} only for OWNER and FINANCE. */
 	public Mono<AdminDashboardResponse> dashboard(StaffPrincipal principal) {
 		return this.access.caller(principal, StaffRole.values())
 			.flatMap(caller -> this.cache.get("dashboard", this::compute)
-				.map(found -> (caller.role() == StaffRole.OWNER || caller.role() == StaffRole.FINANCE)
-						? new AdminDashboardResponse(found.generatedAt(), found.personal(), found.business(), found.latestProblems(),
-								new AdminDashboardResponse.Money(null, null, null, null, null))
-						: found));
+				.map(found -> AdminBillingService.money(caller) ? found
+						: new AdminDashboardResponse(found.generatedAt(), found.personal(), found.business(), found.latestProblems(),
+								null)));
 	}
 
 	private Mono<AdminDashboardResponse> compute() {
@@ -67,7 +69,7 @@ public class AdminDashboardService {
 			.zipWhen(_ -> this.stats.businesses(now))
 			.zipWhen(_ -> counts(Criteria.where("edition").ne(User.Edition.BUSINESS), today, todayStart, weekStart))
 			.zipWhen(_ -> counts(Criteria.where("edition").is(User.Edition.BUSINESS), today, todayStart, weekStart))
-			.zipWhen(_ -> problems(now, today))
+			.zipWhen(_ -> problems(now, today).zipWhen(_ -> money()))
 			.map(found -> {
 				List<Document> users = found.getT1().getT1().getT1().getT1().getT1();
 				List<Document> devices = found.getT1().getT1().getT1().getT1().getT2();
@@ -81,8 +83,16 @@ public class AdminDashboardService {
 								personal.payingUsersByPlan()),
 						new AdminDashboardResponse.BusinessEdition(notDeleted(business), b[0], b[1], b[2], business.devices(),
 								business.payingUsersByPlan(), businesses.byStatus(), businesses.seatsBought(), businesses.seatsUsed()),
-						found.getT2(), null);
+						found.getT2().getT1(), found.getT2().getT2());
 			});
+	}
+
+	/** Failed renewals of the last 30 IST days; {@code churnedMrr} and {@code latestPayments} are not filled. */
+	private Mono<AdminDashboardResponse.Money> money() {
+		return this.revenue.mrr(null, null)
+			.zipWhen(_ -> this.revenue.failedRenewals(30))
+			.zipWhen(_ -> this.revenue.overdue())
+			.map(found -> new AdminDashboardResponse.Money(found.getT1().getT1(), null, found.getT1().getT2(), found.getT2(), null));
 	}
 
 	private static long notDeleted(DailyStats.Edition edition) {

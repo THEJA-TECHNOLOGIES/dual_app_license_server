@@ -16,13 +16,13 @@ import app.dual.dual_license_server.linkedaccount.dto.response.SyncWorkspaceResp
 @Mapper
 public interface LinkedAccountMapper {
 
-	/** A live item with its identifier decrypted, or a tombstone ({@code id, version, deletedAt}). */
-	default LinkedAccountResponse toResponse(LinkedAccount account, @Context DataCipher cipher) {
-		return (account.deletedAt() != null) ? toTombstone(account) : toLive(account, cipher);
+	/** A live item with its identifier decrypted, or a tombstone ({@code id, version, deletedAt}); {@code locked} is null for Personal. */
+	default LinkedAccountResponse toResponse(LinkedAccount account, Boolean locked, @Context DataCipher cipher) {
+		return (account.deletedAt() != null) ? toTombstone(account) : toLive(account, locked, cipher);
 	}
 
-	@Mapping(target = "identifier", source = "identifierEnc", qualifiedByName = "decrypt")
-	LinkedAccountResponse toLive(LinkedAccount account, @Context DataCipher cipher);
+	@Mapping(target = "identifier", source = "account.identifierEnc", qualifiedByName = "decrypt")
+	LinkedAccountResponse toLive(LinkedAccount account, Boolean locked, @Context DataCipher cipher);
 
 	@BeanMapping(ignoreByDefault = true)
 	@Mapping(target = "id", source = "id")
@@ -34,12 +34,12 @@ public interface LinkedAccountMapper {
 	@Mapping(target = "id", source = "account.id")
 	@Mapping(target = "color", source = "account.color")
 	BusinessLinkedAccountResponse toBusiness(LinkedAccount account, String workspaceName, String addedByName, long devicesUsing,
-			@Context DataCipher cipher);
+			boolean locked, @Context DataCipher cipher);
 
 	@Mapping(target = "id", source = "workspace.id")
 	@Mapping(target = "name", source = "workspace.name")
 	@Mapping(target = "color", source = "workspace.color")
-	SyncWorkspaceResponse toSyncWorkspace(Workspace workspace, String myRole, long linkedAccountCount);
+	SyncWorkspaceResponse toSyncWorkspace(Workspace workspace, String myRole, long linkedAccountCount, boolean locked);
 
 	@Named("decrypt")
 	default String decrypt(String identifierEnc, @Context DataCipher cipher) {

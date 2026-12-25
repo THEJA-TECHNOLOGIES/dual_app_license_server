@@ -133,17 +133,18 @@ public class RevenueCatWebhookService {
 	public Mono<Void> retryFailed() {
 		Query failed = Query.query(Criteria.where("source").is(Subscription.Source.REVENUECAT).and("error").ne(null)
 			.and("processedAt").isNull().and("receivedAt").gte(this.clock.instant().minus(Duration.ofDays(3))));
-		return this.mongo.find(failed, BillingEvent.class)
-			.concatMap(stored -> {
-				Query byId = Query.query(Criteria.where("_id").is(stored.id()));
-				log.info("RevenueCat webhook retrying failed event: id={}, type={}", stored.id(), stored.type());
-				return process(stored.id(), stored.type(), parse(stored.payload().getBytes(StandardCharsets.UTF_8)).path("event"))
-					.then(this.mongo.updateFirst(byId, new Update().set("processedAt", this.clock.instant()).unset("error"),
-							BillingEvent.class))
-					.onErrorResume(error -> {
-						log.error("RevenueCat event {} ({}) failed again: {}", stored.id(), stored.type(), error.getMessage(), error);
-						return this.mongo.updateFirst(byId, new Update().set("error", describe(error)), BillingEvent.class);
-					});
+		return this.mongo.find(failed, BillingEvent.class).concatMap(this::retry).then();
+	}
+
+	/** Processes a stored event again; never fails (the result is saved on the event). */
+	public Mono<Void> retry(BillingEvent stored) {
+		Query byId = Query.query(Criteria.where("_id").is(stored.id()));
+		log.info("RevenueCat webhook retrying failed event: id={}, type={}", stored.id(), stored.type());
+		return process(stored.id(), stored.type(), parse(stored.payload().getBytes(StandardCharsets.UTF_8)).path("event"))
+			.then(this.mongo.updateFirst(byId, new Update().set("processedAt", this.clock.instant()).unset("error"), BillingEvent.class))
+			.onErrorResume(error -> {
+				log.error("RevenueCat event {} ({}) failed again: {}", stored.id(), stored.type(), error.getMessage(), error);
+				return this.mongo.updateFirst(byId, new Update().set("error", describe(error)), BillingEvent.class);
 			})
 			.then();
 	}

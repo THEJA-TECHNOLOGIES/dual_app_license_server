@@ -65,6 +65,8 @@ public class LinkedAccountController {
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "404", description = "`/problems/linked-account-not-found`: unknown, deleted or not in a workspace the caller can use.",
 			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/plan-limit-locked`: the linked account is locked.",
+			content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@PutMapping("/{id}/device")
 	@ResponseStatus(HttpStatus.NO_CONTENT)
 	Mono<Void> markLinkedAccountDevice(@AuthenticationPrincipal CurrentPrincipal principal,

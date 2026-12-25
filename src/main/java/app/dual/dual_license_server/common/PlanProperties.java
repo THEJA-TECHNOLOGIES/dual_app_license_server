@@ -37,9 +37,8 @@ public record PlanProperties(@DefaultValue Map<String, Plan> plans) {
 					maxLinkedAccountsPerWorkspace, includedSeats);
 		}
 
-		public static final Plan DEFAULT_FREE = new Plan(1, 2, true, true, false, false, 0, 0, 0);
-
-		public static final Plan DEFAULT_BUSINESS_FREE = new Plan(1, -1, true, true, false, false, 2, 5, 2);
+		/** Nothing allowed: used only while the database has no plan to apply, until an admin creates it. */
+		public static final Plan NONE = new Plan(0, 0, false, false, false, false, 0, 0, 0);
 
 	}
 

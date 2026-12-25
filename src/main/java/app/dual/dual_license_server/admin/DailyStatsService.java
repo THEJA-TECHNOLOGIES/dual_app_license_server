@@ -7,7 +7,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 
@@ -42,9 +41,6 @@ import app.dual.dual_license_server.user.UserActivityDay;
 @Service
 @RequiredArgsConstructor
 public class DailyStatsService {
-
-	/** Plans nobody pays for. */
-	static final Set<String> FREE_PLANS = Set.of("free", "business-free");
 
 	static final int TOP_APP_VERSIONS = 10;
 

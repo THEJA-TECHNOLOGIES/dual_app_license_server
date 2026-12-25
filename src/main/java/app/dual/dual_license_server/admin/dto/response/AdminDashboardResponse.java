@@ -6,9 +6,9 @@ import java.util.Map;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 
-@Schema(description = "Theja Admin home: Personal and Business at a glance, latest problems, and money (null until billing).")
+@Schema(description = "Theja Admin home: Personal and Business at a glance, latest problems, and money.")
 public record AdminDashboardResponse(Instant generatedAt, Edition personal, BusinessEdition business, LatestProblems latestProblems,
-		@Schema(description = "OWNER and FINANCE only (null for other roles); every field is null until billing exists.", nullable = true) Money money) {
+		@Schema(description = "OWNER and FINANCE only (null for other roles).", nullable = true) Money money) {
 
 	/**
 	 * @param usersTotal users not deleted
@@ -38,7 +38,14 @@ public record AdminDashboardResponse(Instant generatedAt, Edition personal, Busi
 	public record FailingDomain(String domain, long failures, long users) {
 	}
 
-	@Schema(description = "Available after billing: every field is null.")
+	/**
+	 * @param mrr active Razorpay subscriptions in paise (INR), yearly ones / 12; store and complimentary plans add nothing
+	 * @param churnedMrr always null here (see the {@code revenue} tab)
+	 * @param failedRenewals failing renewal charges in the last 30 IST days
+	 * @param overdueInvoices Businesses in GRACE or RESTRICTED
+	 * @param latestPayments always null (see {@code /admin/v1/payments})
+	 */
+	@Schema(description = "`mrr` in paise (INR), `failedRenewals` of the last 30 days, `overdueInvoices` = Businesses in GRACE or RESTRICTED. `churnedMrr` and `latestPayments` are always null.")
 	public record Money(@Schema(nullable = true) Long mrr, @Schema(nullable = true) Long churnedMrr,
 			@Schema(nullable = true) Long failedRenewals, @Schema(nullable = true) Long overdueInvoices,
 			@Schema(nullable = true) List<Object> latestPayments) {

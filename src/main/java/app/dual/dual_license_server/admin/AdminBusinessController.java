@@ -27,7 +27,6 @@ import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.admin.dto.request.AdminComplimentaryRequest;
-import app.dual.dual_license_server.admin.dto.request.AdminLimitsRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminOnboardBusinessRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminPlanRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminDeleteBusinessRequest;
@@ -85,7 +84,7 @@ public class AdminBusinessController {
 		return this.businesses.onboard(principal, body);
 	}
 
-	@Operation(summary = "Get a Business (Theja Admin)", description = "Profile (contact phone masked), Owner or pending Owner invite, plan, seats, limits (plan, override, effective), policy, status and counts. Every role.")
+	@Operation(summary = "Get a Business (Theja Admin)", description = "Profile (contact phone masked), Owner or pending Owner invite, plan, seats, plan limits, policy, status and counts. Every role.")
 	@ApiResponse(responseCode = "200", description = "The Business.")
 	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: every role).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
@@ -157,19 +156,6 @@ public class AdminBusinessController {
 	Mono<AdminBusinessDetailResponse> changeAdminBusinessPlan(@AuthenticationPrincipal StaffPrincipal principal, @PathVariable String id,
 			@Valid @RequestBody AdminPlanRequest body) {
 		return this.businesses.changePlan(principal, id, body);
-	}
-
-	@Operation(summary = "Change a Business's limit overrides (Theja Admin)", description = "null clears an override, -1 is unlimited. Lowering a limit deletes nothing. OWNER, FINANCE. Audited `business.limits-change`.")
-	@ApiResponse(responseCode = "200", description = "The Business.")
-	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER, FINANCE).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "404", description = "`/problems/business-not-found`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@SecurityRequirement(name = OpenApiConfig.BEARER)
-	@PutMapping("/{id}/limits")
-	Mono<AdminBusinessDetailResponse> changeAdminBusinessLimits(@AuthenticationPrincipal StaffPrincipal principal, @PathVariable String id,
-			@Valid @RequestBody AdminLimitsRequest body) {
-		return this.businesses.changeLimits(principal, id, body);
 	}
 
 	@Operation(summary = "Delete a Business (Theja Admin)", description = "Removes every member (devices wiped and signed out), invites, workspaces and their linked accounts, and keeps the Business as a DELETED tombstone (read-only; invoice and tax fields kept). `confirmName` must be the Business name. Safe to call again after a failure part-way. OWNER, with step-up. Audited `business.delete`.")

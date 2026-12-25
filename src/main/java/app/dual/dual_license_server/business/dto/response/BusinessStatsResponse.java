@@ -30,7 +30,8 @@ public record BusinessStatsResponse(Seats seats, @Schema(description = "Non-arch
 	@Schema(name = "BusinessStatsWorkspace")
 	public record WorkspaceUsage(@Schema(example = "01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f") String workspaceId,
 			@Schema(example = "Bakery") String name, @Schema(example = "4") long linkedAccounts,
-			@Schema(description = "-1 = unlimited.", example = "10") int limit) {
+			@Schema(description = "-1 = unlimited.", example = "10") int limit,
+			@Schema(description = "Over the plan's workspace limit.", example = "false") boolean locked) {
 	}
 
 }

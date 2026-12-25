@@ -107,6 +107,9 @@ public class SubscriptionService {
 	/** {@code POST /v1/billing/razorpay/subscriptions}. */
 	public Mono<CheckoutResponse> personalCheckout(String userId, CheckoutRequest request) {
 		String region = PriceService.region(request.region());
+		if (!paidPlanOf(request.planCode(), User.Edition.PERSONAL)) {
+			return Mono.error(badField("planCode", "must be a paid Personal plan"));
+		}
 		return personalUser(userId).then(checkout(new Owner(OwnerType.USER, userId), request.planCode(), request.period(), region, 1,
 				Map.of("userId", userId, "planCode", request.planCode(), "period", request.period().name(), "region", region)));
 	}
@@ -141,6 +144,9 @@ public class SubscriptionService {
 
 	/** {@code POST /v1/business/billing/subscription}: OWNER or BILLING; seats at least those in use. */
 	public Mono<CheckoutResponse> businessCheckout(String userId, BusinessCheckoutRequest request) {
+		if (!paidPlanOf(request.planCode(), User.Edition.BUSINESS)) {
+			return Mono.error(badField("planCode", "must be a paid Business plan"));
+		}
 		return billingBusiness(userId).flatMap(b -> requireSeats(b, request.seats()).then(Mono.defer(() -> {
 			String region = PriceService.region(b.country());
 			return checkout(owner(b), request.planCode(), request.period(), region, request.seats(), Map.of("businessId", b.id(),
@@ -208,7 +214,9 @@ public class SubscriptionService {
 		return this.mongo.findById(businessId, Business.class)
 			.zipWith(current(owner).map(Optional::of).defaultIfEmpty(Optional.empty()))
 			.zipWith(this.mongo.find(payments, Payment.class).map(this.mapper::toPayment).collectList())
-			.map(found -> this.mapper.toBusinessBilling(found.getT1().getT1(), found.getT1().getT2().orElse(null), found.getT2()));
+			.zipWith(subscribed(owner).mapNotNull(Subscription::shortUrl).defaultIfEmpty(""))
+			.map(found -> this.mapper.toBusinessBilling(found.getT1().getT1().getT1(), found.getT1().getT1().getT2().orElse(null),
+					found.getT1().getT2(), nullIfBlank(found.getT2())));
 	}
 
 	private Mono<Business> billingBusiness(String userId) {
@@ -258,14 +266,19 @@ public class SubscriptionService {
 					Instant now = this.clock.instant();
 					Subscription sub = new Subscription(Ids.newId(), owner.type(), owner.id(), Subscription.Source.RAZORPAY,
 							created.path("id").asString(), planCode, price.razorpayPlanId(), period, price.region(), quantity,
-							Status.CREATED, null, false, null, null, now, now, null, null, null, false);
+							Status.CREATED, null, false, null, null, now, now, null, null, null, false,
+							nullIfBlank(created.path("short_url").asString("")));
 					return this.mongo.insert(sub).thenReturn(new CheckoutResponse(sub.externalId(), this.properties.keyId(),
 							price.amount() * quantity, price.currency(), planName(planCode), quantity));
 				});
 			});
 	}
 
-	/** Checks the Checkout signature, then activates with the period end Razorpay reports. */
+	/**
+	 * Checks the Checkout signature, then activates a CREATED subscription with the period end
+	 * Razorpay reports. One that is already paying is returned as it is; any other is refused, so
+	 * an old signature never brings an ended plan back.
+	 */
 	private Mono<SubscriptionResponse> verify(Owner owner, VerifyPaymentRequest request) {
 		byte[] signed = (request.razorpayPaymentId() + "|" + request.razorpaySubscriptionId()).getBytes(StandardCharsets.UTF_8);
 		if (!Signatures.valid(this.properties.keySecret(), signed, request.razorpaySignature())) {
@@ -275,8 +288,16 @@ public class SubscriptionService {
 			.and("ownerId").is(owner.id()));
 		return this.mongo.findOne(mine, Subscription.class)
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.NO_SUBSCRIPTION)))
-			.flatMap(sub -> this.razorpay.fetchSubscription(sub.externalId())
-				.flatMap(found -> activate(sub, epoch(found.path("current_end")))))
+			.flatMap(sub -> {
+				if (SUBSCRIBED.contains(sub.status())) {
+					return Mono.empty();
+				}
+				if (sub.status() != Status.CREATED) {
+					return Mono.error(new ApiException(ErrorCode.SUBSCRIPTION_NOT_ACTIVE));
+				}
+				return this.razorpay.fetchSubscription(sub.externalId())
+					.flatMap(found -> activate(sub, epoch(found.path("current_end")), Criteria.where("status").is(Status.CREATED)));
+			})
 			.then(current(owner).map(this.mapper::toSubscription));
 	}
 
@@ -298,9 +319,9 @@ public class SubscriptionService {
 
 	/** {@code change}: an upgrade (higher plan, or monthly to yearly) now, a downgrade at cycle end. */
 	private Mono<SubscriptionResponse> change(Owner owner, ChangePlanRequest request) {
-		boolean businessPlan = request.planCode().startsWith("business-");
-		if (businessPlan != (owner.type() == OwnerType.BUSINESS)) {
-			return Mono.error(badField("planCode", (owner.type() == OwnerType.BUSINESS) ? "must be a Business plan" : "must be plus or pro"));
+		User.Edition edition = (owner.type() == OwnerType.BUSINESS) ? User.Edition.BUSINESS : User.Edition.PERSONAL;
+		if (!paidPlanOf(request.planCode(), edition)) {
+			return Mono.error(badField("planCode", (edition == User.Edition.BUSINESS) ? "must be a paid Business plan" : "must be a paid Personal plan"));
 		}
 		return subscribed(owner).switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.NO_SUBSCRIPTION)))
 			.flatMap(sub -> this.prices.current(request.planCode(), sub.region(), request.period())
@@ -350,12 +371,16 @@ public class SubscriptionService {
 	 * (and, from CREATED, sends plan-activated). Otherwise only the period end moves.
 	 */
 	Mono<Void> activate(Subscription sub, Instant periodEnd) {
+		return activate(sub, periodEnd, Criteria.where("status").ne(Status.ACTIVE));
+	}
+
+	/** Activates only while the stored status still matches {@code from} (a webhook may have changed it meanwhile). */
+	private Mono<Void> activate(Subscription sub, Instant periodEnd, Criteria from) {
 		Update update = new Update().set("status", Status.ACTIVE).set("updatedAt", this.clock.instant());
 		if (periodEnd != null) {
 			update.set("currentPeriodEnd", periodEnd);
 		}
-		Query notActive = Query.query(Criteria.where("_id").is(sub.id()).and("status").ne(Status.ACTIVE));
-		return this.mongo.findAndModify(notActive, update, FindAndModifyOptions.options().returnNew(false), Subscription.class)
+		return this.mongo.findAndModify(byId(sub.id()).addCriteria(from), update, FindAndModifyOptions.options().returnNew(false), Subscription.class)
 			.map(Optional::of)
 			.defaultIfEmpty(Optional.empty())
 			.flatMap(before -> before.isPresent()
@@ -365,18 +390,17 @@ public class SubscriptionService {
 						}
 					})
 					: (periodEnd == null) ? Mono.empty()
-							: this.mongo.updateFirst(byId(sub.id()), new Update().set("currentPeriodEnd", periodEnd), Subscription.class)
+							: this.mongo.updateFirst(byId(sub.id()).addCriteria(Criteria.where("status").is(Status.ACTIVE)),
+									new Update().set("currentPeriodEnd", periodEnd), Subscription.class)
 								.then());
 	}
 
-	/** The subscription's plan on its owner; a GRACE or RESTRICTED Business is ACTIVE again. */
+	/** The best plan the subscription's owner holds, on the owner; a GRACE or RESTRICTED Business is ACTIVE again. */
 	private Mono<Void> applyPlan(Subscription sub) {
 		if (sub.ownerType() == OwnerType.USER) {
 			return applyUserPlan(sub.ownerId()).then();
 		}
-		return liveBusiness(sub.ownerId())
-			.flatMap(b -> this.business.applyPlan(paymentRecovered(b), sub.planCode(), sub.seats()))
-			.then();
+		return liveBusiness(sub.ownerId()).flatMap(this::applyHeldPlan).then();
 	}
 
 	/** PENDING (Razorpay retries): a Personal user keeps the plan; an ACTIVE Business becomes GRACE (no effect on members). */
@@ -390,7 +414,8 @@ public class SubscriptionService {
 
 	/**
 	 * HALTED (retries exhausted): a Personal user goes back to free; a Business becomes RESTRICTED
-	 * and its members get business-free limits, keeping its plan and seats for when payment resumes.
+	 * and its members get business-free limits, keeping its plan and seats for when payment resumes,
+	 * unless another subscription still gives it a plan (then no email either).
 	 */
 	Mono<Void> halted(Subscription sub, Instant nextChargeAt) {
 		if (sub.ownerType() == OwnerType.USER) {
@@ -399,10 +424,12 @@ public class SubscriptionService {
 		Query restrictable = Query.query(Criteria.where("_id").is(sub.ownerId())
 			.and("status").in(Business.Status.ACTIVE, Business.Status.GRACE));
 		return setStatus(sub, Status.HALTED)
-			.then(this.mongo.updateFirst(restrictable, new Update().set("status", Business.Status.RESTRICTED), Business.class))
-			.flatMap(result -> (result.getModifiedCount() > 0)
-					? this.business.setMembersPlan(sub.ownerId(), BusinessService.RESTRICTED_PLAN) : Mono.empty())
-			.doOnSuccess(_ -> paymentFailed(sub, nextChargeAt, true));
+			.then(liveBusiness(sub.ownerId()).flatMap(this::applyHeldPlan).hasElement())
+			.filter(held -> !held)
+			.flatMap(_ -> this.mongo.updateFirst(restrictable, new Update().set("status", Business.Status.RESTRICTED), Business.class)
+				.flatMap(result -> (result.getModifiedCount() > 0)
+						? this.business.setMembersPlan(sub.ownerId(), BusinessService.RESTRICTED_PLAN) : Mono.<Void>empty())
+				.doOnSuccess(_ -> paymentFailed(sub, nextChargeAt, true)));
 	}
 
 	/** CANCELLED or COMPLETED: the plan ends now when the paid period is over, else the hourly job ends it. */
@@ -417,8 +444,8 @@ public class SubscriptionService {
 	}
 
 	/**
-	 * Takes the plan away once ({@code planEndedAt}): a Personal user to free (unless another
-	 * subscription pays), a Business to business-free. Deleted owners are left alone.
+	 * Takes the plan away once ({@code planEndedAt}): the owner gets the plan of another
+	 * subscription that still gives one, else free. Deleted owners are left alone.
 	 */
 	Mono<Void> endPlan(Subscription sub, boolean notify) {
 		Query notEnded = Query.query(Criteria.where("_id").is(sub.id()).and("planEndedAt").isNull());
@@ -431,13 +458,14 @@ public class SubscriptionService {
 					return userBackToFree(sub, notify);
 				}
 				return liveBusiness(sub.ownerId())
-					.flatMap(b -> this.business.applyPlan(paymentRecovered(b),
-							this.catalog.freePlanCode(User.Edition.BUSINESS), b.seats()))
-					.doOnSuccess(b -> {
-						if (b != null && notify) {
-							email(BillingEmailEvent.Kind.BACK_TO_FREE, sub.id(), null, sub.planCode());
-						}
-					})
+					.flatMap(b -> applyHeldPlan(b)
+						.switchIfEmpty(Mono.defer(() -> this.business.applyPlan(paymentRecovered(b),
+								this.catalog.freePlanCode(User.Edition.BUSINESS), b.seats())
+							.doOnSuccess(_ -> {
+								if (notify) {
+									email(BillingEmailEvent.Kind.BACK_TO_FREE, sub.id(), null, sub.planCode());
+								}
+							}))))
 					.then();
 			});
 	}
@@ -460,7 +488,7 @@ public class SubscriptionService {
 				if (periodEnd != null) {
 					update.set("currentPeriodEnd", periodEnd);
 				}
-				Mono<Void> apply = SUBSCRIBED.contains(sub.status()) ? applyPlanExact(after) : Mono.empty();
+				Mono<Void> apply = SUBSCRIBED.contains(sub.status()) ? applyPlan(after) : Mono.empty();
 				return this.mongo.updateFirst(byId(sub.id()), update, Subscription.class)
 					.then(apply)
 					.doOnSuccess(_ -> {
@@ -471,15 +499,7 @@ public class SubscriptionService {
 			});
 	}
 
-	/** Like {@link #applyPlan}, but a Business takes exactly the subscription's seats (a decrease at cycle end). */
-	private Mono<Void> applyPlanExact(Subscription sub) {
-		if (sub.ownerType() == OwnerType.USER) {
-			return applyPlan(sub);
-		}
-		return liveBusiness(sub.ownerId()).flatMap(b -> this.business.applyPlan(b, sub.planCode(), sub.seats())).then();
-	}
-
-	/** Stores a charge once; a new one sends the receipt. */
+	/** Stores a charge once; a new one sends the receipt, then gets its invoice link (or the hourly job fetches it). */
 	Mono<Void> storePayment(Subscription sub, JsonNode payment) {
 		if (!payment.has("id")) {
 			return Mono.empty();
@@ -488,7 +508,7 @@ public class SubscriptionService {
 				(sub == null) ? null : sub.ownerId(), payment.path("id").asString(), nullIfBlank(payment.path("invoice_id").asString("")),
 				payment.path("amount").asLong(), payment.path("currency").asString(""), payment.path("status").asString(""),
 				Optional.ofNullable(epoch(payment.path("created_at"))).orElse(this.clock.instant()),
-				nullIfBlank(payment.path("method").asString("")));
+				nullIfBlank(payment.path("method").asString("")), null);
 		return this.mongo.insert(stored)
 			.doOnSuccess(saved -> {
 				if (sub != null && "captured".equals(saved.status())) {
@@ -496,7 +516,28 @@ public class SubscriptionService {
 				}
 			})
 			.onErrorResume(DuplicateKeyException.class, _ -> Mono.empty())
-			.then();
+			.filter(saved -> "captured".equals(saved.status()) && saved.razorpayInvoiceId() != null)
+			.flatMap(this::fetchInvoiceUrl);
+	}
+
+	/** Stores the invoice's page on the payment; a failure is only logged. */
+	private Mono<Void> fetchInvoiceUrl(Payment payment) {
+		return this.razorpay.fetchInvoice(payment.razorpayInvoiceId())
+			.mapNotNull(invoice -> nullIfBlank(invoice.path("short_url").asString("")))
+			.flatMap(url -> this.mongo.updateFirst(byId(payment.id()), new Update().set("invoiceUrl", url), Payment.class))
+			.then()
+			.onErrorResume(error -> {
+				log.warn("Could not fetch the invoice link of payment {}: {}", payment.id(), error.getClass().getSimpleName());
+				return Mono.empty();
+			});
+	}
+
+	/** Hourly: invoice links still missing on charges of the last 30 days (at most 100 per run, newest first). */
+	public Mono<Void> fetchMissingInvoiceUrls() {
+		Query missing = Query.query(Criteria.where("invoiceUrl").isNull().and("razorpayInvoiceId").ne(null).and("status").is("captured")
+			.and("paidAt").gte(this.clock.instant().minus(Duration.ofDays(30))))
+			.with(Sort.by(Sort.Direction.DESC, "paidAt")).limit(100);
+		return this.mongo.find(missing, Payment.class).concatMap(this::fetchInvoiceUrl).then();
 	}
 
 	// Webhook events
@@ -985,16 +1026,36 @@ public class SubscriptionService {
 		if (ownerType == OwnerType.USER) {
 			return applyUserPlan(ownerId).then();
 		}
-		Query paidBusiness = Query.query(Criteria.where("ownerType").is(OwnerType.BUSINESS).and("ownerId").is(ownerId)
-			.and("source").is(Subscription.Source.RAZORPAY).and("status").in(SUBSCRIBED))
-			.with(Sort.by(Sort.Direction.DESC, "currentPeriodEnd"))
-			.limit(1);
 		return liveBusiness(ownerId)
-			.flatMap(b -> this.mongo.findOne(paidBusiness, Subscription.class)
+			.flatMap(b -> payingBusiness(ownerId)
 				.flatMap(paid -> this.business.applyPlan(b, paid.planCode(), paid.seats()))
 				.switchIfEmpty(Mono.defer(() -> this.business.applyPlan(b,
 						this.catalog.freePlanCode(User.Edition.BUSINESS), b.seats()))))
 			.then();
+	}
+
+	/**
+	 * The subscription that gives a Business its plan: the highest of an ACTIVE or PENDING Razorpay
+	 * one and an ACTIVE complimentary one, and the one with more seats when both give the same
+	 * tier; empty when there is none.
+	 */
+	private Mono<Subscription> payingBusiness(String businessId) {
+		Query paying = ofOwner(new Owner(OwnerType.BUSINESS, businessId)).addCriteria(new Criteria().orOperator(
+				Criteria.where("source").is(Subscription.Source.RAZORPAY).and("status").in(SUBSCRIBED),
+				Criteria.where("source").is(Subscription.Source.COMPLIMENTARY).and("status").is(Status.ACTIVE)))
+			.with(Sort.by(Sort.Direction.DESC, "currentPeriodEnd"));
+		return this.mongo.find(paying, Subscription.class)
+			.reduce((best, sub) -> {
+				int higher = Integer.compare(this.catalog.tier(sub.planCode()), this.catalog.tier(best.planCode()));
+				return (higher > 0 || (higher == 0 && sub.seats() > best.seats())) ? sub : best;
+			});
+	}
+
+	/** Gives a Business the best plan it still holds (a PENDING one keeps it in GRACE); empty when there is none. */
+	private Mono<Business> applyHeldPlan(Business b) {
+		return payingBusiness(b.id())
+			.flatMap(paying -> this.business.applyPlan((paying.status() == Status.PENDING) ? b : paymentRecovered(b),
+					paying.planCode(), paying.seats()));
 	}
 
 	private static Duration periodDuration(BillingPeriod period) {
@@ -1041,6 +1102,11 @@ public class SubscriptionService {
 
 	private static String nullIfBlank(String value) {
 		return value.isBlank() ? null : value;
+	}
+
+	/** Whether {@code planCode} is a paid plan of {@code edition} in the plan catalog. */
+	private boolean paidPlanOf(String planCode, User.Edition edition) {
+		return this.catalog.plan(planCode).filter(plan -> plan.paid() && plan.edition() == edition).isPresent();
 	}
 
 	private static ApiException badField(String field, String message) {

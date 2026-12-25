@@ -50,7 +50,7 @@ public class AdminStaffController {
 		return this.staff.list(principal);
 	}
 
-	@Operation(summary = "Invite a staff member (Theja Admin)", description = "Creates an INVITED staff member (email in the allowed Google Workspace domain) and emails where to sign in; they enrol TOTP on their first sign-in. Audited `staff.invite`. OWNER.")
+	@Operation(summary = "Invite a staff member (Theja Admin)", description = "Creates an INVITED staff member (email in the allowed Google Workspace domain) and emails where to sign in; on their first sign-in they may add an authenticator. Audited `staff.invite`. OWNER.")
 	@ApiResponse(responseCode = "201", description = "The invited staff member.")
 	@ApiResponse(responseCode = "400", description = "Invalid request (`about:blank`, with `errors` per field), e.g. an email outside the allowed domain or a missing `reason`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
@@ -90,6 +90,22 @@ public class AdminStaffController {
 	Mono<Void> removeStaff(@AuthenticationPrincipal StaffPrincipal principal, @PathVariable String id,
 			@Valid @RequestBody AdminStepUpRequest body) {
 		return this.staff.remove(principal, id, body.reason(), body.totpCode());
+	}
+
+	@Operation(summary = "Reset a staff member's authenticator (Theja Admin)", description = "For a lost phone: clears their authenticator, ends all their sessions and emails them. Step-up. Your own is changed in My security. Audited `staff.totp-reset`. OWNER.")
+	@ApiResponse(responseCode = "204", description = "Reset.")
+	@ApiResponse(responseCode = "400", description = "Invalid request (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "`/problems/step-up-required`, or a missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/staff-not-found`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/self-change-not-allowed`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited` (with `Retry-After`), or `/problems/too-many-attempts` (5 wrong emailed codes).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@PostMapping("/{id}/totp/reset")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	Mono<Void> resetStaffTotp(@AuthenticationPrincipal StaffPrincipal principal, @PathVariable String id,
+			@Valid @RequestBody AdminStepUpRequest body) {
+		return this.staff.resetTotp(principal, id, body.reason(), body.totpCode());
 	}
 
 }

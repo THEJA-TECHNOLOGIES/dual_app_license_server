@@ -58,6 +58,9 @@ public class EmailCodeService {
 	/** Account deletion codes, kept apart from sign-in codes the same way. */
 	static final String DELETE = "delete:";
 
+    /** Theja Admin step-up codes: for confirming an action, never for signing in. */
+    static final String STAFF_STEP_UP = "staff-step-up:";
+
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final OtpCodeRepository codes;
@@ -223,6 +226,31 @@ public class EmailCodeService {
         }).map(VerifiedEmail::email);
     }
 
+    /**
+     * Theja Admin step-up for the signed-in staff member {@code email}: a code like the sign-in ones,
+     * under {@link #STAFF_STEP_UP}; 5 per hour. A failed send is 503 {@code /problems/email-unavailable}.
+     */
+    public Mono<Void> startStepUp(String email, String name) {
+        String normalized = normalize(email);
+        String emailKey = Hashes.sha256(STAFF_STEP_UP + normalized);
+        return this.rateLimiter.check("staff-step-up-email:" + emailKey, 5, Duration.ofHours(1))
+                .then(Mono.defer(() -> {
+                    String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
+                    OtpCode otp = new OtpCode(emailKey, hmac(STAFF_STEP_UP + normalized, code), 0,
+                            this.clock.instant().plus(CODE_TTL), SignInIntent.SIGN_IN);
+                    return this.codes.save(otp)
+                            .then(send(normalized, code, emailKey, this.emailSender.sendStaffStepUpCode(normalized, name, code)));
+                }));
+    }
+
+    /**
+     * Checks a step-up code like {@link #verify}; returns the normalized email.
+     */
+    public Mono<String> verifyStepUp(String email, String code) {
+        return verify(STAFF_STEP_UP, email, code, _ -> {
+        }).map(VerifiedEmail::email);
+    }
+
     private Mono<VerifiedEmail> verify(String purpose, String email, String code, Consumer<SignInIntent> beforeUse) {
         String normalized = normalize(email);
         String emailKey = Hashes.sha256(purpose + normalized);
@@ -262,11 +290,15 @@ public class EmailCodeService {
     }
 
     private Mono<Void> send(String email, String code, String emailKey) {
+        return send(email, code, emailKey, this.emailSender.sendSignInCode(email, code));
+    }
+
+    private Mono<Void> send(String email, String code, String emailKey, Mono<Void> sending) {
         if (this.logOtpCodes) {
             log.info("[OTP] (local/test) email={}, code={}", email, code);
         }
         return
-        this.emailSender.sendSignInCode(email, code)
+        sending
                 .onErrorResume(error -> {
 				// Never log the code or the address in prod; the error type is enough to investigate.
 				log.warn("Sign-in code email failed: {}", error.getClass().getName(), error);

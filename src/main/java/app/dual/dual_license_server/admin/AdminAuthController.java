@@ -4,10 +4,12 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -18,6 +20,7 @@ import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.admin.dto.request.AdminEmailStartRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminEmailVerifyRequest;
+import app.dual.dual_license_server.admin.dto.request.AdminSkipTotpRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminTotpRequest;
 import app.dual.dual_license_server.admin.dto.response.AdminPendingSignInResponse;
 import app.dual.dual_license_server.admin.dto.response.AdminSessionResponse;
@@ -48,8 +51,8 @@ public class AdminAuthController {
 		return this.auth.emailStart(body.email(), clientIp);
 	}
 
-	@Operation(summary = "Staff sign-in: check the email code", description = "Returns a `pendingToken` for the TOTP step (5 minutes, single use); on the first sign-in also a new TOTP secret to enrol. Limit: 200 per hour per IP.")
-	@ApiResponse(responseCode = "200", description = "Next step: `TOTP` or `ENROLL`.")
+	@Operation(summary = "Staff sign-in: check the email code", description = "Returns a `pendingToken` for the TOTP step (5 minutes, single use); for staff without an authenticator also a new TOTP secret to enrol, which they may skip (`/admin/v1/auth/skip-totp`) unless `app.admin.require-totp` is on. Limit: 200 per hour per IP.")
+	@ApiResponse(responseCode = "200", description = "Next step: `TOTP`, `CHOOSE` or `ENROLL`.")
 	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "`/problems/invalid-code` or `/problems/code-expired`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/admin-not-staff`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
@@ -70,6 +73,32 @@ public class AdminAuthController {
 			ServerWebExchange exchange) {
 		return this.auth.totp(body.pendingToken(), body.code(), clientIp)
 			.map(session -> this.cookie.set(exchange.getResponse(), session));
+	}
+
+	@Operation(summary = "Staff sign-in: continue without an authenticator", description = "Starts the session of a `next: CHOOSE` sign-in; an INVITED member becomes ACTIVE. The answer and cookie are those of `/totp`. An authenticator can be added later in My security.")
+	@ApiResponse(responseCode = "200", description = "Signed in; the refresh cookie in `Set-Cookie`.")
+	@ApiResponse(responseCode = "400", description = "Invalid request (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "`/problems/invalid-pending-sign-in`: unknown, used or expired, or this sign-in needs the authenticator.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/totp-enrolment-required`: Theja requires an authenticator.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited` (with `Retry-After`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@PostMapping("/skip-totp")
+	Mono<AdminSessionResponse> adminSkipTotp(@Valid @RequestBody AdminSkipTotpRequest body, @ClientAddress String clientIp,
+			ServerWebExchange exchange) {
+		return this.auth.skipTotp(body.pendingToken(), clientIp)
+			.map(session -> this.cookie.set(exchange.getResponse(), session));
+	}
+
+	@Operation(summary = "Email a step-up code", description = "No body. Emails the signed-in staff member a 6-digit code (10 minutes, 5 tries, single use) to send as `totpCode` where a step-up is needed: for staff without an authenticator, and for replacing or removing one. 5 per hour. Every role.")
+	@ApiResponse(responseCode = "202", description = "Sent.")
+	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: every role).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited` (with `Retry-After`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "503", description = "`/problems/email-unavailable`: the email could not be sent.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@PostMapping("/step-up/email")
+	@ResponseStatus(HttpStatus.ACCEPTED)
+	Mono<Void> adminStepUpEmail(@AuthenticationPrincipal StaffPrincipal principal) {
+		return this.auth.stepUpEmail(principal);
 	}
 
 	@Operation(summary = "Refresh the admin access token", description = "No body: reads the refresh token from the HttpOnly cookie, uses it up and sets a new cookie (`Max-Age` up to the session's end). Call with `credentials: \"include\"`, an `Origin` in the allowed CORS origins and the header `X-Theja-Admin: 1` (it forces a CORS preflight); otherwise 403. The session ends 8 hours after sign-in, after 30 minutes without a refresh, or at logout.")

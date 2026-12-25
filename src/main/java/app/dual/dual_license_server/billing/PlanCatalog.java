@@ -71,17 +71,22 @@ public class PlanCatalog implements SmartInitializingSingleton {
 		reload().subscribe(null, error -> log.warn("Could not reload plans: {}", error.toString()));
 	}
 
-	/** Limits of a plan; an unknown plan code gets the edition's free plan or default free limits. */
+	/**
+	 * Limits of a plan; an unknown plan code gets the edition's free plan. With no free plan in the
+	 * database either, nothing is allowed ({@link PlanProperties.Plan#NONE}) and an error is logged.
+	 */
 	public PlanProperties.Plan limits(String planCode) {
-		Plan exact = (planCode != null) ? this.plans.get().get(planCode) : null;
+		Plan exact = find(planCode);
 		if (exact != null) {
 			return exact.limits();
 		}
 		User.Edition edition = (planCode != null && planCode.startsWith("business")) ? User.Edition.BUSINESS
 				: User.Edition.PERSONAL;
-		return freePlan(edition).map(Plan::limits)
-			.orElse(edition == User.Edition.BUSINESS ? PlanProperties.Plan.DEFAULT_BUSINESS_FREE
-					: PlanProperties.Plan.DEFAULT_FREE);
+		return freePlan(edition).map(Plan::limits).orElseGet(() -> {
+			log.error("No plan '{}' and no free {} plan in the database: nothing is allowed until an admin creates one",
+					planCode, edition);
+			return PlanProperties.Plan.NONE;
+		});
 	}
 
 	/** The free plan for an edition, if configured in the database. */
@@ -121,7 +126,34 @@ public class PlanCatalog implements SmartInitializingSingleton {
 
 	/** The stored plan, if any. */
 	public Optional<Plan> plan(String code) {
-		return Optional.ofNullable(this.plans.get().get(code));
+		return Optional.ofNullable(find(code));
+	}
+
+	/** The stored plan's code (an old {@code pro} gives {@code personal_pro}), or {@code code} itself when no plan is found. */
+	public String canonicalCode(String code) {
+		Plan found = find(code);
+		return (found != null) ? found.code() : code;
+	}
+
+	/**
+	 * Codes used before plans were renamed to {@code <edition>_<name>}. Users, Businesses and
+	 * subscriptions stored with one of these still get the renamed plan.
+	 */
+	private static final Map<String, String> LEGACY_CODES = Map.of("free", "personal_free", "plus", "personal_plus", "pro",
+			"personal_pro", "business-free", "business_free", "business-plus", "business_plus", "business-pro", "business_pro");
+
+	/** The plan with this code, else the renamed plan for an old code, else null. */
+	private Plan find(String code) {
+		if (code == null) {
+			return null;
+		}
+		Map<String, Plan> loaded = this.plans.get();
+		Plan exact = loaded.get(code);
+		if (exact != null) {
+			return exact;
+		}
+		String renamed = LEGACY_CODES.get(code);
+		return (renamed != null) ? loaded.get(renamed) : null;
 	}
 
 	/** Every plan, Personal first, then by code. */

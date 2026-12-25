@@ -18,6 +18,8 @@ public final class CapturingEmailSender implements EmailSender {
 
 	private final Map<String, String> lastCode = new ConcurrentHashMap<>();
 
+	private final Map<String, String> stepUpCodes = new ConcurrentHashMap<>();
+
 	private final Map<String, Integer> sent = new ConcurrentHashMap<>();
 
 	private final List<String> welcomed = new CopyOnWriteArrayList<>();
@@ -177,6 +179,34 @@ public final class CapturingEmailSender implements EmailSender {
 	public Mono<Void> sendBackToFree(String email, String displayName, String oldPlanName, Long lockedCount,
 			String freeAccounts, int freeDevices) {
 		return billing(email, "back-to-free");
+	}
+
+	@Override
+	public Mono<Void> sendRefundProcessed(String email, String displayName, long amount, String currency, String paymentMethod,
+			String refundId, String receiptNumber, Instant refundedAt, String currentPlanName) {
+		return billing(email, "refund-processed");
+	}
+
+	@Override
+	public Mono<Void> sendRefundRequest(String to, String businessName, String businessId, String requester, long amount,
+			String currency, Instant paidAt, String razorpayPaymentId, String razorpayInvoiceId, String reason) {
+		return billing(to, "refund-request " + razorpayPaymentId);
+	}
+
+	@Override
+	public Mono<Void> sendStaffStepUpCode(String email, String name, String code) {
+		return this.failing.contains(email) ? Mono.error(new IllegalStateException("provider down"))
+				: Mono.fromRunnable(() -> this.stepUpCodes.put(email, code));
+	}
+
+	@Override
+	public Mono<Void> sendStaffTotpReset(String email, String name, String resetBy, Instant resetAt) {
+		return billing(email, "staff-totp-reset");
+	}
+
+	/** The last Theja Admin step-up code emailed to {@code email}, or null. */
+	public String stepUpCode(String email) {
+		return this.stepUpCodes.get(email);
 	}
 
 	private Mono<Void> billing(String email, String template) {
