@@ -1064,9 +1064,10 @@ public class SubscriptionService {
 
 	/**
 	 * Active subscription period end for {@code user}'s current plan (Personal or Business), or
-	 * empty when on Free or when no live subscription has a future {@code currentPeriodEnd}.
+	 * empty when on Free or when no live subscription has a future {@code currentPeriodEnd}. A
+	 * lifetime one ends {@link #LIFETIME_LICENSE_VALID_FOR} after {@code now}, the caller's issue time.
 	 */
-	public Mono<Instant> activePeriodEnd(User user) {
+	public Mono<Instant> activePeriodEnd(User user, Instant now) {
 		Owner owner;
 		if (user.edition() == User.Edition.BUSINESS) {
 			if (user.businessId() == null) {
@@ -1077,7 +1078,6 @@ public class SubscriptionService {
 		else {
 			owner = new Owner(OwnerType.USER, user.id());
 		}
-		Instant now = this.clock.instant();
 		Query active = ofOwner(owner)
 			.addCriteria(Criteria.where("planCode").is(user.planCode())
 				.and("planEndedAt").isNull()
