@@ -108,14 +108,15 @@ public class LicenseService {
 			.then(this.devices.isWeb(deviceId))
 			.flatMap(web -> web ? Mono.<User>error(new ApiException(ErrorCode.NO_LICENSE_FOR_WEB)) : this.users.findById(userId))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.UNAUTHORIZED)))
-			.flatMap(user -> Mono.zip(
+			.flatMap(user -> {
+				// Read once, in whole seconds, so the token's iat, exp and grace agree with each other and the response.
+				Instant now = this.clock.instant().truncatedTo(ChronoUnit.SECONDS);
+				return Mono.zip(
 					this.memberships.policy(user.id()).map(Optional::of).defaultIfEmpty(Optional.empty()),
-					this.subscriptions.activePeriodEnd(user).map(Optional::of).defaultIfEmpty(Optional.empty()))
+					this.subscriptions.activePeriodEnd(user, now).map(Optional::of).defaultIfEmpty(Optional.empty()))
 				.flatMap(tuple -> {
 					Optional<Business.Policy> policy = tuple.getT1();
 					Optional<Instant> periodEnd = tuple.getT2();
-					// Whole seconds, so the token's exp/grace equal expiresAt/graceUntil below.
-					Instant now = this.clock.instant().truncatedTo(ChronoUnit.SECONDS);
 					Instant expiresAt = periodEnd
 						.map(end -> end.truncatedTo(ChronoUnit.SECONDS))
 						.filter(end -> end.isAfter(now))
@@ -127,7 +128,8 @@ public class LicenseService {
 					License record = new License(jti, userId, deviceId, user.planCode(), now, expiresAt, null);
 					return this.licenses.insert(record)
 						.thenReturn(new LicenseResponse(token, this.plans.canonicalCode(user.planCode()), limits, expiresAt, graceUntil, now));
-				}));
+				});
+			});
 	}
 
 	/** The {@code pol} claim of a Business member's license; Personal licenses have none. */
