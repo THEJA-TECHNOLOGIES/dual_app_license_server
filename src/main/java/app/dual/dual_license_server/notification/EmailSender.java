@@ -97,4 +97,18 @@ public interface EmailSender {
 	Mono<Void> sendBackToFree(String email, String displayName, String oldPlanName, Long lockedCount, String freeAccounts,
 			int freeDevices);
 
+	/** Razorpay finished a refund of {@code amount}; {@code paymentMethod} as in the receipt. */
+	Mono<Void> sendRefundProcessed(String email, String displayName, long amount, String currency, String paymentMethod,
+			String refundId, String receiptNumber, Instant refundedAt, String currentPlanName);
+
+	/** To Theja support: {@code requester} of a Business asked for a refund of this payment. */
+	Mono<Void> sendRefundRequest(String to, String businessName, String businessId, String requester, long amount, String currency,
+			Instant paidAt, String razorpayPaymentId, String razorpayInvoiceId, String reason);
+
+	/** The code Theja staff without an authenticator confirm sensitive actions with (10 minutes). */
+	Mono<Void> sendStaffStepUpCode(String email, String name, String code);
+
+	/** An Owner ({@code resetBy}) removed a staff member's authenticator and ended their sessions. */
+	Mono<Void> sendStaffTotpReset(String email, String name, String resetBy, Instant resetAt);
+
 }

@@ -18,5 +18,6 @@ public record WorkspaceResponse(@Schema(example = "01936f3a-7b2c-7d4e-9f10-2a3b4
 		@Schema(description = "Members with a workspace role.", example = "4") long memberCount,
 		List<WorkspaceManagerResponse> managers,
 		@Schema(example = "2026-12-17T10:00:00Z") Instant createdAt,
-		@Schema(description = "Set when archived (restorable for 30 days).", nullable = true) Instant archivedAt) {
+		@Schema(description = "Set when archived (restorable for 30 days).", nullable = true) Instant archivedAt,
+		@Schema(description = "Over the plan's workspace limit: it can be viewed and archived, but not changed or added to.", example = "false") boolean locked) {
 }

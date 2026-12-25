@@ -188,10 +188,6 @@ class BusinessMemberTests extends BusinessTestBase {
 			.jsonPath("$.seats.free").isEqualTo(0)
 			.jsonPath("$.contactPhone").isEqualTo("+919876543210")
 			.jsonPath("$.myRole").isEqualTo("OWNER");
-		this.mongo.updateFirst(Query.query(Criteria.where("_id").is(b.businessId())),
-				Update.update("limitOverrides", new Business.LimitOverrides(7, null)), Business.class).block();
-		get("/v1/business", owner).expectBody().jsonPath("$.limits.workspaces").isEqualTo(7)
-			.jsonPath("$.limits.linkedAccountsPerWorkspace").isEqualTo(5);
 	}
 
 	@Test

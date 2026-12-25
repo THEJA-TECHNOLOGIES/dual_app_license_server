@@ -108,6 +108,12 @@ public final class BillingTestSupport {
 				status, "created_at", Instant.now().getEpochSecond(), "method", "upi");
 	}
 
+	/** A {@code refund.processed} or {@code refund.failed} body. */
+	public static String refundEvent(String type, String refundId, String paymentId, long amount) {
+		return FakeHttpServer.JSON.writeValueAsString(Map.of("event", type, "payload", Map.of("refund", Map.of("entity",
+				Map.of("id", refundId, "payment_id", paymentId, "amount", amount, "currency", "INR")))));
+	}
+
 	/** Posts a Razorpay webhook; a null signature signs the body with the webhook secret. */
 	public static WebTestClient.ResponseSpec razorpay(WebTestClient client, String eventId, String body, String signature) {
 		return client.post().uri("/v1/webhooks/razorpay").header("X-Razorpay-Event-Id", eventId)

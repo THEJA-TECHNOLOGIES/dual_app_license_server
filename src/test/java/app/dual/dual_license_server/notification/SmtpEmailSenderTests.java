@@ -100,6 +100,24 @@ class SmtpEmailSenderTests {
 		assertRendered("s@theja.in", "You're invited to Theja Admin");
 		assertThat(html(last())).contains("https://admin.example.com").contains("Hi Sam,").contains("Priya added you to Theja Admin as <b>Support</b>")
 			.contains("Sign in to Theja Admin").contains("authenticator app");
+
+		this.sender.sendStaffStepUpCode("s@theja.in", "Sam", "482913").block();
+		assertRendered("s@theja.in", "Your Theja Admin confirmation code: 482913");
+		assertThat(html(last())).contains("482913").contains("Hi Sam,").contains("10 minutes");
+
+		this.sender.sendStaffTotpReset("s@theja.in", "Sam", "Priya", WHEN).block();
+		assertRendered("s@theja.in", "Your Theja Admin two-step sign-in was reset");
+		assertThat(html(last())).contains("Priya reset your two-step sign-in on 18 Dec 2026, 10:30 AM IST").contains("/admin\"");
+
+		this.sender.sendRefundProcessed("a@example.com", "Ann", 5000, "INR", "upi", "rfnd_1", "inv_1", WHEN, "Plus").block();
+		assertThat(last().getSubject()).startsWith("Your refund of ").contains("50");
+		assertThat(html(last())).doesNotContain("${").contains("rfnd_1").contains("inv_1").contains("Plus");
+
+		this.sender.sendRefundRequest("support@example.com", "Acme", "biz-1", "Ravi (r@example.com)", 5000, "INR", WHEN, "pay_1", null,
+				"<i>Twice</i>").block();
+		assertRendered("support@example.com", "Refund requested: Acme");
+		assertThat(html(last())).contains("biz-1").contains("Ravi (r@example.com)").contains("pay_1").contains("&lt;i&gt;Twice&lt;/i&gt;")
+			.doesNotContain("Deletion");
 	}
 
 	@Test

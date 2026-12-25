@@ -10,7 +10,8 @@ import org.springframework.scheduling.annotation.Scheduled;
  * Hourly: ends plans of cancelled or completed subscriptions whose paid period is over (in case
  * the webhook was missed), retries immediate cancels that failed when an owner was deleted, and
  * refreshes RevenueCat subscriptions past their period end from RevenueCat, and runs again
- * Razorpay and RevenueCat webhook events whose processing failed in the last 3 days.
+ * Razorpay and RevenueCat webhook events whose processing failed in the last 3 days, and fetches
+ * invoice links still missing on recent payments.
  * Also turns on scheduling for the plan catalog's reload.
  */
 @Slf4j
@@ -34,6 +35,7 @@ public class SubscriptionExpiryJob {
 			.then(this.subscriptions.refreshExpiredStoreSubscriptions())
 			.then(this.razorpayWebhooks.retryFailed())
 			.then(this.revenueCatWebhooks.retryFailed())
+			.then(this.subscriptions.fetchMissingInvoiceUrls())
 			.subscribe(null, error -> log.warn("Hourly subscription job failed: {}", error.toString()));
 	}
 

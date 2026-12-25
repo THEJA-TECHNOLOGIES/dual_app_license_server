@@ -216,7 +216,8 @@ public class AuditService {
 		};
 	}
 
-	private static String csvRow(String... cells) {
+	/** One CSV line; cells are quoted and can't be read as formulas. */
+	public static String csvRow(String... cells) {
 		StringBuilder row = new StringBuilder();
 		for (int i = 0; i < cells.length; i++) {
 			row.append((i == 0) ? "" : ",").append(csvCell(cells[i]));

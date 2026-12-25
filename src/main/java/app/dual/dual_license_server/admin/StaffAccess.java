@@ -13,8 +13,10 @@ import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.auth.EmailCodeService;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.security.DataCipher;
@@ -28,6 +30,8 @@ public class StaffAccess {
 	private final StaffRepository staff;
 
 	private final DataCipher cipher;
+
+	private final EmailCodeService codes;
 
 	private final ReactiveMongoTemplate mongo;
 
@@ -59,9 +63,34 @@ public class StaffAccess {
 		return Mono.empty();
 	}
 
-	/** Step-up: a fresh code, else 401 {@code /problems/step-up-required}. Returns the staff member after the check. */
+	/** Whether the member has an authenticator; an INVITED one may have a secret they never confirmed. */
+	public static boolean hasAuthenticator(Staff member) {
+		return member.totpSecretEnc() != null && member.status() != Staff.Status.INVITED;
+	}
+
+	/**
+	 * Step-up: a fresh authenticator code, or the emailed code for a member without an authenticator,
+	 * else 401 {@code /problems/step-up-required}. Returns the staff member after the check.
+	 */
 	public Mono<Staff> stepUp(Staff member, String code) {
-		return accept(member, code).switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.STEP_UP_REQUIRED)));
+		return (hasAuthenticator(member) ? accept(member, code) : acceptEmailed(member, code))
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.STEP_UP_REQUIRED)));
+	}
+
+	/** Step-up to replace or remove an authenticator, which may be on a lost phone: the emailed code works too. */
+	Mono<Staff> stepUpOrEmailed(Staff member, String code) {
+		return accept(member, code).switchIfEmpty(Mono.defer(() -> acceptEmailed(member, code)))
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.STEP_UP_REQUIRED)));
+	}
+
+	/** Empty when the emailed code is missing, wrong, used or expired; too many tries stays 429. */
+	private Mono<Staff> acceptEmailed(Staff member, String code) {
+		if (!StringUtils.hasText(code)) {
+			return Mono.empty();
+		}
+		return this.codes.verifyStepUp(member.email(), code).map(_ -> member)
+			.onErrorResume(error -> ApiException.is(error, ErrorCode.INVALID_CODE) || ApiException.is(error, ErrorCode.CODE_EXPIRED),
+					_ -> Mono.empty());
 	}
 
 	/**

@@ -1,14 +1,11 @@
 package app.dual.dual_license_server.business.dto.request;
 
 import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
-
-import app.dual.dual_license_server.business.Business.LimitOverrides;
 
 /** Dev-only onboarding: the company, its Owner to invite, and the plan. */
 public record OnboardBusinessRequest(@NotBlank @Size(max = 120) String name, @Size(max = 200) String legalName,
@@ -19,7 +16,7 @@ public record OnboardBusinessRequest(@NotBlank @Size(max = 120) String name, @Si
 		@Size(max = 32) String contactPhone, @NotBlank @Email @Size(max = 254) String ownerEmail,
 		@NotBlank @Size(max = 80) String ownerName, Boolean ownerUsesSeat,
 		@Schema(example = "business_free") @NotBlank String planCode,
-		@Min(0) Integer seats, @Valid LimitOverrides limitOverrides) {
+		@Min(0) Integer seats) {
 
 	@Override
 	public String toString() {

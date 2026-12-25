@@ -23,17 +23,13 @@ import app.dual.dual_license_server.linkedaccount.LinkedAccount;
 public record Business(@Id String id, String name, String legalName, String gstin, String country, String address,
 		String website, String industry, String teamSize, String billingEmail, String contactName,
 		String contactPhoneEnc, String logoUrl, String ownerUserId, String planCode, int seats,
-		LimitOverrides limitOverrides, Status status, String suspendedReason, Instant createdAt, Instant updatedAt,
+		Status status, String suspendedReason, Instant createdAt, Instant updatedAt,
 		Policy policy, Instant deletionRequestedAt, String deletionRequestReason, Instant deletedAt) {
 
 	public enum Status {
 		ACTIVE, GRACE, RESTRICTED, SUSPENDED,
 		/** Closed by Theja: a tombstone kept for invoices and tax; refused everywhere like a suspended one. */
 		DELETED
-	}
-
-	/** Per-Business exceptions to the plan's limits; null fields keep the plan's value. */
-	public record LimitOverrides(Integer maxWorkspaces, Integer maxLinkedAccountsPerWorkspace) {
 	}
 
 	/**

@@ -13,5 +13,8 @@ import app.dual.dual_license_server.business.Business;
 public record BusinessBillingResponse(@Schema(example = "business-plus") String planCode, @Schema(example = "10") int seats,
 		Business.Status businessStatus, @Schema(nullable = true) BillingPeriod period,
 		@Schema(nullable = true) Subscription.Status status, @Schema(nullable = true) Instant currentPeriodEnd,
-		boolean cancelAtPeriodEnd, List<PaymentResponse> payments) {
+		boolean cancelAtPeriodEnd, List<PaymentResponse> payments,
+		@Schema(example = "accounts@acme.example", nullable = true) String billingEmail,
+		@Schema(example = "29ABCDE1234F1Z5", nullable = true) String gstin,
+		@Schema(description = "Razorpay's page to update the payment method, while the subscription is ACTIVE or PENDING.", nullable = true) String updatePaymentUrl) {
 }

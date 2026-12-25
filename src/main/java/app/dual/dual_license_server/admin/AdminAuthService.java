@@ -30,8 +30,8 @@ import app.dual.dual_license_server.common.security.DataCipher;
 import app.dual.dual_license_server.common.security.Totp;
 
 /**
- * Staff sign-in: an emailed code (staff emails are in the allowed domain), then a TOTP code
- * (enrolment on the first sign-in); refresh with rotation and logout. Tokens, codes and secrets
+ * Staff sign-in: an emailed code (staff emails are in the allowed domain), then a TOTP code;
+ * staff without an authenticator add one or skip it (not with {@code app.admin.require-totp}); refresh with rotation and logout. Tokens, codes and secrets
  * are never logged; refresh tokens and pending tokens are stored as SHA-256 only.
  */
 @Slf4j
@@ -87,8 +87,8 @@ public class AdminAuthService {
 
 	/**
 	 * {@code POST /admin/v1/auth/email/verify}: a good code (else 401 {@code /problems/invalid-code})
-	 * gives a {@code pendingToken} for the TOTP step: {@code next: TOTP}, or {@code ENROLL} with a
-	 * new secret for INVITED staff. Unknown and DISABLED staff get 403 {@code /problems/admin-not-staff}.
+	 * gives a {@code pendingToken} for the TOTP step: {@code next: TOTP}, or without an
+	 * authenticator {@code CHOOSE} (add one or skip; {@code ENROLL} when it is required) with a new secret. Unknown and DISABLED staff get 403 {@code /problems/admin-not-staff}.
 	 */
 	public Mono<AdminPendingSignInResponse> emailVerify(String email, String code, String ip) {
 		log.info("Admin sign-in email verify: email={}", EmailCodeService.normalize(email));
@@ -100,15 +100,16 @@ public class AdminAuthService {
 			.filter(member -> member.status() != Staff.Status.DISABLED)
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.ADMIN_NOT_STAFF)))
 			.flatMap(member -> {
-				if (member.status() == Staff.Status.ACTIVE) {
-					return pending(member).map(token -> new AdminPendingSignInResponse(token, AdminPendingSignInResponse.Next.TOTP,
+				if (StaffAccess.hasAuthenticator(member)) {
+					return pending(member, null).map(token -> new AdminPendingSignInResponse(token, AdminPendingSignInResponse.Next.TOTP,
 							null, null));
 				}
-				// INVITED: a new secret each time until they finish, so a half-done enrolment never lingers.
+				// Kept on the pending sign-in only, so a skipped or half-done enrolment never lingers.
 				String secret = Totp.newSecret();
-				return this.staff.save(member.withTotpSecretEnc(this.cipher.encrypt(secret)).withTotpLastStep(0))
-					.flatMap(this::pending)
-					.map(token -> new AdminPendingSignInResponse(token, AdminPendingSignInResponse.Next.ENROLL,
+				return pending(member, this.cipher.encrypt(secret))
+					.map(token -> new AdminPendingSignInResponse(token,
+							this.properties.requireTotp() ? AdminPendingSignInResponse.Next.ENROLL
+									: AdminPendingSignInResponse.Next.CHOOSE,
 							Totp.otpauthUri(member.email(), secret), secret));
 			});
 	}
@@ -129,7 +130,8 @@ public class AdminAuthService {
 			.flatMap(pending -> this.staff.findById(pending.staffId())
 				.filter(member -> member.status() != Staff.Status.DISABLED)
 				.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.ADMIN_NOT_STAFF)))
-				.flatMap(member -> this.access.accept(member, code)
+				.flatMap(member -> (pending.secretEnc() != null) ? enrol(pending, withoutAuthenticator(member.id()), code)
+						: this.access.accept(member, code)
 					.switchIfEmpty(Mono.defer(() -> wrongCode(id)))
 					// Single use: whoever removes the pending sign-in first continues.
 					.flatMap(accepted -> this.mongo.findAndRemove(Query.query(Criteria.where("_id").is(id)), StaffPendingSignIn.class)
@@ -137,6 +139,58 @@ public class AdminAuthService {
 						.thenReturn(accepted))))
 			.flatMap(member -> this.staff.save(member.withStatus(Staff.Status.ACTIVE).withLastActiveAt(now)))
 			.flatMap(member -> startSession(member, ip, now));
+	}
+
+	/**
+	 * {@code POST /admin/v1/auth/skip-totp}: starts the session of a {@code next: CHOOSE} sign-in without
+	 * an authenticator (INVITED staff become ACTIVE). 403 {@code /problems/totp-enrolment-required} when
+	 * one is required; the token of a sign-in that asks for an existing authenticator is refused.
+	 */
+	public Mono<AdminSession> skipTotp(String pendingToken, String ip) {
+		if (this.properties.requireTotp()) {
+			return Mono.error(new ApiException(ErrorCode.TOTP_ENROLMENT_REQUIRED));
+		}
+		SignInBudget budget = SignInBudget.ADMIN_TOTP;
+		Instant now = this.clock.instant();
+		Query skippable = Query.query(Criteria.where("_id").is(Hashes.sha256(pendingToken)).and("secretEnc").ne(null)
+			.and("expiresAt").gt(now));
+		return this.rateLimiter.check(budget.keyPrefix + ip, budget.perHour, SignInBudget.WINDOW)
+			.then(this.mongo.findAndRemove(skippable, StaffPendingSignIn.class))
+			.flatMap(pending -> this.mongo.findAndModify(withoutAuthenticator(pending.staffId()),
+					new Update().set("status", Staff.Status.ACTIVE).set("lastActiveAt", now).unset("totpSecretEnc"),
+					FindAndModifyOptions.options().returnNew(true), Staff.class))
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_PENDING_SIGN_IN)))
+			.flatMap(member -> startSession(member, ip, now));
+	}
+
+	/** {@code POST /admin/v1/auth/step-up/email}: a code for a sensitive action to the signed-in member. */
+	public Mono<Void> stepUpEmail(StaffPrincipal principal) {
+		return this.access.caller(principal, StaffRole.values())
+			.flatMap(caller -> this.codes.startStepUp(caller.email(), caller.name()));
+	}
+
+	/** The member while they are not disabled and have no (confirmed) authenticator. */
+	private static Query withoutAuthenticator(String staffId) {
+		return Query.query(Criteria.where("_id").is(staffId).and("status").ne(Staff.Status.DISABLED)
+			.orOperator(Criteria.where("status").is(Staff.Status.INVITED), Criteria.where("totpSecretEnc").isNull()));
+	}
+
+	/**
+	 * Makes the pending secret the authenticator of the member {@code target} matches, given a good code
+	 * from it. A wrong code counts ({@link #wrongCode}); a used pending or a member who no longer
+	 * matches is 401 {@code /problems/invalid-pending-sign-in}.
+	 */
+	Mono<Staff> enrol(StaffPendingSignIn pending, Query target, String code) {
+		Instant now = this.clock.instant();
+		long step = Totp.matchingStep(this.cipher.decrypt(pending.secretEnc()), code, now, 0);
+		if (step < 0) {
+			return wrongCode(pending.id());
+		}
+		return this.mongo.findAndRemove(Query.query(Criteria.where("_id").is(pending.id()).and("secretEnc").is(pending.secretEnc())),
+				StaffPendingSignIn.class)
+			.flatMap(_ -> this.mongo.findAndModify(target, new Update().set("totpSecretEnc", pending.secretEnc())
+				.set("totpLastStep", step).set("totpEnrolledAt", now), FindAndModifyOptions.options().returnNew(true), Staff.class))
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_PENDING_SIGN_IN)));
 	}
 
 	/**
@@ -158,7 +212,9 @@ public class AdminAuthService {
 			.flatMap(session -> this.staff.findById(session.staffId())
 				.filter(member -> member.status() == Staff.Status.ACTIVE)
 				.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.ADMIN_SESSION_EXPIRED)))
-				.flatMap(member -> this.staff.save(member.withLastActiveAt(now)))
+				// Only this field: saving the whole document could undo a role, status or authenticator change.
+				.flatMap(member -> this.mongo.updateFirst(Query.query(Criteria.where("_id").is(member.id())),
+						new Update().set("lastActiveAt", now), Staff.class).thenReturn(member))
 				.map(member -> new AdminSession(this.mapper.toSession(this.tokens.issue(member, session.id()), member), next,
 						session.expiresAt())));
 	}
@@ -200,10 +256,10 @@ public class AdminAuthService {
 			.onErrorResume(DuplicateKeyException.class, _ -> this.staff.findByEmail(email));
 	}
 
-	private Mono<String> pending(Staff member) {
+	private Mono<String> pending(Staff member, String secretEnc) {
 		String token = Hashes.randomToken();
 		return this.mongo.insert(new StaffPendingSignIn(Hashes.sha256(token), member.id(), 0,
-				this.clock.instant().plus(PENDING_TTL))).thenReturn(token);
+				this.clock.instant().plus(PENDING_TTL), secretEnc)).thenReturn(token);
 	}
 
 	/** Counts a wrong code; the fifth removes the pending sign-in. Always 401 {@code /problems/invalid-totp}. */

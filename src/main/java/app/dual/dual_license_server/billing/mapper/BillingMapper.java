@@ -35,6 +35,9 @@ public interface BillingMapper {
 	@Mapping(target = "status", source = "subscription.status")
 	@Mapping(target = "currentPeriodEnd", source = "subscription.currentPeriodEnd")
 	@Mapping(target = "cancelAtPeriodEnd", source = "subscription.cancelAtPeriodEnd")
-	BusinessBillingResponse toBusinessBilling(Business business, Subscription subscription, List<PaymentResponse> payments);
+	@Mapping(target = "billingEmail", source = "business.billingEmail")
+	@Mapping(target = "gstin", source = "business.gstin")
+	BusinessBillingResponse toBusinessBilling(Business business, Subscription subscription, List<PaymentResponse> payments,
+			String updatePaymentUrl);
 
 }

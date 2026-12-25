@@ -39,6 +39,8 @@ public class WebhookService {
 
 	private final SubscriptionService subscriptions;
 
+	private final RefundService refunds;
+
 	private final JsonMapper json;
 
 	private final Clock clock;
@@ -54,7 +56,7 @@ public class WebhookService {
 				this.clock.instant(), null, null);
 		Query byId = Query.query(Criteria.where("_id").is(id));
 		return this.mongo.insert(stored)
-			.flatMap(_ -> this.subscriptions.handleEvent(type, event)
+			.flatMap(_ -> process(type, event)
 				.then(this.mongo.updateFirst(byId, new Update().set("processedAt", this.clock.instant()), BillingEvent.class))
 				.onErrorResume(error -> {
 					log.warn("Razorpay event {} ({}) failed: {}", id, type, error.getClass().getSimpleName());
@@ -72,18 +74,23 @@ public class WebhookService {
 	public Mono<Void> retryFailed() {
 		Query failed = Query.query(Criteria.where("source").is(Subscription.Source.RAZORPAY).and("error").ne(null)
 			.and("processedAt").isNull().and("receivedAt").gte(this.clock.instant().minus(Duration.ofDays(3))));
-		return this.mongo.find(failed, BillingEvent.class)
-			.concatMap(stored -> {
-				Query byId = Query.query(Criteria.where("_id").is(stored.id()));
-				return this.subscriptions.handleEvent(stored.type(), parse(stored.payload().getBytes(StandardCharsets.UTF_8)))
-					.then(this.mongo.updateFirst(byId, new Update().set("processedAt", this.clock.instant()).unset("error"),
-							BillingEvent.class))
-					.onErrorResume(error -> {
-						log.warn("Razorpay event {} ({}) failed again: {}", stored.id(), stored.type(), error.getClass().getSimpleName());
-						return this.mongo.updateFirst(byId, new Update().set("error", describe(error)), BillingEvent.class);
-					});
+		return this.mongo.find(failed, BillingEvent.class).concatMap(this::retry).then();
+	}
+
+	/** Processes a stored event again; never fails (the result is saved on the event). */
+	public Mono<Void> retry(BillingEvent stored) {
+		Query byId = Query.query(Criteria.where("_id").is(stored.id()));
+		return process(stored.type(), parse(stored.payload().getBytes(StandardCharsets.UTF_8)))
+			.then(this.mongo.updateFirst(byId, new Update().set("processedAt", this.clock.instant()).unset("error"), BillingEvent.class))
+			.onErrorResume(error -> {
+				log.warn("Razorpay event {} ({}) failed again: {}", stored.id(), stored.type(), error.getClass().getSimpleName());
+				return this.mongo.updateFirst(byId, new Update().set("error", describe(error)), BillingEvent.class);
 			})
 			.then();
+	}
+
+	private Mono<Void> process(String type, JsonNode event) {
+		return type.startsWith("refund.") ? this.refunds.handleEvent(type, event) : this.subscriptions.handleEvent(type, event);
 	}
 
 	private JsonNode parse(byte[] body) {

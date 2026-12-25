@@ -28,9 +28,8 @@ public record AdminBusinessDetailResponse(String id, String name, @Schema(nullab
 			@Schema(nullable = true) Instant inviteExpiresAt) {
 	}
 
-	@Schema(name = "AdminBusinessLimits", description = "The plan's limits, the Business's overrides (null: none) and the limits that apply.")
-	public record Limits(BusinessLimitsResponse plan, @Schema(nullable = true) Business.LimitOverrides override,
-			BusinessLimitsResponse effective) {
+	@Schema(name = "AdminBusinessLimits", description = "The plan's limits.")
+	public record Limits(BusinessLimitsResponse plan) {
 	}
 
 	@Schema(name = "AdminBusinessCounts")

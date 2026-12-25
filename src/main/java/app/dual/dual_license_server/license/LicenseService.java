@@ -126,7 +126,7 @@ public class LicenseService {
 					String token = sign(user, deviceId, limits, policy.orElse(null), jti, now, expiresAt, graceUntil);
 					License record = new License(jti, userId, deviceId, user.planCode(), now, expiresAt, null);
 					return this.licenses.insert(record)
-						.thenReturn(new LicenseResponse(token, user.planCode(), limits, expiresAt, graceUntil, now));
+						.thenReturn(new LicenseResponse(token, this.plans.canonicalCode(user.planCode()), limits, expiresAt, graceUntil, now));
 				}));
 	}
 
@@ -155,7 +155,7 @@ public class LicenseService {
 			.subject(user.id())
 			.claim("did", deviceId)
 			.claim("ed", (user.edition() != null) ? user.edition().name() : null)
-			.claim("plan", user.planCode())
+			.claim("plan", this.plans.canonicalCode(user.planCode()))
 			.claim("lim", lim)
 			.claim("pol", (policy == null) ? null : pol(policy))
 			.issueTime(Date.from(now))

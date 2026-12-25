@@ -4,6 +4,7 @@ import java.time.Instant;
 
 import lombok.With;
 import org.springframework.data.annotation.Id;
+import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 /**
@@ -12,6 +13,6 @@ import org.springframework.data.mongodb.core.mapping.Document;
  */
 @With
 @Document("billing_events")
-public record BillingEvent(@Id String id, Subscription.Source source, String type, String payload, Instant receivedAt,
+public record BillingEvent(@Id String id, Subscription.Source source, String type, String payload, @Indexed(name = "receivedAt") Instant receivedAt,
 		Instant processedAt, String error) {
 }

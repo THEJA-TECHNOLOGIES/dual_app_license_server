@@ -19,13 +19,17 @@ import reactor.util.function.Tuple2;
 import reactor.util.function.Tuples;
 
 import app.dual.dual_license_server.admin.event.StaffInvitedEvent;
+import app.dual.dual_license_server.admin.event.StaffTotpResetEvent;
 import app.dual.dual_license_server.billing.BillingPeriod;
 import app.dual.dual_license_server.billing.Payment;
 import app.dual.dual_license_server.billing.Plan;
 import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.billing.PlanPrice;
+import app.dual.dual_license_server.billing.Refund;
 import app.dual.dual_license_server.billing.Subscription;
 import app.dual.dual_license_server.billing.event.BillingEmailEvent;
+import app.dual.dual_license_server.billing.event.RefundProcessedEvent;
+import app.dual.dual_license_server.billing.event.RefundRequestedEvent;
 import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.business.BusinessService;
 import app.dual.dual_license_server.business.Workspace;
@@ -151,6 +155,38 @@ class EmailNotificationListener {
 	void onBilling(BillingEmailEvent event) {
 		send(event.kind().name().toLowerCase(), this.mongo.findById(event.subscriptionId(), Subscription.class)
 			.flatMap(sub -> recipient(sub).flatMap(to -> billingEmail(event, sub, to))));
+	}
+
+	/** The payer of a refund: as every billing email, the Business's billing email (else its Owner) or the user. */
+	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+	void onRefundProcessed(RefundProcessedEvent event) {
+		send("refund processed", this.mongo.findById(event.refundId(), Refund.class)
+			.flatMap(refund -> this.mongo.findById(refund.paymentId(), Payment.class)
+				.flatMap(payment -> this.mongo.findById(payment.subscriptionId(), Subscription.class)
+					.flatMap(sub -> recipient(sub).zipWith(currentPlan(sub)))
+					.flatMap(found -> this.sender.sendRefundProcessed(found.getT1().email(), found.getT1().displayName(), refund.amount(),
+							refund.currency(), payment.method(), refund.razorpayRefundId(),
+							(payment.razorpayInvoiceId() != null) ? payment.razorpayInvoiceId() : payment.razorpayPaymentId(),
+							refund.processedAt(), planName(found.getT2()))))));
+	}
+
+	private Mono<String> currentPlan(Subscription sub) {
+		return (sub.ownerType() == Subscription.OwnerType.USER) ? this.users.findById(sub.ownerId()).map(User::planCode)
+				: this.mongo.findById(sub.ownerId(), Business.class).map(Business::planCode);
+	}
+
+	/** Tells Theja support (the request is refused earlier when no support email is set). */
+	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+	void onRefundRequested(RefundRequestedEvent event) {
+		Payment payment = event.payment();
+		send("refund request", this.sender.sendRefundRequest(this.mail.supportEmail(), event.businessName(), event.businessId(),
+				event.requester(), payment.amount(), payment.currency(), payment.paidAt(), payment.razorpayPaymentId(),
+				payment.razorpayInvoiceId(), event.reason()));
+	}
+
+	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+	void onStaffTotpReset(StaffTotpResetEvent event) {
+		send("staff authenticator reset", this.sender.sendStaffTotpReset(event.email(), event.name(), event.resetBy(), event.resetAt()));
 	}
 
 	private Mono<Void> billingEmail(BillingEmailEvent event, Subscription sub, Recipient to) {

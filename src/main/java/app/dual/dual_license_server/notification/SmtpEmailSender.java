@@ -255,6 +255,38 @@ public class SmtpEmailSender implements EmailSender {
 		return html.toString();
 	}
 
+	@Override
+	public Mono<Void> sendRefundProcessed(String email, String displayName, long amount, String currency, String paymentMethod,
+			String refundId, String receiptNumber, Instant refundedAt, String currentPlanName) {
+		String refunded = money(amount, currency);
+		return send(email, "Your refund of " + refunded + " is on its way", "refund-processed",
+				Map.of("displayName", text(displayName), "refundAmount", refunded, "paymentMethod", paymentMethod(paymentMethod),
+						"refundId", refundId, "receiptNumber", receiptNumber, "refundedAt", date(refundedAt), "currentPlanName",
+						currentPlanName));
+	}
+
+	@Override
+	public Mono<Void> sendRefundRequest(String to, String businessName, String businessId, String requester, long amount,
+			String currency, Instant paidAt, String razorpayPaymentId, String razorpayInvoiceId, String reason) {
+		return send(to, "Refund requested: " + businessName, "refund-request",
+				Map.of("businessName", businessName, "businessId", businessId, "requester", requester, "amount", money(amount, currency),
+						"paidAt", date(paidAt), "razorpayPaymentId", razorpayPaymentId, "razorpayInvoiceId",
+						StringUtils.hasText(razorpayInvoiceId) ? razorpayInvoiceId : "-", "reason", reason));
+	}
+
+	@Override
+	public Mono<Void> sendStaffStepUpCode(String email, String name, String code) {
+		return send(email, "Your Theja Admin confirmation code: " + code, "staff-step-up-code",
+				Map.of("name", text(name), "email", email, "code", code, "expiresMinutes", "10"));
+	}
+
+	@Override
+	public Mono<Void> sendStaffTotpReset(String email, String name, String resetBy, Instant resetAt) {
+		return send(email, "Your Theja Admin two-step sign-in was reset", "staff-totp-reset",
+				Map.of("name", text(name), "email", email, "resetBy", text(resetBy), "resetAt", format(resetAt), "signInUrl",
+						this.properties.siteUrl() + "/admin"));
+	}
+
 	private Mono<Void> send(String to, String subject, String template, Map<String, String> values) {
 		return Mono.fromCallable(() -> render(template, values)).flatMap(html -> deliver(to, subject, html));
 	}

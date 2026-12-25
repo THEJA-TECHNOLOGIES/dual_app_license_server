@@ -19,8 +19,12 @@ import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
 import app.dual.dual_license_server.auth.AuthTestSupport;
+import app.dual.dual_license_server.billing.Plan;
+import app.dual.dual_license_server.billing.PlanCatalog;
+import app.dual.dual_license_server.common.PlanProperties;
 import app.dual.dual_license_server.linkedaccount.LinkedAccount;
 import app.dual.dual_license_server.linkedaccount.LinkedAccountRepository;
+import app.dual.dual_license_server.user.User;
 
 /** Workspaces, workspace roles, workspace linked accounts and what members sync. */
 class WorkspaceTests extends BusinessTestBase {
@@ -30,6 +34,9 @@ class WorkspaceTests extends BusinessTestBase {
 
 	@Autowired
 	LinkedAccountRepository linkedAccounts;
+
+	@Autowired
+	PlanCatalog catalog;
 
 	String businessId(Session s) {
 		return this.members.findByUserId(s.userId()).block().businessId();
@@ -57,9 +64,31 @@ class WorkspaceTests extends BusinessTestBase {
 			.headers(h -> h.setBearerAuth(caller.access())).bodyValue(Map.of("role", role)).exchange().expectStatus().isNoContent();
 	}
 
-	void overrides(Session owner, Integer workspaces, Integer perWorkspace) {
-		this.mongo.updateFirst(Query.query(Criteria.where("_id").is(businessId(owner))),
-				Update.update("limitOverrides", new Business.LimitOverrides(workspaces, perWorkspace)), Business.class).block();
+	/** Moves the Business to a plan of its own with this many linked accounts per workspace. */
+	void planWithPerWorkspace(Session owner, int perWorkspace) {
+		plan(owner, -1, perWorkspace);
+	}
+
+	/** Moves the Business to a plan of its own with these limits (-1 = unlimited). */
+	void plan(Session owner, int workspaces, int perWorkspace) {
+		String code = "business_" + UUID.randomUUID();
+		this.mongo.insert(new Plan(code, User.Edition.BUSINESS, "Per workspace",
+				new PlanProperties.Plan(-1, -1, true, true, false, workspaces, perWorkspace, 0), true, 2, null, false, Instant.now(), "test")).block();
+		this.catalog.reload().block();
+		this.mongo.updateFirst(Query.query(Criteria.where("_id").is(businessId(owner))), Update.update("planCode", code),
+				Business.class).block();
+	}
+
+	List<String> lockedWorkspaces(Session caller) {
+		return JsonPath.read(body(get("/v1/business/workspaces", caller)), "$.workspaces[?(@.locked == true)].id");
+	}
+
+	List<String> lockedAccounts(Session caller) {
+		return JsonPath.read(body(get("/v1/business/linked-accounts", caller)), "$[?(@.locked == true)].id");
+	}
+
+	static void refusedAsLocked(WebTestClient.ResponseSpec spec) {
+		spec.expectStatus().isEqualTo(409).expectBody().jsonPath("$.type").isEqualTo("/problems/plan-limit-locked");
 	}
 
 	String body(WebTestClient.ResponseSpec spec) {
@@ -67,16 +96,14 @@ class WorkspaceTests extends BusinessTestBase {
 	}
 
 	@Test
-	void workspaceLimitFromThePlanAndTheOverride() {
+	void workspaceLimitFromThePlan() {
 		Session owner = ownerOf("business-free", 0);
 		workspace(owner, "One");
 		workspace(owner, "Two");
 		post("/v1/business/workspaces", owner, Map.of("name", "Three")).expectStatus().isEqualTo(409).expectBody()
 			.jsonPath("$.type").isEqualTo("/problems/plan-limit")
 			.jsonPath("$.limit").isEqualTo(2);
-		overrides(owner, 3, null);
-		workspace(owner, "Three");
-		get("/v1/business/workspaces", owner).expectBody().jsonPath("$.usage.used").isEqualTo(3).jsonPath("$.usage.limit").isEqualTo(3)
+		get("/v1/business/workspaces", owner).expectBody().jsonPath("$.usage.used").isEqualTo(2).jsonPath("$.usage.limit").isEqualTo(2)
 			.jsonPath("$.workspaces[0].linkedAccounts.limit").isEqualTo(5)
 			.jsonPath("$.workspaces[0].allowedTypes.length()").isEqualTo(LinkedAccount.Type.values().length);
 	}
@@ -99,7 +126,7 @@ class WorkspaceTests extends BusinessTestBase {
 
 		this.mongo.updateFirst(Query.query(Criteria.where("_id").is(three)),
 				Update.update("archivedAt", Instant.now().minus(Duration.ofDays(31))), Workspace.class).block();
-		overrides(owner, 5, null);
+		post("/v1/business/workspaces/" + one + "/archive", owner, Map.of()).expectStatus().isNoContent();
 		post("/v1/business/workspaces/" + three + "/restore", owner, Map.of()).expectStatus().isEqualTo(409)
 			.expectBody().jsonPath("$.type").isEqualTo("/problems/restore-window-passed");
 	}
@@ -193,7 +220,7 @@ class WorkspaceTests extends BusinessTestBase {
 	@Test
 	void linkedAccountsOfAWorkspace() {
 		Session owner = ownerOf("business-pro", 10);
-		overrides(owner, null, 2);
+		planWithPerWorkspace(owner, 2);
 		String ws = workspace(owner, "Bakery");
 		String other = workspace(owner, "Cafe");
 		String id = addAccount(owner, ws, "Bakery WhatsApp", "+91 98765 43210");
@@ -336,6 +363,161 @@ class WorkspaceTests extends BusinessTestBase {
 		assertThat(this.workspaceMembers.findByUserId(manager.userId()).collectList().block()).hasSize(1);
 		post("/v1/business/members/" + manager.userId() + "/remove", owner, Map.of()).expectStatus().isNoContent();
 		assertThat(this.workspaceMembers.findByUserId(manager.userId()).collectList().block()).isEmpty();
+	}
+
+	@Test
+	void aDowngradeLocksTheNewestWorkspacesAndAccounts() {
+		Session owner = ownerOf("business-pro", 10);
+		String a = workspace(owner, "A");
+		String b = workspace(owner, "B");
+		String c = workspace(owner, "C");
+		addAccount(owner, a, "A1", "a1");
+		addAccount(owner, a, "A2", "a2");
+		String a3 = addAccount(owner, a, "A3", "a3");
+		addAccount(owner, b, "B1", "b1");
+		String c1 = addAccount(owner, c, "C1", "c1");
+		String c2 = addAccount(owner, c, "C2", "c2");
+		assertThat(lockedWorkspaces(owner)).isEmpty(); // business-pro: both limits are -1
+		assertThat(lockedAccounts(owner)).isEmpty();
+
+		plan(owner, 2, 2);
+		assertThat(lockedWorkspaces(owner)).containsExactly(c);
+		// C holds only two, but a locked workspace locks all of them.
+		assertThat(lockedAccounts(owner)).containsExactlyInAnyOrder(a3, c1, c2);
+		get("/v1/business/workspaces/" + c, owner).expectStatus().isOk().expectBody().jsonPath("$.locked").isEqualTo(true);
+		assertThat((List<String>) JsonPath.read(body(get("/v1/business/stats", owner)), "$.perWorkspace[?(@.locked == true)].workspaceId"))
+			.containsExactly(c);
+
+		plan(owner, -1, 2);
+		assertThat(lockedWorkspaces(owner)).isEmpty();
+		assertThat(lockedAccounts(owner)).containsExactly(a3);
+		plan(owner, 2, -1);
+		assertThat(lockedWorkspaces(owner)).containsExactly(c);
+		assertThat(lockedAccounts(owner)).containsExactlyInAnyOrder(c1, c2);
+		plan(owner, -1, -1);
+		assertThat(lockedWorkspaces(owner)).isEmpty();
+		assertThat(lockedAccounts(owner)).isEmpty();
+	}
+
+	@Test
+	void lockedItemsRefuseChanges() {
+		Session owner = ownerOf("business-pro", 10);
+		Session plain = member(owner, null);
+		Session other = member(owner, null);
+		String a = workspace(owner, "A");
+		String b = workspace(owner, "B");
+		String a1 = addAccount(owner, a, "A1", "a1");
+		String a2 = addAccount(owner, a, "A2", "a2");
+		String b1 = addAccount(owner, b, "B1", "b1");
+		role(owner, b, plain, "MEMBER");
+		plan(owner, 1, 1);
+
+		refusedAsLocked(patch("/v1/business/workspaces/" + b, owner, Map.of("notes", "x")));
+		refusedAsLocked(post("/v1/business/workspaces/" + b + "/linked-accounts", owner, account("B2", "WHATSAPP", "b2")));
+		refusedAsLocked(put("/v1/business/workspaces/" + b + "/members/" + other.userId(), owner, Map.of("role", "MEMBER")));
+		refusedAsLocked(post("/v1/business/invites", owner, Map.of("emails", List.of(randomEmail()), "workspaceRoles",
+				List.of(Map.of("workspaceId", b, "role", "MEMBER")))));
+		refusedAsLocked(patch("/v1/business/linked-accounts/" + a2, owner, Map.of("label", "x")));
+		refusedAsLocked(patch("/v1/business/linked-accounts/" + b1, owner, Map.of("label", "x")));
+		refusedAsLocked(put("/v1/linked-accounts/" + a2 + "/device", owner, Map.of()));
+		refusedAsLocked(put("/v1/linked-accounts/" + b1 + "/device", plain, Map.of()));
+
+		patch("/v1/business/workspaces/" + a, owner, Map.of("notes", "x")).expectStatus().isOk();
+		patch("/v1/business/linked-accounts/" + a1, owner, Map.of("label", "x")).expectStatus().isOk();
+		put("/v1/linked-accounts/" + a1 + "/device", owner, Map.of()).expectStatus().isNoContent();
+		delete("/v1/linked-accounts/" + a2 + "/device", owner).expectStatus().isNoContent();
+	}
+
+	@Test
+	void setRolesKeepsAnUnchangedRoleInALockedWorkspace() {
+		Session owner = ownerOf("business-pro", 10);
+		Session plain = member(owner, null);
+		String a = workspace(owner, "A");
+		String b = workspace(owner, "B");
+		role(owner, b, plain, "MEMBER");
+		plan(owner, 1, -1);
+		String uri = "/v1/business/members/" + plain.userId() + "/workspace-roles";
+
+		refusedAsLocked(put(uri, owner, List.of(Map.of("workspaceId", b, "role", "MANAGER"))));
+		put(uri, owner, List.of(Map.of("workspaceId", a, "role", "MEMBER"), Map.of("workspaceId", b, "role", "MEMBER")))
+			.expectStatus().isNoContent();
+		assertThat(this.workspaceMembers.findByUserId(plain.userId()).map(WorkspaceMember::workspaceId).collectList().block())
+			.containsExactlyInAnyOrder(a, b);
+		put(uri, owner, List.of(Map.of("workspaceId", a, "role", "MEMBER"))).expectStatus().isNoContent();
+		refusedAsLocked(put(uri, owner, List.of(Map.of("workspaceId", b, "role", "MEMBER"))));
+	}
+
+	@Test
+	void deletingOrArchivingUnlocksTheNext() {
+		Session owner = ownerOf("business-pro", 10);
+		String a = workspace(owner, "A");
+		String b = workspace(owner, "B");
+		String c = workspace(owner, "C");
+		String a1 = addAccount(owner, a, "A1", "a1");
+		String a2 = addAccount(owner, a, "A2", "a2");
+		String a3 = addAccount(owner, a, "A3", "a3");
+		String b1 = addAccount(owner, b, "B1", "b1");
+		plan(owner, 1, 1);
+		assertThat(lockedWorkspaces(owner)).containsExactlyInAnyOrder(b, c);
+		assertThat(lockedAccounts(owner)).containsExactlyInAnyOrder(a2, a3, b1);
+
+		delete("/v1/business/linked-accounts/" + a1, owner).expectStatus().isNoContent();
+		assertThat(lockedAccounts(owner)).containsExactlyInAnyOrder(a3, b1);
+		delete("/v1/business/linked-accounts/" + a3, owner).expectStatus().isNoContent(); // a locked one can go too
+		assertThat(lockedAccounts(owner)).containsExactly(b1);
+
+		post("/v1/business/workspaces/" + a + "/archive", owner, Map.of()).expectStatus().isNoContent();
+		assertThat(lockedWorkspaces(owner)).containsExactly(c);
+		assertThat(lockedAccounts(owner)).isEmpty();
+		post("/v1/business/workspaces/" + c + "/archive", owner, Map.of()).expectStatus().isNoContent();
+		assertThat(lockedWorkspaces(owner)).isEmpty();
+	}
+
+	@Test
+	void aRestrictedBusinessIsLockedToTheFreeLimits() {
+		Session owner = ownerOf("business-pro", 10);
+		workspace(owner, "A");
+		workspace(owner, "B");
+		String c = workspace(owner, "C");
+		Query business = Query.query(Criteria.where("_id").is(businessId(owner)));
+		this.mongo.updateFirst(business, Update.update("status", Business.Status.RESTRICTED), Business.class).block();
+		assertThat(lockedWorkspaces(owner)).containsExactly(c); // business-free allows two
+		get("/v1/business", owner).expectStatus().isOk().expectBody().jsonPath("$.limits.workspaces").isEqualTo(2);
+		this.mongo.updateFirst(business, Update.update("status", Business.Status.GRACE), Business.class).block();
+		assertThat(lockedWorkspaces(owner)).isEmpty();
+	}
+
+	@Test
+	void everySyncCarriesTheWholeLockState() {
+		Session owner = ownerOf("business-pro", 10);
+		Session plain = member(owner, null);
+		String a = workspace(owner, "A");
+		String b = workspace(owner, "B");
+		String c = workspace(owner, "C");
+		String a1 = addAccount(owner, a, "A1", "a1");
+		String a2 = addAccount(owner, a, "A2", "a2");
+		addAccount(owner, b, "B1", "b1");
+		String b2 = addAccount(owner, b, "B2", "b2");
+		String c1 = addAccount(owner, c, "C1", "c1");
+		role(owner, a, plain, "MEMBER");
+		role(owner, c, plain, "MEMBER");
+		String first = body(get("/v1/linked-accounts", plain));
+		assertThat((List<?>) JsonPath.read(first, "$.lockedLinkedAccountIds")).isEmpty();
+
+		plan(owner, 2, 1);
+		String delta = body(get("/v1/linked-accounts?since=" + JsonPath.read(first, "$.serverTime"), plain));
+		assertThat((Boolean) JsonPath.read(delta, "$.full")).isFalse();
+		assertThat((List<?>) JsonPath.read(delta, "$.items")).isEmpty();
+		assertThat((List<String>) JsonPath.read(delta, "$.workspaces[?(@.locked == false)].id")).containsExactly(a);
+		assertThat((List<String>) JsonPath.read(delta, "$.workspaces[?(@.locked == true)].id")).containsExactly(c);
+		// B2 is locked as well, but this member can't use B.
+		assertThat((List<String>) JsonPath.read(delta, "$.lockedLinkedAccountIds")).containsExactlyInAnyOrder(a2, c1);
+
+		String full = body(get("/v1/linked-accounts", plain));
+		assertThat((List<String>) JsonPath.read(full, "$.items[?(@.locked == false)].id")).containsExactly(a1);
+		assertThat((List<String>) JsonPath.read(full, "$.items[?(@.locked == true)].id")).containsExactlyInAnyOrder(a2, c1);
+		assertThat((List<String>) JsonPath.read(body(get("/v1/linked-accounts", owner)), "$.lockedLinkedAccountIds"))
+			.containsExactlyInAnyOrder(a2, b2, c1);
 	}
 
 }

@@ -3,16 +3,39 @@ package app.dual.dual_license_server.business;
 import static app.dual.dual_license_server.auth.AuthTestSupport.randomEmail;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import com.jayway.jsonpath.JsonPath;
 import com.nimbusds.jwt.SignedJWT;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
+
+import app.dual.dual_license_server.billing.Plan;
+import app.dual.dual_license_server.billing.PlanCatalog;
+import app.dual.dual_license_server.common.PlanProperties;
+import app.dual.dual_license_server.user.User;
 
 /** The Business policy: endpoints, enforcement and what members get. */
 class PolicyTests extends BusinessTestBase {
+
+	@Autowired
+	PlanCatalog catalog;
+
+	/** Stores a new plan with App Lock on or off; returns its code. */
+	String planWithAppLock(User.Edition edition, boolean appLock) {
+		String code = edition.name().toLowerCase() + "_" + UUID.randomUUID();
+		this.mongo.insert(new Plan(code, edition, "App Lock " + appLock,
+				new PlanProperties.Plan(-1, -1, true, true, false, appLock, -1, -1, 0), true, 2, null, false, Instant.now(), "test")).block();
+		this.catalog.reload().block();
+		return code;
+	}
 
 	static Map<String, Object> policy(boolean lock, List<String> types, Integer max) {
 		Map<String, Object> body = new HashMap<>(Map.of("requireLock", lock, "allowedTypes", types));
@@ -101,6 +124,45 @@ class PolicyTests extends BusinessTestBase {
 		String personalLicense = post("/v1/licenses", personal, Map.of()).expectStatus().isOk().expectBody(String.class)
 			.returnResult().getResponseBody();
 		assertThat(SignedJWT.parse(JsonPath.read(personalLicense, "$.license")).getJWTClaimsSet().getClaim("pol")).isNull();
+	}
+
+	@Test
+	void appLockFollowsThePlan() {
+		Session personal = googleSignUp(randomEmail());
+		Session owner = ownerOf("business-pro", 10);
+		Session plain = member(owner, null);
+		for (boolean appLock : List.of(true, false)) {
+			this.users.save(this.users.findById(personal.userId()).block().withPlanCode(planWithAppLock(User.Edition.PERSONAL, appLock))).block();
+			get("/v1/me", personal).expectStatus().isOk().expectBody().jsonPath("$.appLock").isEqualTo(appLock);
+
+			String code = planWithAppLock(User.Edition.BUSINESS, appLock);
+			Business business = this.businesses.findById(this.members.findByUserId(owner.userId()).block().businessId()).block();
+			this.businesses.save(business.withPlanCode(code)).block();
+			this.mongo.updateMulti(Query.query(Criteria.where("_id").in(owner.userId(), plain.userId())), Update.update("planCode", code),
+					User.class).block();
+			get("/v1/me", plain).expectStatus().isOk().expectBody().jsonPath("$.appLock").isEqualTo(appLock);
+			get("/v1/business", owner).expectStatus().isOk().expectBody().jsonPath("$.limits.appLock").isEqualTo(appLock);
+		}
+	}
+
+	@Test
+	void anOldPlanCodeIsShownAsTheRenamedPlan() {
+		Session personal = googleSignUp(randomEmail());
+		this.users.save(this.users.findById(personal.userId()).block().withPlanCode("pro")).block();
+		// Tests store the old codes too; production has only the renamed ones.
+		Plan old = this.mongo.findById("pro", Plan.class).block();
+		this.mongo.remove(old).block();
+		this.catalog.reload().block();
+		try {
+			get("/v1/me", personal).expectStatus().isOk().expectBody().jsonPath("$.planCode").isEqualTo("personal_pro")
+				.jsonPath("$.limits.linkedAccounts").isEqualTo(-1);
+			post("/v1/licenses", personal, Map.of()).expectStatus().isOk().expectBody().jsonPath("$.plan").isEqualTo("personal_pro");
+			assertThat(this.users.findById(personal.userId()).block().planCode()).isEqualTo("pro");
+		}
+		finally {
+			this.mongo.insert(old).block();
+			this.catalog.reload().block();
+		}
 	}
 
 }

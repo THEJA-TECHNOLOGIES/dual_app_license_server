@@ -25,6 +25,7 @@ import reactor.core.publisher.Mono;
 import reactor.util.function.Tuple2;
 import reactor.util.function.Tuples;
 
+import app.dual.dual_license_server.business.BusinessLocks.Locks;
 import app.dual.dual_license_server.business.BusinessService.Caller;
 import app.dual.dual_license_server.business.dto.request.UpdateWorkspaceRequest;
 import app.dual.dual_license_server.business.dto.request.WorkspaceGrantRequest;
@@ -80,6 +81,8 @@ public class WorkspaceService {
 
 	private final ProductEventService productEvents;
 
+	private final BusinessLocks locks;
+
 	private final AuditService audit;
 
 	private final Clock clock;
@@ -111,7 +114,7 @@ public class WorkspaceService {
 			Flux<Workspace> visible = isAdmin(caller) ? all : managedIds(userId).flatMapMany(ids -> ids.isEmpty()
 					? Flux.error(new ApiException(ErrorCode.BUSINESS_ROLE_REQUIRED))
 					: all.filter(w -> w.archivedAt() == null && ids.contains(w.id())));
-			return visible.concatMap(w -> toResponse(b, w))
+			return this.locks.locks(b).flatMapMany(locks -> visible.concatMap(w -> toResponse(b, w, locks)))
 				.collectList()
 				.zipWith(this.workspaces.countByBusinessIdAndArchivedAtIsNull(b.id()))
 				.map(found -> new WorkspacesResponse(found.getT1(),
@@ -161,10 +164,11 @@ public class WorkspaceService {
 
 	/**
 	 * {@code PATCH /v1/business/workspaces/{id}}: Owner, Admin or its MANAGERs; null fields stay.
-	 * Narrowing {@code allowedTypes} deletes nothing.
+	 * Narrowing {@code allowedTypes} deletes nothing. A locked one is 409 {@code /problems/plan-limit-locked}.
 	 */
 	public Mono<WorkspaceResponse> update(String userId, String workspaceId, UpdateWorkspaceRequest request) {
-		return caller(userId).flatMap(caller -> manageable(caller, workspaceId, false).flatMap(workspace -> {
+		return caller(userId).flatMap(caller -> manageable(caller, workspaceId, false)
+			.delayUntil(found -> this.locks.requireUnlocked(caller.business(), List.of(found.id()))).flatMap(workspace -> {
 			Workspace w = workspace;
 			Mono<Void> nameCheck = Mono.empty();
 			if (request.name() != null) {
@@ -268,10 +272,12 @@ public class WorkspaceService {
 	/**
 	 * {@code PUT .../members/{userId}}: Owner, Admin or its MANAGERs give or change a workspace
 	 * role. The target must be a member of this Business (404) who is active and not Billing (409
-	 * {@code /problems/invalid-workspace-member}).
+	 * {@code /problems/invalid-workspace-member}), the workspace not locked (409
+	 * {@code /problems/plan-limit-locked}).
 	 */
 	public Mono<Void> putMember(String userId, String workspaceId, String targetUserId, WorkspaceRole role) {
 		return caller(userId).flatMap(caller -> manageable(caller, workspaceId, false)
+			.delayUntil(workspace -> this.locks.requireUnlocked(caller.business(), List.of(workspace.id())))
 			.flatMap(workspace -> assignable(workspace.businessId(), targetUserId)
 				.then(grant(workspace, targetUserId, role, userId, this.clock.instant()))
 				.then(auditMember(caller, "workspace.member-set", workspace, targetUserId, Map.of("role", role.name())))));
@@ -290,7 +296,8 @@ public class WorkspaceService {
 	/**
 	 * {@code PUT /v1/business/members/{userId}/workspace-roles}: Owner or Admin replace all of a
 	 * member's workspace roles in one transaction (missing workspaces = no access). Each
-	 * workspace must be a non-archived one of this Business.
+	 * workspace must be a non-archived one of this Business; a new or changed role in a locked one
+	 * is 409 {@code /problems/plan-limit-locked} (unchanged and removed roles are fine).
 	 */
 	public Mono<Void> setRoles(String userId, String targetUserId, List<WorkspaceGrantRequest> grants) {
 		List<WorkspaceGrantRequest> wanted = (grants == null) ? List.of() : grants;
@@ -310,6 +317,10 @@ public class WorkspaceService {
 			Mono<Map<String, WorkspaceRole>> before = this.workspaceMembers.findByUserId(targetUserId)
 				.collectMap(WorkspaceMember::workspaceId, WorkspaceMember::role);
 			return target.then(liveWorkspaces(businessId, ids)).zipWith(before)
+				.delayUntil(found -> this.locks.requireUnlocked(caller.business(), wanted.stream()
+					.filter(grant -> found.getT2().get(grant.workspaceId()) != grant.role())
+					.map(WorkspaceGrantRequest::workspaceId)
+					.toList()))
 				.flatMap(found -> this.transactional.transactional(this.workspaceMembers.deleteByUserId(targetUserId)
 					.thenMany(Flux.fromIterable(wanted))
 					.concatMap(grant -> this.workspaceMembers.insert(newRole(found.getT1().get(grant.workspaceId()), targetUserId,
@@ -371,6 +382,11 @@ public class WorkspaceService {
 		}).defaultIfEmpty(new Access(List.of(), null));
 	}
 
+	/** What is locked in the caller's Business. */
+	public Mono<Locks> locks(String userId) {
+		return caller(userId).flatMap(caller -> this.locks.locks(caller.business()));
+	}
+
 	private Mono<Caller> caller(String userId) {
 		return this.business.caller(userId);
 	}
@@ -402,6 +418,10 @@ public class WorkspaceService {
 	}
 
 	private Mono<WorkspaceResponse> toResponse(Business b, Workspace workspace) {
+		return this.locks.locks(b).flatMap(locks -> toResponse(b, workspace, locks));
+	}
+
+	private Mono<WorkspaceResponse> toResponse(Business b, Workspace workspace, Locks locks) {
 		return this.linkedAccounts.countByWorkspaceIdAndDeletedAtIsNull(workspace.id())
 			.zipWith(this.workspaceMembers.findByWorkspaceId(workspace.id()).collectList())
 			.flatMap(found -> Flux.fromIterable(found.getT2())
@@ -410,7 +430,7 @@ public class WorkspaceService {
 				.collectList()
 				.map(managers -> this.mapper.toWorkspace(workspace,
 						new UsageResponse(found.getT1(), this.business.limits(b).linkedAccountsPerWorkspace()),
-						found.getT2().size(), managers)));
+						found.getT2().size(), managers, locks.workspaceIds().contains(workspace.id()))));
 	}
 
 	/** Gives or changes {@code targetUserId}'s role in {@code workspace} and records the access change. */

@@ -65,6 +65,28 @@ class LoggingEmailSender implements EmailSender {
 		return Mono.fromRunnable(() -> log.debug("Account deleted email for {}", mask(email)));
 	}
 
+	@Override
+	public Mono<Void> sendRefundProcessed(String email, String displayName, long amount, String currency, String paymentMethod,
+			String refundId, String receiptNumber, Instant refundedAt, String currentPlanName) {
+		return Mono.fromRunnable(() -> log.debug("Refund email for {}: {} {}", mask(email), amount, currency));
+	}
+
+	@Override
+	public Mono<Void> sendRefundRequest(String to, String businessName, String businessId, String requester, long amount,
+			String currency, Instant paidAt, String razorpayPaymentId, String razorpayInvoiceId, String reason) {
+		return Mono.fromRunnable(() -> log.debug("Refund request for {} from Business {}", mask(to), businessId));
+	}
+
+	@Override
+	public Mono<Void> sendStaffStepUpCode(String email, String name, String code) {
+		return Mono.fromRunnable(() -> log.debug("Staff step-up code for {}: {}", mask(email), code));
+	}
+
+	@Override
+	public Mono<Void> sendStaffTotpReset(String email, String name, String resetBy, Instant resetAt) {
+		return Mono.fromRunnable(() -> log.debug("Staff authenticator reset email for {}", mask(email)));
+	}
+
 	static String mask(String email) {
 		int at = email.indexOf('@');
 		return (at <= 1) ? "***" + email.substring(Math.max(at, 0)) : email.charAt(0) + "***" + email.substring(at);

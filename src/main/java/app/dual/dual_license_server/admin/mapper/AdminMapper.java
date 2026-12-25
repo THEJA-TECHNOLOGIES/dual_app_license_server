@@ -8,6 +8,7 @@ import java.util.List;
 import app.dual.dual_license_server.admin.DailyStats;
 import app.dual.dual_license_server.admin.Note;
 import app.dual.dual_license_server.admin.Staff;
+import app.dual.dual_license_server.admin.StaffSession;
 import app.dual.dual_license_server.admin.dto.request.AdminOnboardBusinessRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminUpdateBusinessRequest;
 import app.dual.dual_license_server.admin.dto.response.AnalyticsSnapshotResponse;
@@ -23,6 +24,7 @@ import app.dual.dual_license_server.admin.dto.response.AdminSessionResponse;
 import app.dual.dual_license_server.admin.dto.response.SearchResponse;
 import app.dual.dual_license_server.admin.dto.response.SignedInStaffResponse;
 import app.dual.dual_license_server.admin.dto.response.StaffResponse;
+import app.dual.dual_license_server.admin.dto.response.StaffSecurityResponse;
 import app.dual.dual_license_server.admin.dto.response.AdminWorkspaceResponse;
 import app.dual.dual_license_server.admin.dto.response.NoteResponse;
 import app.dual.dual_license_server.admin.dto.response.SiteHealthDomainResponse;
@@ -52,7 +54,12 @@ public interface AdminMapper {
 
 	AnalyticsSnapshotResponse toSnapshot(DailyStats stats);
 
+	@Mapping(target = "totpEnabled", expression = "java(app.dual.dual_license_server.admin.StaffAccess.hasAuthenticator(staff))")
 	StaffResponse toStaff(Staff staff);
+
+	@Mapping(target = "startedAt", source = "session.createdAt")
+	@Mapping(target = "lastRefreshAt", source = "session.lastUsedAt")
+	StaffSecurityResponse.Session toSecuritySession(StaffSession session, boolean current);
 
 	/** Events written before {@code actorType} and {@code scope} existed are a user's, in a Business. */
 	@Mapping(target = "actorType", defaultValue = "USER")

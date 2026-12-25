@@ -29,8 +29,8 @@ class AdminPriceTests extends BillingTestBase {
 	/** A new paid Personal plan without prices. */
 	String newPlan() {
 		String code = "personal_" + Ids.newId().replace("-", "");
-		this.mongo.insert(new Plan(code, User.Edition.PERSONAL, "Priced", PlanProperties.Plan.DEFAULT_FREE, true, 1, null, true,
-				CLOCK.instant(), "test")).block();
+		this.mongo.insert(new Plan(code, User.Edition.PERSONAL, "Priced",
+				new PlanProperties.Plan(1, 2, true, true, false, 0, 0, 0), true, 1, null, true, CLOCK.instant(), "test")).block();
 		this.catalog.reload().block();
 		return code;
 	}

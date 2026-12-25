@@ -32,7 +32,7 @@ import app.dual.dual_license_server.common.security.SigningKeys;
 
 /**
  * The {@code /admin/v1/**} filter chain, ahead of the {@code /v1} one: {@code /admin/v1/auth/**}
- * is open, everything else needs an admin access token ({@code aud admin}, our key and issuer,
+ * (but not its {@code step-up}) is open, everything else needs an admin access token ({@code aud admin}, our key and issuer,
  * unexpired) whose session is live and whose staff member is ACTIVE. User tokens ({@code aud app})
  * are refused here, as admin tokens are on {@code /v1}.
  */
@@ -53,7 +53,8 @@ public class AdminSecurityConfig {
 			.httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)
 			.formLogin(ServerHttpSecurity.FormLoginSpec::disable)
 			.logout(ServerHttpSecurity.LogoutSpec::disable)
-			.authorizeExchange(exchanges -> exchanges.pathMatchers("/admin/v1/auth/**").permitAll().anyExchange().authenticated())
+			.authorizeExchange(exchanges -> exchanges.pathMatchers("/admin/v1/auth/step-up/**").authenticated()
+				.pathMatchers("/admin/v1/auth/**").permitAll().anyExchange().authenticated())
 			.oauth2ResourceServer(oauth2 -> oauth2
 				.jwt(jwt -> jwt.jwtDecoder(adminTokenDecoder(keys, properties, staff, sessions, clock))
 					.jwtAuthenticationConverter(token -> Mono.just(new StaffAuthenticationToken(token))))

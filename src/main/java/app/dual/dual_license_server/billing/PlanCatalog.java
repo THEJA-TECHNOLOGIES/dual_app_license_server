@@ -71,7 +71,10 @@ public class PlanCatalog implements SmartInitializingSingleton {
 		reload().subscribe(null, error -> log.warn("Could not reload plans: {}", error.toString()));
 	}
 
-	/** Limits of a plan; an unknown plan code gets the edition's free plan or default free limits. */
+	/**
+	 * Limits of a plan; an unknown plan code gets the edition's free plan. With no free plan in the
+	 * database either, nothing is allowed ({@link PlanProperties.Plan#NONE}) and an error is logged.
+	 */
 	public PlanProperties.Plan limits(String planCode) {
 		Plan exact = find(planCode);
 		if (exact != null) {
@@ -79,9 +82,11 @@ public class PlanCatalog implements SmartInitializingSingleton {
 		}
 		User.Edition edition = (planCode != null && planCode.startsWith("business")) ? User.Edition.BUSINESS
 				: User.Edition.PERSONAL;
-		return freePlan(edition).map(Plan::limits)
-			.orElse(edition == User.Edition.BUSINESS ? PlanProperties.Plan.DEFAULT_BUSINESS_FREE
-					: PlanProperties.Plan.DEFAULT_FREE);
+		return freePlan(edition).map(Plan::limits).orElseGet(() -> {
+			log.error("No plan '{}' and no free {} plan in the database: nothing is allowed until an admin creates one",
+					planCode, edition);
+			return PlanProperties.Plan.NONE;
+		});
 	}
 
 	/** The free plan for an edition, if configured in the database. */
@@ -122,6 +127,12 @@ public class PlanCatalog implements SmartInitializingSingleton {
 	/** The stored plan, if any. */
 	public Optional<Plan> plan(String code) {
 		return Optional.ofNullable(find(code));
+	}
+
+	/** The stored plan's code (an old {@code pro} gives {@code personal_pro}), or {@code code} itself when no plan is found. */
+	public String canonicalCode(String code) {
+		Plan found = find(code);
+		return (found != null) ? found.code() : code;
 	}
 
 	/**

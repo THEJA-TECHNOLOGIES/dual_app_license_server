@@ -16,6 +16,7 @@ import app.dual.dual_license_server.admin.dto.request.StaffInviteRequest;
 import app.dual.dual_license_server.admin.dto.request.StaffUpdateRequest;
 import app.dual.dual_license_server.admin.dto.response.StaffResponse;
 import app.dual.dual_license_server.admin.event.StaffInvitedEvent;
+import app.dual.dual_license_server.admin.event.StaffTotpResetEvent;
 import app.dual.dual_license_server.admin.mapper.AdminMapper;
 import app.dual.dual_license_server.auth.EmailCodeService;
 import app.dual.dual_license_server.common.Ids;
@@ -39,6 +40,8 @@ public class AdminStaffService {
 	private final StaffAuditService audit;
 
 	private final AdminAuthService auth;
+
+	private final StaffSecurityService security;
 
 	private final AdminProperties properties;
 
@@ -85,7 +88,7 @@ public class AdminStaffService {
 
 	/**
 	 * {@code PATCH /admin/v1/staff/{id}}: a new role and/or status ACTIVE or DISABLED. Disabling
-	 * ends their sessions; enabling a member who never enrolled makes them INVITED again.
+	 * ends their sessions; enabling a member who never signed in makes them INVITED again.
 	 */
 	public Mono<StaffResponse> update(StaffPrincipal principal, String id, StaffUpdateRequest request) {
 		if (request.role() == null && request.status() == null) {
@@ -121,6 +124,22 @@ public class AdminStaffService {
 				}));
 	}
 
+	/**
+	 * {@code POST /admin/v1/staff/{id}/totp/reset}: for a lost phone. Clears the member's authenticator,
+	 * ends their sessions and emails them; one's own is changed in self-service (409).
+	 */
+	public Mono<Void> resetTotp(StaffPrincipal principal, String id, String reason, String totpCode) {
+		return this.access.caller(principal, StaffRole.OWNER)
+			.flatMap(caller -> target(id)
+				.flatMap(target -> notSelf(caller, target).thenReturn(target))
+				.flatMap(target -> this.access.stepUp(caller, totpCode).thenReturn(target))
+				.flatMap(target -> this.security.clearAuthenticator(target.id())
+					.then(this.auth.revokeSessions(target.id()))
+					.then(record(caller, "staff.totp-reset", target, reason, null))
+					.doOnSuccess(_ -> this.events.publishEvent(new StaffTotpResetEvent(target.email(), target.name(), caller.name(),
+							this.clock.instant())))));
+	}
+
 	private Mono<StaffResponse> apply(Staff caller, Staff target, StaffUpdateRequest request) {
 		Staff changed = target;
 		Mono<Void> records = Mono.empty();
@@ -138,7 +157,7 @@ public class AdminStaffService {
 			records = records.then(record(caller, "staff.disable", changed, request.reason(), null));
 		}
 		else if (request.status() == Staff.Status.ACTIVE && target.status() == Staff.Status.DISABLED) {
-			changed = changed.withStatus((target.totpSecretEnc() == null) ? Staff.Status.INVITED : Staff.Status.ACTIVE);
+			changed = changed.withStatus((target.totpSecretEnc() == null && target.lastActiveAt() == null) ? Staff.Status.INVITED : Staff.Status.ACTIVE);
 			records = records.then(record(caller, "staff.enable", changed, request.reason(), null));
 		}
 		Mono<Void> after = sessions.then(records);

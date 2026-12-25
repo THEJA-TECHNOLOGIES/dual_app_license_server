@@ -17,6 +17,7 @@ import org.springframework.data.mongodb.core.mapping.Document;
  * retries. A RevenueCat subscription (one per user, {@code externalId} {@code revenuecat:<userId>})
  * also holds {@code store} (APP_STORE, PLAY_STORE...), {@code productId} and {@code managementUrl};
  * its {@code currentPeriodEnd} is when access ends and {@code cancelAtPeriodEnd} means it won't renew.
+ * {@code shortUrl} is Razorpay's page to pay or update the payment method.
  */
 @With
 @Builder
@@ -26,17 +27,17 @@ public record Subscription(@Id String id, OwnerType ownerType, String ownerId, S
 		@Indexed(name = "externalId", unique = true) String externalId, String planCode, String razorpayPlanId,
 		BillingPeriod period, String region, int seats, Status status, Instant currentPeriodEnd, boolean cancelAtPeriodEnd,
 		Instant planEndedAt, Instant cancelRetryAt, Instant createdAt, Instant updatedAt, String store, String productId,
-		String managementUrl, boolean lifetime) {
+		String managementUrl, boolean lifetime, String shortUrl) {
 
 	@PersistenceCreator
 	public Subscription(String id, OwnerType ownerType, String ownerId, Source source, String externalId,
 			String planCode, String razorpayPlanId, BillingPeriod period, String region, int seats, Status status,
 			Instant currentPeriodEnd, boolean cancelAtPeriodEnd, Instant planEndedAt, Instant cancelRetryAt,
 			Instant createdAt, Instant updatedAt, String store, String productId, String managementUrl,
-			Boolean lifetime) {
+			Boolean lifetime, String shortUrl) {
 		this(id, ownerType, ownerId, source, externalId, planCode, razorpayPlanId, period, region, seats, status,
 				currentPeriodEnd, cancelAtPeriodEnd, planEndedAt, cancelRetryAt, createdAt, updatedAt, store, productId,
-				managementUrl, Boolean.TRUE.equals(lifetime));
+				managementUrl, Boolean.TRUE.equals(lifetime), shortUrl);
 	}
 
 	public enum OwnerType {

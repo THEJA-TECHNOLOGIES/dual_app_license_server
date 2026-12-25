@@ -214,7 +214,9 @@ public class SubscriptionService {
 		return this.mongo.findById(businessId, Business.class)
 			.zipWith(current(owner).map(Optional::of).defaultIfEmpty(Optional.empty()))
 			.zipWith(this.mongo.find(payments, Payment.class).map(this.mapper::toPayment).collectList())
-			.map(found -> this.mapper.toBusinessBilling(found.getT1().getT1(), found.getT1().getT2().orElse(null), found.getT2()));
+			.zipWith(subscribed(owner).mapNotNull(Subscription::shortUrl).defaultIfEmpty(""))
+			.map(found -> this.mapper.toBusinessBilling(found.getT1().getT1().getT1(), found.getT1().getT1().getT2().orElse(null),
+					found.getT1().getT2(), nullIfBlank(found.getT2())));
 	}
 
 	private Mono<Business> billingBusiness(String userId) {
@@ -264,7 +266,8 @@ public class SubscriptionService {
 					Instant now = this.clock.instant();
 					Subscription sub = new Subscription(Ids.newId(), owner.type(), owner.id(), Subscription.Source.RAZORPAY,
 							created.path("id").asString(), planCode, price.razorpayPlanId(), period, price.region(), quantity,
-							Status.CREATED, null, false, null, null, now, now, null, null, null, false);
+							Status.CREATED, null, false, null, null, now, now, null, null, null, false,
+							nullIfBlank(created.path("short_url").asString("")));
 					return this.mongo.insert(sub).thenReturn(new CheckoutResponse(sub.externalId(), this.properties.keyId(),
 							price.amount() * quantity, price.currency(), planName(planCode), quantity));
 				});
@@ -496,7 +499,7 @@ public class SubscriptionService {
 			});
 	}
 
-	/** Stores a charge once; a new one sends the receipt. */
+	/** Stores a charge once; a new one sends the receipt, then gets its invoice link (or the hourly job fetches it). */
 	Mono<Void> storePayment(Subscription sub, JsonNode payment) {
 		if (!payment.has("id")) {
 			return Mono.empty();
@@ -505,7 +508,7 @@ public class SubscriptionService {
 				(sub == null) ? null : sub.ownerId(), payment.path("id").asString(), nullIfBlank(payment.path("invoice_id").asString("")),
 				payment.path("amount").asLong(), payment.path("currency").asString(""), payment.path("status").asString(""),
 				Optional.ofNullable(epoch(payment.path("created_at"))).orElse(this.clock.instant()),
-				nullIfBlank(payment.path("method").asString("")));
+				nullIfBlank(payment.path("method").asString("")), null);
 		return this.mongo.insert(stored)
 			.doOnSuccess(saved -> {
 				if (sub != null && "captured".equals(saved.status())) {
@@ -513,7 +516,28 @@ public class SubscriptionService {
 				}
 			})
 			.onErrorResume(DuplicateKeyException.class, _ -> Mono.empty())
-			.then();
+			.filter(saved -> "captured".equals(saved.status()) && saved.razorpayInvoiceId() != null)
+			.flatMap(this::fetchInvoiceUrl);
+	}
+
+	/** Stores the invoice's page on the payment; a failure is only logged. */
+	private Mono<Void> fetchInvoiceUrl(Payment payment) {
+		return this.razorpay.fetchInvoice(payment.razorpayInvoiceId())
+			.mapNotNull(invoice -> nullIfBlank(invoice.path("short_url").asString("")))
+			.flatMap(url -> this.mongo.updateFirst(byId(payment.id()), new Update().set("invoiceUrl", url), Payment.class))
+			.then()
+			.onErrorResume(error -> {
+				log.warn("Could not fetch the invoice link of payment {}: {}", payment.id(), error.getClass().getSimpleName());
+				return Mono.empty();
+			});
+	}
+
+	/** Hourly: invoice links still missing on charges of the last 30 days (at most 100 per run, newest first). */
+	public Mono<Void> fetchMissingInvoiceUrls() {
+		Query missing = Query.query(Criteria.where("invoiceUrl").isNull().and("razorpayInvoiceId").ne(null).and("status").is("captured")
+			.and("paidAt").gte(this.clock.instant().minus(Duration.ofDays(30))))
+			.with(Sort.by(Sort.Direction.DESC, "paidAt")).limit(100);
+		return this.mongo.find(missing, Payment.class).concatMap(this::fetchInvoiceUrl).then();
 	}
 
 	// Webhook events

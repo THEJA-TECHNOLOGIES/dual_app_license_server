@@ -30,6 +30,7 @@ import app.dual.dual_license_server.billing.BillingTestSupport;
 import app.dual.dual_license_server.billing.Subscription;
 import app.dual.dual_license_server.billing.Subscription.Status;
 import app.dual.dual_license_server.billing.SubscriptionService;
+import app.dual.dual_license_server.common.Ids;
 
 /** Business plans through Razorpay: per-seat checkout, seats, plan changes and what payment trouble does. */
 class BusinessBillingTests extends BusinessTestBase {
@@ -145,6 +146,36 @@ class BusinessBillingTests extends BusinessTestBase {
 		emailed(owner, "plan-activated");
 		assertThat(sender().billingEmails()).filteredOn((owner.email() + " plan-activated")::equals).hasSize(1);
 		problem(post(BILLING + "/subscription", owner, order("business_pro", 6)), 409, "already-subscribed");
+	}
+
+	@Test
+	void theBillingPageShowsDetailsInvoicesAndTheUpdatePaymentLink() {
+		Session owner = ownerOf("business_free", 0);
+		Business b = business(owner);
+		this.businesses.save(b.withBillingEmail("accounts@acme.example").withGstin("29ABCDE1234F1Z5")).block();
+		String id = checkout(owner, "business_plus", 5);
+		get(BILLING, owner).expectStatus().isOk().expectBody().jsonPath("$.updatePaymentUrl").isEmpty(); // nothing paid yet
+		String paymentId = "pay_" + Ids.newId();
+		BillingTestSupport.razorpay(this.client, "subscription.charged", id, until(inDays(30)),
+				BillingTestSupport.payment(paymentId, id, "captured", 99500));
+		get(BILLING, owner).expectStatus().isOk().expectBody()
+			.jsonPath("$.billingEmail").isEqualTo("accounts@acme.example")
+			.jsonPath("$.gstin").isEqualTo("29ABCDE1234F1Z5")
+			.jsonPath("$.updatePaymentUrl").isEqualTo("https://rzp.test/s/" + id)
+			.jsonPath("$.payments[0].id").isNotEmpty()
+			.jsonPath("$.payments[0].invoiceUrl").isEqualTo("https://rzp.test/i/inv_" + paymentId);
+		event("subscription.pending", id, Map.of());
+		get(BILLING, owner).expectBody().jsonPath("$.updatePaymentUrl").isEqualTo("https://rzp.test/s/" + id);
+		event("subscription.halted", id, Map.of());
+		get(BILLING, owner).expectBody().jsonPath("$.updatePaymentUrl").isEmpty();
+	}
+
+	@Test
+	void aRefundRequestWithoutASupportAddressIs503() {
+		Session owner = ownerOf("business_free", 0);
+		problem(post(BILLING + "/refund-request", owner, Map.of("paymentId", "x", "reason", "Bought too many seats")), 503,
+				"email-unavailable");
+		assertThat(audited(owner, "refund.request")).isZero();
 	}
 
 	@Test

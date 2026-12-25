@@ -102,7 +102,10 @@ class AdminDashboardTests extends AdminTestBase {
 
 		String owner = dashboard(signedIn(StaffRole.OWNER));
 		assertThat((Object) JsonPath.read(owner, "$.money")).isNotNull();
-		for (String field : List.of("mrr", "churnedMrr", "failedRenewals", "overdueInvoices", "latestPayments")) {
+		for (String field : List.of("mrr", "failedRenewals", "overdueInvoices")) {
+			assertThat((Object) JsonPath.read(owner, "$.money." + field)).as(field).isNotNull();
+		}
+		for (String field : List.of("churnedMrr", "latestPayments")) {
 			assertThat((Object) JsonPath.read(owner, "$.money." + field)).as(field).isNull();
 		}
 		assertThat((Object) JsonPath.read(dashboard(signedIn(StaffRole.FINANCE)), "$.money")).isNotNull();

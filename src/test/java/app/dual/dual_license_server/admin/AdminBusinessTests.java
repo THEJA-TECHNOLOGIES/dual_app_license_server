@@ -215,35 +215,6 @@ class AdminBusinessTests extends AdminTestBase {
 	}
 
 	@Test
-	void limitOverridesSetAndClearWithoutDeleting() {
-		AppUser owner = businessOwner();
-		String businessId = this.mongo.findById(owner.userId(), User.class).block().businessId();
-		for (String name : List.of("One", "Two")) {
-			this.client.post().uri("/v1/business/workspaces").headers(h -> h.setBearerAuth(owner.access()))
-				.bodyValue(Map.of("name", name)).exchange().expectStatus().isCreated();
-		}
-		Signed finance = signedIn(StaffRole.FINANCE);
-		Map<String, Object> one = new HashMap<>(reason());
-		one.put("maxWorkspaces", 1);
-		one.put("maxLinkedAccountsPerWorkspace", -1);
-		put("/admin/v1/businesses/" + businessId + "/limits", finance, one).expectStatus().isOk().expectBody()
-			.jsonPath("$.limits.override.maxWorkspaces").isEqualTo(1)
-			.jsonPath("$.limits.effective.workspaces").isEqualTo(1)
-			.jsonPath("$.limits.effective.linkedAccountsPerWorkspace").isEqualTo(-1)
-			.jsonPath("$.counts.workspaces").isEqualTo(2);
-		this.client.post().uri("/v1/business/workspaces").headers(h -> h.setBearerAuth(owner.access()))
-			.bodyValue(Map.of("name", "Three")).exchange().expectStatus().isEqualTo(409);
-
-		put("/admin/v1/businesses/" + businessId + "/limits", finance, reason()).expectStatus().isOk().expectBody()
-			.jsonPath("$.limits.override").doesNotExist();
-		assertThat(this.mongo.findById(businessId, Business.class).block().limitOverrides()).isNull();
-		assertThat(events(businessId, "business.limits-change")).hasSize(2);
-		Map<String, Object> bad = new HashMap<>(reason());
-		bad.put("maxWorkspaces", -2);
-		put("/admin/v1/businesses/" + businessId + "/limits", finance, bad).expectStatus().isBadRequest();
-	}
-
-	@Test
 	void suspendAndResume() {
 		AppUser owner = businessOwner();
 		String businessId = this.mongo.findById(owner.userId(), User.class).block().businessId();

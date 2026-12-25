@@ -107,6 +107,8 @@ public class BusinessService {
 
 	private final PlanCatalog plans;
 
+	private final BusinessLocks locks;
+
 	private final DataCipher cipher;
 
 	private final BusinessMapper mapper;
@@ -152,7 +154,6 @@ public class BusinessService {
 			.contactPhoneEnc(this.cipher.encrypt(request.contactPhone()))
 			.planCode(request.planCode())
 			.seats((request.seats() == null) ? 0 : request.seats())
-			.limitOverrides(request.limitOverrides())
 			.status(Business.Status.ACTIVE)
 			.createdAt(now)
 			.updatedAt(now)
@@ -283,11 +284,12 @@ public class BusinessService {
 				return Mono.zip(seats(b, now), live, usersPerDay, devicesSignedIn,
 						this.mongo.count(Query.query(liveAccounts), LinkedAccount.class),
 						this.mongo.count(Query.query(Criteria.where("businessId").is(b.id()).and("workspaceId").ne(null)
-							.and("deletedAt").isNull().and("createdAt").gte(now.minus(Duration.ofDays(30)))), LinkedAccount.class))
+							.and("deletedAt").isNull().and("createdAt").gte(now.minus(Duration.ofDays(30)))), LinkedAccount.class),
+						this.locks.locks(b))
 					.flatMap(found -> Flux.fromIterable(found.getT2())
 						.concatMap(w -> this.linkedAccounts.countByWorkspaceIdAndDeletedAtIsNull(w.id())
 							.map(count -> new BusinessStatsResponse.WorkspaceUsage(w.id(), w.name(), count,
-									limits.linkedAccountsPerWorkspace())))
+									limits.linkedAccountsPerWorkspace(), found.getT7().workspaceIds().contains(w.id()))))
 						.collectList()
 						.map(perWorkspace -> {
 							SeatsResponse seats = found.getT1();
@@ -350,7 +352,8 @@ public class BusinessService {
 	 * never. Personal emails and existing members are refused per email. New invites must fit the
 	 * free seats or nothing is sent (409 {@code /problems/not-enough-seats}); a pending email is
 	 * re-sent with a new token and 7 more days. {@code workspaceRoles} (non-archived workspaces of
-	 * this Business, 404 otherwise; never for Billing, 409) are given on join.
+	 * this Business, 404 otherwise; never for Billing, 409; not locked ones, 409
+	 * {@code /problems/plan-limit-locked}) are given on join.
 	 */
 	public Mono<InviteResultsResponse> invite(String userId, InviteMembersRequest request) {
 		BusinessRole role = request.businessRole();
@@ -376,6 +379,7 @@ public class BusinessService {
 				.concatMap(grant -> this.workspaces.findById(grant.workspaceId())
 					.filter(w -> w.businessId().equals(caller.business().id()) && w.archivedAt() == null)
 					.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.WORKSPACE_NOT_FOUND))))
+				.then(this.locks.requireUnlocked(caller.business(), grants.stream().map(BusinessInvite.WorkspaceGrant::workspaceId).toList()))
 				.thenMany(Flux.fromIterable(emails))
 				.concatMap(email -> classify(caller.business(), email, now))
 				.collectList()
@@ -807,17 +811,9 @@ public class BusinessService {
 			.map(seats -> this.mapper.toResponse(business, limits(business), seats, myRole, this.cipher));
 	}
 
-	/** The plan's limits with the Business's overrides applied. */
+	/** The limits of the plan that applies ({@link #effectivePlanCode}). */
 	public BusinessLimitsResponse limits(Business business) {
-		BusinessLimitsResponse limits = this.mapper.toLimits(this.plans.limits(effectivePlanCode(business)));
-		Business.LimitOverrides overrides = business.limitOverrides();
-		if (overrides != null && overrides.maxWorkspaces() != null) {
-			limits = limits.withWorkspaces(overrides.maxWorkspaces());
-		}
-		if (overrides != null && overrides.maxLinkedAccountsPerWorkspace() != null) {
-			limits = limits.withLinkedAccountsPerWorkspace(overrides.maxLinkedAccountsPerWorkspace());
-		}
-		return limits;
+		return this.mapper.toLimits(this.plans.limits(effectivePlanCode(business)));
 	}
 
 	/**

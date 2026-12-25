@@ -7,5 +7,6 @@ public record SyncWorkspaceResponse(@Schema(example = "01936f3a-7b2c-7d4e-9f10-2
 		@Schema(example = "Sunrise Bakery") String name,
 		@Schema(example = "#F59E0B", nullable = true) String color,
 		@Schema(description = "MANAGER or MEMBER (workspace role), or OWNER or ADMIN (through the Business role).", example = "MEMBER") String myRole,
-		@Schema(description = "Live linked accounts in the workspace.", example = "3") long linkedAccountCount) {
+		@Schema(description = "Live linked accounts in the workspace.", example = "3") long linkedAccountCount,
+		@Schema(description = "Over the plan's workspace limit: show it, but don't open it.", example = "false") boolean locked) {
 }

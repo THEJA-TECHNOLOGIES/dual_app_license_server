@@ -96,7 +96,7 @@ public interface BusinessMapper {
 
 	@Mapping(target = "id", source = "workspace.id")
 	WorkspaceResponse toWorkspace(Workspace workspace, UsageResponse linkedAccounts, long memberCount,
-			List<WorkspaceManagerResponse> managers);
+			List<WorkspaceManagerResponse> managers, boolean locked);
 
 	@Mapping(target = "userId", source = "id")
 	@Mapping(target = "name", source = "displayName")

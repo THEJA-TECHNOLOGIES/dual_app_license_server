@@ -1,5 +1,6 @@
 package app.dual.dual_license_server.billing;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -44,13 +45,14 @@ public class PriceService {
 	}
 
 	/**
-	 * {@code GET /v1/plans}: every active plan, each period priced for the region, else US, else
-	 * null. An unknown region is US.
+	 * {@code GET /v1/plans}: every active plan by edition, tier and code, each period priced for
+	 * the region, else US, else null. An unknown region is US.
 	 */
 	public Mono<List<PublicPlanResponse>> publicPlans(String region) {
 		String wanted = region(region);
 		return active().map(prices -> {
 			List<PublicPlanResponse> result = this.catalog.all().stream().filter(Plan::active)
+				.sorted(Comparator.comparing(Plan::edition).thenComparing(Plan::tier).thenComparing(Plan::code))
 				.map(plan -> this.mapper.toPublicPlan(plan, price(prices, plan.code(), wanted, BillingPeriod.MONTHLY),
 						price(prices, plan.code(), wanted, BillingPeriod.YEARLY)))
 				.toList();

@@ -20,7 +20,6 @@ import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.admin.dto.request.AdminComplimentaryRequest;
-import app.dual.dual_license_server.admin.dto.request.AdminLimitsRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminOnboardBusinessRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminPlanRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminResendOwnerInviteRequest;
@@ -58,7 +57,7 @@ import app.dual.dual_license_server.user.UserRepository;
 /**
  * Theja Admin Businesses: reads for every role (audit not for VIEWER; workspace linked accounts
  * only for OWNER and SUPPORT); onboarding, profile, status and Owner actions for OWNER and SUPPORT
- * ("ops"); plan, seats and limits for OWNER and FINANCE ("money"). Every write is audited with its
+ * ("ops"); plan and seats for OWNER and FINANCE ("money"). Every write is audited with its
  * reason and the Business id.
  */
 @Slf4j
@@ -233,11 +232,6 @@ public class AdminBusinessService {
 		});
 	}
 
-	/**
-	 * {@code PUT /admin/v1/businesses/{id}/limits} (money): the overrides as given (null clears, -1
-	 * unlimited). Nothing is deleted when a limit goes down; it only refuses new workspaces and
-	 * linked accounts.
-	 */
 	/** {@code POST /admin/v1/businesses/{id}/complimentary-subscription} (OWNER only, reason required). */
 	public Mono<AdminBusinessDetailResponse> grantComplimentary(StaffPrincipal principal, String id,
 			AdminComplimentaryRequest request) {
@@ -292,19 +286,6 @@ public class AdminBusinessService {
 			details.put("currentPeriodEnd", sub.currentPeriodEnd().toString());
 		}
 		return details;
-	}
-
-	public Mono<AdminBusinessDetailResponse> changeLimits(StaffPrincipal principal, String id, AdminLimitsRequest request) {
-		return this.access.caller(principal, MONEY).flatMap(caller -> liveBusiness(id).flatMap(before -> {
-			Business.LimitOverrides overrides = (request.maxWorkspaces() == null && request.maxLinkedAccountsPerWorkspace() == null) ? null
-					: new Business.LimitOverrides(request.maxWorkspaces(), request.maxLinkedAccountsPerWorkspace());
-			Map<String, Object> details = new LinkedHashMap<>();
-			details.put("before", overrides(before.limitOverrides()));
-			details.put("after", overrides(overrides));
-			return this.businesses.save(before.withLimitOverrides(overrides).withUpdatedAt(this.clock.instant()))
-				.flatMap(saved -> record(caller, "business.limits-change", saved.id(), saved.name(), request.reason(), details)
-					.then(toDetail(saved)));
-		}));
 	}
 
 	/**
@@ -441,8 +422,7 @@ public class AdminBusinessService {
 				SeatsResponse seats = t.getT1().getT2();
 				var counts = new AdminBusinessDetailResponse.Counts(t.getT2(), found.getT1().getT1().getT1().getT2(),
 						found.getT1().getT1().getT2(), found.getT1().getT2());
-				var limits = new AdminBusinessDetailResponse.Limits(this.businessMapper.toLimits(this.plans.limits(b.planCode())),
-						b.limitOverrides(), this.business.limits(b));
+				var limits = new AdminBusinessDetailResponse.Limits(this.businessMapper.toLimits(this.plans.limits(b.planCode())));
 				String phone = (b.contactPhoneEnc() == null) ? null : IdentifierMask.mask(this.cipher.decrypt(b.contactPhoneEnc()));
 				return this.mapper.toBusinessDetail(b, phone, owner, seats, limits, this.businessMapper.toPolicy(b.policyOrDefault()),
 						counts, found.getT2().orElse(null));
@@ -491,13 +471,6 @@ public class AdminBusinessService {
 			}
 		}
 		return shown;
-	}
-
-	private static Map<String, Object> overrides(Business.LimitOverrides overrides) {
-		Map<String, Object> values = new LinkedHashMap<>();
-		values.put("maxWorkspaces", (overrides == null) ? null : overrides.maxWorkspaces());
-		values.put("maxLinkedAccountsPerWorkspace", (overrides == null) ? null : overrides.maxLinkedAccountsPerWorkspace());
-		return values;
 	}
 
 	private Mono<Void> record(Staff caller, String action, String businessId, String label, String reason, Map<String, Object> details) {

@@ -60,6 +60,8 @@ app:
   admin:
     # Local runs use plain http; application-test.yaml and application-prod.yaml set true.
     cookie-secure: false
+    # true: every staff member must set up an authenticator app at sign-in; false: they choose.
+    require-totp: false
   # Razorpay (desktop, web and every Business plan). The key id is not secret (Checkout gets it);
   # the key secret and webhook secret come only from APP_RAZORPAY_KEY_SECRET and
   # APP_RAZORPAY_WEBHOOK_SECRET. All three are required under prod and test.

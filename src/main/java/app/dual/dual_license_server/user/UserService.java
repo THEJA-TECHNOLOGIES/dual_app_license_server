@@ -162,7 +162,8 @@ public class UserService {
 		return this.memberships.summary(user)
 			.map(Optional::of)
 			.defaultIfEmpty(Optional.empty())
-			.map(business -> this.mapper.toMe(user, this.plans.limits(user.planCode()), business.orElse(null)));
+			.map(business -> this.mapper.toMe(user.withPlanCode(this.plans.canonicalCode(user.planCode())),
+					this.plans.limits(user.planCode()), business.orElse(null)));
 	}
 
 	private Mono<User> findByIdentity(SignInIdentity identity) {

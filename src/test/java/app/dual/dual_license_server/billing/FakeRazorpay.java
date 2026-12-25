@@ -41,10 +41,17 @@ public final class FakeRazorpay extends FakeHttpServer {
 			}
 			return (path.length == 2) ? new Reply(200, Map.of("items", List.copyOf(this.plans.values()))) : found(this.plans.get(path[2]));
 		}
+		if (path[1].equals("invoices")) {
+			return new Reply(200, Map.of("id", path[2], "short_url", "https://rzp.test/i/" + path[2]));
+		}
+		if (path[1].equals("payments")) {
+			return new Reply(200, Map.of("id", newId("rfnd"), "payment_id", path[2], "amount", request.json().path("amount").asLong(),
+					"status", "processed"));
+		}
 		if (path.length == 2) {
 			String id = newId("sub");
 			subscription(id, "created", null);
-			return new Reply(200, this.subscriptions.get(id));
+			return new Reply(200, Map.of("id", id, "status", "created", "short_url", "https://rzp.test/s/" + id));
 		}
 		if (path.length == 4 && request.json().path("cancel_at_cycle_end").asInt() == 0) {
 			subscription(path[2], "cancelled", null);

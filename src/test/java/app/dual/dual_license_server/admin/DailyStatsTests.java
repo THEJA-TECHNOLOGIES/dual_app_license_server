@@ -3,6 +3,7 @@ package app.dual.dual_license_server.admin;
 import static app.dual.dual_license_server.auth.AuthTestSupport.randomEmail;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Map;
 import java.util.UUID;
@@ -17,8 +18,11 @@ import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 
+import app.dual.dual_license_server.billing.Plan;
+import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.business.AuditEvent;
 import app.dual.dual_license_server.business.Business;
+import app.dual.dual_license_server.common.PlanProperties;
 import app.dual.dual_license_server.user.User;
 import app.dual.dual_license_server.user.UserActivityDay;
 
@@ -30,6 +34,9 @@ class DailyStatsTests extends AdminTestBase {
 
 	@Autowired
 	ApplicationContext context;
+
+	@Autowired
+	PlanCatalog catalog;
 
 	static long get(Map<String, Long> counts, String key) {
 		return counts.getOrDefault(key, 0L);
@@ -59,8 +66,12 @@ class DailyStatsTests extends AdminTestBase {
 			.block();
 		AppUser owner = businessOwner();
 		String businessId = this.mongo.findById(owner.userId(), User.class).block().businessId();
-		this.mongo.updateFirst(Query.query(Criteria.where("_id").is(businessId)),
-				new Update().set("limitOverrides", new Business.LimitOverrides(null, 1)), Business.class).block();
+		String code = "business_" + UUID.randomUUID();
+		this.mongo.insert(new Plan(code, User.Edition.BUSINESS, "One per workspace",
+				new PlanProperties.Plan(-1, -1, true, true, false, -1, 1, 0), true, 2, null, false, Instant.now(), "test")).block();
+		this.catalog.reload().block();
+		this.mongo.updateFirst(Query.query(Criteria.where("_id").is(businessId)), new Update().set("planCode", code), Business.class)
+			.block();
 		String workspace = JsonPath.read(this.client.post().uri("/v1/business/workspaces").headers(h -> h.setBearerAuth(owner.access()))
 			.bodyValue(Map.of("name", "Client A")).exchange().expectStatus().isCreated().expectBody(String.class).returnResult()
 			.getResponseBody(), "$.id");
