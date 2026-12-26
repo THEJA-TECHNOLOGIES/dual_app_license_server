@@ -30,6 +30,8 @@ public enum ErrorCode {
 			"The sign-in token could not be verified."),
 	INVALID_SIGN_UP_TOKEN(HttpStatus.UNAUTHORIZED, "/problems/invalid-sign-up-token", "Sign-up expired",
 			"This sign-up can no longer be completed. Start again."),
+	INVALID_DELETION_TOKEN(HttpStatus.UNAUTHORIZED, "/problems/invalid-deletion-token", "Deletion expired",
+			"This deletion can no longer be completed. Start again."),
 	INVALID_PENDING_SIGN_IN(HttpStatus.UNAUTHORIZED, "/problems/invalid-pending-sign-in", "Sign-in expired",
 			"This sign-in can no longer be completed. Sign in again."),
 
@@ -66,6 +68,8 @@ public enum ErrorCode {
 			"This Business has been deleted."),
 	DELETION_ALREADY_REQUESTED(HttpStatus.CONFLICT, "/problems/deletion-already-requested", "Deletion already requested",
 			"This Business's deletion has already been requested."),
+	NO_DELETION_REQUEST(HttpStatus.CONFLICT, "/problems/no-deletion-request", "No deletion request",
+			"This Business has no deletion request to cancel."),
 	MEMBER_SUSPENDED(HttpStatus.FORBIDDEN, "/problems/member-suspended", "Member suspended",
 			"Your access to this Business is suspended."),
 	NOT_BUSINESS_ADMIN(HttpStatus.FORBIDDEN, "/problems/not-business-admin", "Not a Business admin",

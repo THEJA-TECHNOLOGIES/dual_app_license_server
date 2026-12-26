@@ -43,6 +43,7 @@ import app.dual.dual_license_server.business.dto.response.PolicyResponse;
 import app.dual.dual_license_server.common.OpenApiConfig;
 import app.dual.dual_license_server.common.ProblemDoc;
 import app.dual.dual_license_server.common.security.CurrentPrincipal;
+import app.dual.dual_license_server.common.web.ClientAddress;
 
 /** The caller's Business: profile, members, roles and invites. The Business always comes from the caller's membership. */
 @RestController
@@ -75,18 +76,45 @@ public class BusinessController {
 		return this.business.update(principal.userId(), body);
 	}
 
-	@Operation(summary = "Ask for the Business to be deleted", description = "Owner only. Records the request (shown as `deletionRequestedAt`), audits `business.deletion-request` and emails Theja support. Theja deletes the Business; nothing is removed yet.")
-	@ApiResponse(responseCode = "204", description = "Requested.", content = @Content)
-	@ApiResponse(responseCode = "400", description = "Invalid body, with field errors (`about:blank`): `reason` 5 to 500 characters.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@Operation(summary = "Email a Business deletion code", description = "Owner only. Emails the Owner the 6-digit code (10 minutes, 5 tries) that `POST /v1/business/deletion-request` needs; it works for nothing else. Limits: 5 per hour per email, 100 per hour per IP.")
+	@ApiResponse(responseCode = "202", description = "Code sent.", content = @Content)
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "409", description = "`/problems/deletion-already-requested`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited` (with `Retry-After`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "503", description = "`/problems/email-unavailable`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@PostMapping("/deletion-request/code")
+	@ResponseStatus(HttpStatus.ACCEPTED)
+	Mono<Void> startBusinessDeletionRequest(@AuthenticationPrincipal CurrentPrincipal principal, @ClientAddress String clientIp) {
+		return this.business.startDeletionRequest(principal.userId(), clientIp);
+	}
+
+	@Operation(summary = "Ask for the Business to be deleted", description = "Owner only, with the emailed code. Records the request (shown as `deletionRequestedAt`), audits `business.deletion-request` and emails Theja support. Theja deletes the Business; nothing is removed yet.")
+	@ApiResponse(responseCode = "204", description = "Requested.", content = @Content)
+	@ApiResponse(responseCode = "400", description = "Invalid body, with field errors (`about:blank`): `reason` 5 to 500 characters, `code` required.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "`/problems/invalid-code`, `/problems/code-expired`, or a missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/deletion-already-requested` (the code stays unused).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "429", description = "`/problems/too-many-attempts` (5 wrong codes).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)
 	@PostMapping("/deletion-request")
 	@ResponseStatus(HttpStatus.NO_CONTENT)
 	Mono<Void> requestBusinessDeletion(@AuthenticationPrincipal CurrentPrincipal principal,
 			@Valid @RequestBody DeletionRequestRequest body) {
-		return this.business.requestDeletion(principal.userId(), body.reason());
+		return this.business.requestDeletion(principal.userId(), body.reason(), body.code());
+	}
+
+	@Operation(summary = "Cancel the Business deletion request", description = "Owner only. Clears the pending request, audits `business.deletion-cancel` and emails Theja support.")
+	@ApiResponse(responseCode = "204", description = "Cancelled.", content = @Content)
+	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/no-deletion-request` (nothing pending).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@DeleteMapping("/deletion-request")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	Mono<Void> cancelBusinessDeletionRequest(@AuthenticationPrincipal CurrentPrincipal principal) {
+		return this.business.cancelDeletionRequest(principal.userId());
 	}
 
 	@Operation(summary = "Get dashboard numbers", description = "Owner or Admin: seats, workspaces, linked accounts, active members (today, last 7 days, per day for 30 days; IST days), signed-in Dual App devices and per-workspace usage. Computed live.")

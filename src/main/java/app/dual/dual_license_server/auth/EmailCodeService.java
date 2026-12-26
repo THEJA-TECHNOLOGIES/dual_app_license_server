@@ -58,6 +58,9 @@ public class EmailCodeService {
 	/** Account deletion codes, kept apart from sign-in codes the same way. */
 	static final String DELETE = "delete:";
 
+	/** Codes that confirm an Owner's Business deletion request; no other code works for it, nor this one elsewhere. */
+	static final String DELETE_BUSINESS = "delete-business:";
+
     /** Theja Admin step-up codes: for confirming an action, never for signing in. */
     static final String STAFF_STEP_UP = "staff-step-up:";
 
@@ -198,16 +201,25 @@ public class EmailCodeService {
      * {@code /problems/email-unavailable}.
      */
     public Mono<Void> startDeletion(String email, String clientIp) {
+        return startDeletion(email, clientIp, Mono.just(true));
+    }
+
+    /**
+     * As above for someone not signed in. The limits always count. When {@code known} is false a
+     * code is stored but never sent, so wrong tries get the same answers as for a real account.
+     */
+    public Mono<Void> startDeletion(String email, String clientIp, Mono<Boolean> known) {
         String normalized = normalize(email);
         String emailKey = Hashes.sha256(DELETE + normalized);
         return this.rateLimiter.check("delete-code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
                 .then(this.rateLimiter.check("delete-code-email:" + emailKey, 5, Duration.ofHours(1)))
-                .then(Mono.defer(() -> {
+                .then(known)
+                .flatMap(send -> {
                     String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
                     OtpCode otp = new OtpCode(emailKey, hmac(DELETE + normalized, code), 0, this.clock.instant().plus(CODE_TTL),
                             SignInIntent.SIGN_IN);
-                    return this.codes.save(otp).then(send(normalized, code, emailKey));
-                }));
+                    return this.codes.save(otp).then(send ? send(normalized, code, emailKey) : Mono.empty());
+                });
     }
 
     /**
@@ -215,6 +227,33 @@ public class EmailCodeService {
      */
     public Mono<Void> verifyDeletion(String email, String code) {
         return verify(DELETE, email, code, _ -> {
+        }).then();
+    }
+
+    /**
+     * Business deletion request: sends the Owner a code under {@link #DELETE_BUSINESS} (same
+     * lifetime, tries and limits as account deletion); a failed send is 503
+     * {@code /problems/email-unavailable}.
+     */
+    public Mono<Void> startBusinessDeletion(String email, String businessName, String clientIp) {
+        String normalized = normalize(email);
+        String emailKey = Hashes.sha256(DELETE_BUSINESS + normalized);
+        return this.rateLimiter.check("delete-business-code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
+                .then(this.rateLimiter.check("delete-business-code-email:" + emailKey, 5, Duration.ofHours(1)))
+                .then(Mono.defer(() -> {
+                    String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
+                    OtpCode otp = new OtpCode(emailKey, hmac(DELETE_BUSINESS + normalized, code), 0,
+                            this.clock.instant().plus(CODE_TTL), SignInIntent.SIGN_IN);
+                    return this.codes.save(otp).then(send(normalized, code, emailKey,
+                            this.emailSender.sendBusinessDeletionCode(normalized, businessName, code)));
+                }));
+    }
+
+    /**
+     * Checks a Business deletion code like {@link #verify}.
+     */
+    public Mono<Void> verifyBusinessDeletion(String email, String code) {
+        return verify(DELETE_BUSINESS, email, code, _ -> {
         }).then();
     }
 

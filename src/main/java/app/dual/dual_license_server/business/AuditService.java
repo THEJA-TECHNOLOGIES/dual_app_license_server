@@ -14,6 +14,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -50,6 +51,8 @@ public class AuditService {
 	static final int MAX_EXPORT_ROWS = 10_000;
 
 	static final String CSV_HEADER = "Time,Who,Role,Action,Target,Workspace,Device,IP address";
+
+	private static final String DELETED_USER = "Deleted user";
 
 	private final AuditEventRepository events;
 
@@ -119,6 +122,20 @@ public class AuditService {
 				.actorType(AuditEvent.ActorType.USER)
 				.scope(AuditEvent.Scope.BUSINESS)
 				.build()))
+			.then();
+	}
+
+	/**
+	 * Removes a deleted user's name (or masked email) and IP address from the entries about them and
+	 * by them; the entries, their ids, actions and dates stay.
+	 */
+	public Mono<Void> redactUser(String userId) {
+		Query target = Query.query(Criteria.where("targetId").is(userId));
+		Query actor = Query.query(Criteria.where("actorUserId").is(userId).and("actorType").ne(AuditEvent.ActorType.STAFF));
+		Query newOwner = Query.query(Criteria.where("details.toUserId").is(userId));
+		return this.mongo.updateMulti(target, new Update().set("targetLabel", DELETED_USER), AuditEvent.class)
+			.then(this.mongo.updateMulti(actor, new Update().set("actorName", DELETED_USER).unset("ip"), AuditEvent.class))
+			.then(this.mongo.updateMulti(newOwner, new Update().set("details.toName", DELETED_USER), AuditEvent.class))
 			.then();
 	}
 

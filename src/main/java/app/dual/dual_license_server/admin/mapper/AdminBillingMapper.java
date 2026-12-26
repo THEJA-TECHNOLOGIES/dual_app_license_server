@@ -40,7 +40,9 @@ public interface AdminBillingMapper {
 	@Mapping(target = "id", source = "payment.id")
 	AdminPaymentResponse toPayment(Payment payment, BillingOwnerResponse owner, long refundedAmount);
 
-	AdminRefundResponse toRefund(Refund refund);
+	/** {@code cancelPending}: the payment's subscription still has to be cancelled at Razorpay. */
+	@Mapping(target = "razorpayCancelPending", expression = "java(cancelPending && Boolean.TRUE.equals(refund.planEnded()))")
+	AdminRefundResponse toRefund(Refund refund, boolean cancelPending);
 
 	/** {@code payload} is null for roles that may not see it. */
 	@Mapping(target = "payload", source = "payload")

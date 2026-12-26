@@ -20,6 +20,8 @@ public final class CapturingEmailSender implements EmailSender {
 
 	private final Map<String, String> stepUpCodes = new ConcurrentHashMap<>();
 
+	private final Map<String, String> businessDeletionCodes = new ConcurrentHashMap<>();
+
 	private final Map<String, Integer> sent = new ConcurrentHashMap<>();
 
 	private final List<String> welcomed = new CopyOnWriteArrayList<>();
@@ -120,6 +122,22 @@ public final class CapturingEmailSender implements EmailSender {
 	@Override
 	public Mono<Void> sendDeletionRequest(String to, String businessName, String businessId, String reason, Instant requestedAt) {
 		return Mono.fromRunnable(() -> this.deletionRequests.add(to + " " + businessId));
+	}
+
+	@Override
+	public Mono<Void> sendDeletionCancelled(String to, String businessName, String businessId, Instant cancelledAt) {
+		return billing(to, "deletion-cancelled " + businessId);
+	}
+
+	@Override
+	public Mono<Void> sendBusinessDeletionCode(String email, String businessName, String code) {
+		return this.failing.contains(email) ? Mono.error(new IllegalStateException("provider down"))
+				: Mono.fromRunnable(() -> this.businessDeletionCodes.put(email, code));
+	}
+
+	/** The last Business deletion code emailed to {@code email}, or null. */
+	public String businessDeletionCode(String email) {
+		return this.businessDeletionCodes.get(email);
 	}
 
 	/** "{@code to} {@code businessId}" for each deletion request sent to support. */

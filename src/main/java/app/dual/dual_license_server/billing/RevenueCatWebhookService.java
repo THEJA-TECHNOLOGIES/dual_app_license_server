@@ -66,7 +66,7 @@ public class RevenueCatWebhookService {
 		String environment = event.path("environment").asString("");
 		log.info("RevenueCat webhook parsed: id={}, type={}, env={}, appUserId={}", id, type, environment,
 				event.path("app_user_id").asString(""));
-		BillingEvent stored = new BillingEvent(id, Subscription.Source.REVENUECAT, type, payload, this.clock.instant(), null, null);
+		BillingEvent stored = new BillingEvent(id, Subscription.Source.REVENUECAT, type, payload, this.clock.instant(), null, null, null);
 		Query byId = Query.query(Criteria.where("_id").is(id));
 		return this.mongo.insert(stored)
 			.flatMap(_ -> process(id, type, event)

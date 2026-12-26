@@ -53,7 +53,7 @@ public class WebhookService {
 		String id = StringUtils.hasText(eventId) ? eventId : "sha256:" + Hashes.sha256(new String(body, StandardCharsets.UTF_8));
 		String type = event.path("event").asString("");
 		BillingEvent stored = new BillingEvent(id, Subscription.Source.RAZORPAY, type, new String(body, StandardCharsets.UTF_8),
-				this.clock.instant(), null, null);
+				this.clock.instant(), null, null, null);
 		Query byId = Query.query(Criteria.where("_id").is(id));
 		return this.mongo.insert(stored)
 			.flatMap(_ -> process(type, event)

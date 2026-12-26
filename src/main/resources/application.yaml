@@ -91,10 +91,17 @@ app:
   license:
     valid-for: 7d
     grace: 7d
+  # Days after an account is deleted until its devices and DELETED user record are removed too.
+  retention:
+    deleted-account-days: 365
+    # Days until the name, email and phone are removed from billing events and the audit log. The
+    # website promises 30; 28 leaves two more nights if a run fails.
+    redact-after-days: 28
   # Paths SecurityConfig opens. Health is always open; everything not listed needs a token.
   security:
     public-paths:
       - /v1/auth/**
+      - /v1/account-deletion/**
       - /.well-known/jwks.json
       - /v1/business/invites/*
       - /v1/plans

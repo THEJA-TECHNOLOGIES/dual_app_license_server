@@ -10,7 +10,7 @@ import org.springframework.data.mongodb.core.mapping.Document;
 
 /**
  * One entry of a Business's audit log: who did what to which target, from which device and IP.
- * Append-only (never updated or deleted). {@code details} holds small labels only, never
+ * Append-only (never deleted, and updated only to remove a deleted user's name and IP address). {@code details} holds small labels only, never
  * identifiers, codes or tokens. {@code actorRole} is OWNER, ADMIN, BILLING, MANAGER or MEMBER.
  * Theja staff actions have {@code actorType} STAFF, {@code scope} THEJA, the staff id as
  * {@code actorUserId} and the staff role as {@code actorRole}; events without these fields are

@@ -1,7 +1,9 @@
 package app.dual.dual_license_server.user;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.Optional;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -17,19 +19,31 @@ import reactor.core.publisher.Mono;
 import app.dual.dual_license_server.auth.ConsoleTwoStepService;
 import app.dual.dual_license_server.auth.EmailCodeService;
 import app.dual.dual_license_server.auth.PendingSignIn;
+import app.dual.dual_license_server.auth.SignInBudget;
 import app.dual.dual_license_server.auth.SignUpToken;
+import app.dual.dual_license_server.billing.BillingEventRedactor;
+import app.dual.dual_license_server.billing.Plan;
+import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.billing.Subscription;
 import app.dual.dual_license_server.billing.SubscriptionService;
+import app.dual.dual_license_server.business.AuditService;
 import app.dual.dual_license_server.business.BusinessMember;
 import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.business.BusinessService;
+import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
+import app.dual.dual_license_server.common.ratelimit.RateLimiter;
+import app.dual.dual_license_server.device.Device;
 import app.dual.dual_license_server.device.DeviceService;
 import app.dual.dual_license_server.linkedaccount.LinkedAccount;
 import app.dual.dual_license_server.linkedaccount.LinkedAccountDevice;
+import app.dual.dual_license_server.linkedaccount.LinkedAccountRepository;
 import app.dual.dual_license_server.report.SiteFailure;
+import app.dual.dual_license_server.user.dto.response.AccountDeletionSummaryResponse;
+import app.dual.dual_license_server.user.dto.response.AccountDeletionVerifyResponse;
 import app.dual.dual_license_server.user.event.AccountDeletedEvent;
+import app.dual.dual_license_server.user.mapper.UserMapper;
 
 /**
  * Account deletion, by the user with an emailed code or by Theja Admin. A Business Owner is refused
@@ -37,11 +51,14 @@ import app.dual.dual_license_server.user.event.AccountDeletedEvent;
  * (workspace linked accounts stay with the workspace). Devices, tokens and Personal data are
  * removed; the user stays as a DELETED tombstone (id, createdAt, edition, planCode) so counts hold,
  * and the email is free for a new sign-up. The account-deleted email goes to the old address.
+ * {@link #cleanUp} later removes what is left of the person, then the tombstone and its devices.
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class AccountDeletionService {
+
+	static final Duration DELETION_TOKEN_TTL = Duration.ofMinutes(10);
 
 	private final UserRepository users;
 
@@ -53,6 +70,14 @@ public class AccountDeletionService {
 
 	private final SubscriptionService subscriptions;
 
+	private final PlanCatalog plans;
+
+	private final LinkedAccountRepository linkedAccounts;
+
+	private final RateLimiter rateLimiter;
+
+	private final UserMapper mapper;
+
 	private final ReactiveMongoTemplate mongo;
 
 	private final TransactionalOperator transactional;
@@ -60,6 +85,12 @@ public class AccountDeletionService {
 	private final ApplicationEventPublisher events;
 
 	private final Clock clock;
+
+	private final RetentionProperties retention;
+
+	private final BillingEventRedactor billingEvents;
+
+	private final AuditService audit;
 
 	/** {@code POST /v1/me/deletion/start}: emails a code to the signed-in user's address. */
 	public Mono<Void> start(String userId, String clientIp) {
@@ -69,6 +100,52 @@ public class AccountDeletionService {
 	/** {@code POST /v1/me/deletion/confirm}: with a good code, deletes the account at once. */
 	public Mono<Boolean> confirm(String userId, String code) {
 		return active(userId).flatMap(user -> ownerCheck(user).then(this.codes.verifyDeletion(user.email(), code)).then(delete(user)));
+	}
+
+	/** {@code POST /v1/account-deletion/start}: always completes the same way; only an active account gets a code. */
+	public Mono<Void> startByEmail(String email, String clientIp) {
+		return this.codes.startDeletion(email, clientIp, this.users.findByEmail(EmailCodeService.normalize(email))
+			.map(User::isActive)
+			.defaultIfEmpty(false));
+	}
+
+	/**
+	 * {@code POST /v1/account-deletion/verify}: with a good code, a single-use token for
+	 * {@link #confirmByToken} and what will be deleted. The Owner check comes after the code, so only
+	 * the mailbox's owner learns about the account.
+	 */
+	public Mono<AccountDeletionVerifyResponse> verifyByEmail(String email, String code, String clientIp) {
+		SignInBudget budget = SignInBudget.CODE_CHECK;
+		return this.rateLimiter.check(budget.keyPrefix + clientIp, budget.perHour, SignInBudget.WINDOW)
+			.then(this.codes.verifyDeletion(email, code))
+			.then(this.users.findByEmail(EmailCodeService.normalize(email)))
+			.filter(User::isActive)
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_CODE)))
+			.flatMap(user -> ownerCheck(user).then(summary(user)).flatMap(summary -> {
+				String value = Hashes.randomToken();
+				Instant expiresAt = this.clock.instant().plus(DELETION_TOKEN_TTL);
+				return this.mongo.insert(new AccountDeletionToken(Hashes.sha256(value), user.id(), expiresAt))
+					.thenReturn(new AccountDeletionVerifyResponse(value, expiresAt, summary));
+			}));
+	}
+
+	/** {@code POST /v1/account-deletion/confirm}: uses the token up, then deletes like {@link #confirm}. */
+	public Mono<Boolean> confirmByToken(String deletionToken) {
+		// Found and removed in one step, so two requests at once can't both pass; the TTL index can run late.
+		Query live = Query.query(Criteria.where("_id").is(Hashes.sha256(deletionToken)).and("expiresAt").gt(this.clock.instant()));
+		return this.mongo.findAndRemove(live, AccountDeletionToken.class)
+			.flatMap(token -> this.users.findById(token.userId()))
+			.filter(User::isActive)
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_DELETION_TOKEN)))
+			.flatMap(user -> ownerCheck(user).then(delete(user)));
+	}
+
+	private Mono<AccountDeletionSummaryResponse> summary(User user) {
+		return Mono.zip(this.subscriptions.givingPlan(user).map(Optional::of).defaultIfEmpty(Optional.empty()),
+				this.linkedAccounts.countByUserIdAndDeletedAtIsNull(user.id()), this.devices.countAppDevices(user.id()))
+			.map(tuple -> this.mapper.toDeletionSummary(user, this.plans.canonicalCode(user.planCode()),
+					this.plans.plan(user.planCode()).map(Plan::name).orElse(null), tuple.getT1().orElse(null), tuple.getT2(),
+					tuple.getT3()));
 	}
 
 	/**
@@ -112,6 +189,52 @@ public class AccountDeletionService {
 				}
 			}))
 			.thenReturn(storeActive));
+	}
+
+	/** Daily: {@link #redactDeleted} before {@link #purgeExpired}, which skips accounts not redacted yet. */
+	public Mono<Void> cleanUp() {
+		return redactDeleted().then(purgeExpired());
+	}
+
+	/**
+	 * Removes the name, email and phone from the billing events and audit entries of accounts
+	 * deleted more than {@code app.retention.redact-after-days} ago. Later runs only look at billing
+	 * events received since the last one (a late refund, a store subscription still renewing). One
+	 * that fails is logged and tried again the next day.
+	 */
+	private Mono<Void> redactDeleted() {
+		// Taken before reading, so an event that arrives during the run is covered by the next one.
+		Instant now = this.clock.instant();
+		Instant before = now.minus(Duration.ofDays(this.retention.redactAfterDays()));
+		Query due = Query.query(Criteria.where("status").is(User.Status.DELETED).and("deletedAt").lt(before));
+		return this.mongo.find(due, User.class)
+			.concatMap(user -> this.billingEvents.redact(user)
+				.then((user.redactedAt() == null) ? this.audit.redactUser(user.id()) : Mono.empty())
+				.then(this.mongo.updateFirst(Query.query(Criteria.where("_id").is(user.id())),
+						new Update().set("redactedAt", now), User.class))
+				.then()
+				.onErrorResume(error -> {
+					log.warn("Could not redact deleted user {}; trying again tomorrow: {}", user.id(), error.toString());
+					return Mono.empty();
+				}))
+			.then();
+	}
+
+	/**
+	 * Removes the devices, then the tombstone, of accounts deleted more than
+	 * {@code app.retention.deleted-account-days} ago. Devices go first, so after a failure the next
+	 * run finds the user again. Payments, subscriptions and refunds stay, with the user's id.
+	 */
+	private Mono<Void> purgeExpired() {
+		Instant before = this.clock.instant().minus(Duration.ofDays(this.retention.deletedAccountDays()));
+		Query expired = Query.query(Criteria.where("status").is(User.Status.DELETED).and("deletedAt").lt(before)
+			.and("redactedAt").ne(null));
+		return this.mongo.find(expired, User.class)
+			.concatMap(user -> this.mongo.remove(Query.query(Criteria.where("userId").is(user.id())), Device.class)
+				.then(this.mongo.remove(user)))
+			.count()
+			.doOnNext(purged -> log.info("Removed {} accounts deleted before {}", purged, before))
+			.then();
 	}
 
 	private Mono<User> active(String userId) {

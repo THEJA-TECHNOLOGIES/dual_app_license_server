@@ -5,6 +5,7 @@ import static app.dual.dual_license_server.billing.BillingTestSupport.payment;
 import static app.dual.dual_license_server.billing.BillingTestSupport.razorpay;
 import static app.dual.dual_license_server.billing.BillingTestSupport.razorpayEvent;
 import static app.dual.dual_license_server.billing.BillingTestSupport.refundEvent;
+import static app.dual.dual_license_server.billing.BillingTestSupport.settle;
 import static app.dual.dual_license_server.billing.BillingTestSupport.until;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -78,13 +79,20 @@ class AdminBillingTests extends BillingTestBase {
 		assertThat((Integer) JsonPath.read(first, "$.amount")).isEqualTo(5000);
 		assertThat((String) JsonPath.read(first, "$.status")).isEqualTo("PENDING");
 		assertThat((String) JsonPath.read(first, "$.staffId")).isEqualTo(finance.staffId());
+		// A partial refund leaves the subscription and plan.
+		assertThat((Boolean) JsonPath.read(first, "$.planEnded")).isFalse();
+		assertThat(subscription(charge.subscriptionId()).status()).isEqualTo(Subscription.Status.ACTIVE);
+		assertThat(planOf(charge.user())).isEqualTo("personal_pro");
 		JsonNode sent = RAZORPAY.requests("POST", "/v1/payments/" + charge.payment().razorpayPaymentId() + "/refund").getFirst().json();
 		assertThat(sent.path("amount").asLong()).isEqualTo(5000);
 		assertThat(sent.path("notes").path("refundBy").asString()).isEqualTo(finance.staffId());
 		assertThat(sent.path("notes").path("reason").asString()).isEqualTo("Support ticket 4821");
 
 		refund(finance, charge, 100).expectStatus().isBadRequest().expectBody().jsonPath("$.errors[0].field").isEqualTo("amount");
-		assertThat((Integer) JsonPath.read(body(refund(finance, charge, null)), "$.amount")).isEqualTo(9900);
+		String rest = body(refund(finance, charge, null));
+		assertThat((Integer) JsonPath.read(rest, "$.amount")).isEqualTo(9900);
+		assertThat((Boolean) JsonPath.read(rest, "$.planEnded")).isTrue();
+		assertThat((Boolean) JsonPath.read(rest, "$.razorpayCancelPending")).isFalse();
 		problem(refund(finance, charge, null), 409, "payment-not-refundable");
 		assertThat(RAZORPAY.requests("POST", "/refund")).hasSize(2);
 		assertThat(audits("payment.refund", charge.payment().id())).isEqualTo(2);
@@ -98,9 +106,47 @@ class AdminBillingTests extends BillingTestBase {
 			.jsonPath("$[0].status").isEqualTo("PENDING")
 			.jsonPath("$[1].status").isEqualTo("PROCESSED")
 			.jsonPath("$[1].reason").isEqualTo("Support ticket 4821");
-		// The subscription and plan stay.
+		// Fully refunded: cancelled at once and back to free, once, also when the webhook follows.
+		assertThat(RAZORPAY.requests("POST", charge.subscriptionId() + "/cancel")).singleElement()
+			.satisfies(r -> assertThat(r.json().path("cancel_at_cycle_end").asInt(-1)).isZero());
+		event("subscription.cancelled", charge.subscriptionId(), until(inDays(0)));
+		assertThat(subscription(charge.subscriptionId()).status()).isEqualTo(Subscription.Status.CANCELLED);
+		assertThat(planOf(charge.user())).isEqualTo(FREE);
+		settle();
+		emailed(charge.user().email(), "back-to-free", 1);
+	}
+
+	@Test
+	void aFullRefundOfAnOlderChargeKeepsThePlan() {
+		Signed owner = signedIn(StaffRole.OWNER);
+		Charge charge = charged();
+		Map<String, Object> next = new HashMap<>(payment("pay_" + Ids.newId(), charge.subscriptionId(), "captured", 14900));
+		next.put("created_at", charge.payment().paidAt().plusSeconds(60).getEpochSecond());
+		razorpay(this.client, "subscription.charged", charge.subscriptionId(), until(inDays(60)), next);
+		RAZORPAY.reset();
+		assertThat((Boolean) JsonPath.read(body(refund(owner, charge, null)), "$.planEnded")).isFalse();
+		assertThat(RAZORPAY.requests("POST", "/cancel")).isEmpty();
 		assertThat(subscription(charge.subscriptionId()).status()).isEqualTo(Subscription.Status.ACTIVE);
 		assertThat(planOf(charge.user())).isEqualTo("personal_pro");
+	}
+
+	@Test
+	void aFullRefundEndsThePlanEvenWhenTheCancelFailsAndTheHourlyJobRetriesIt() {
+		Signed owner = signedIn(StaffRole.OWNER);
+		Charge charge = charged();
+		RAZORPAY.fail("POST", "/cancel", 500, "Server error");
+		String refunded = body(refund(owner, charge, null));
+		assertThat((Boolean) JsonPath.read(refunded, "$.planEnded")).isTrue();
+		assertThat((Boolean) JsonPath.read(refunded, "$.razorpayCancelPending")).isTrue();
+		assertThat(refunds(charge)).hasSize(1);
+		assertThat(planOf(charge.user())).isEqualTo(FREE);
+
+		RAZORPAY.recover();
+		this.subscriptions.retryCancels().block();
+		assertThat(subscription(charge.subscriptionId()).cancelRetryAt()).isNull();
+		get("/admin/v1/payments/" + charge.payment().id() + "/refunds", owner).expectStatus().isOk().expectBody()
+			.jsonPath("$[0].planEnded").isEqualTo(true)
+			.jsonPath("$[0].razorpayCancelPending").isEqualTo(false);
 	}
 
 	@Test
@@ -148,6 +194,11 @@ class AdminBillingTests extends BillingTestBase {
 		refundWebhook("refund.failed", JsonPath.read(body(refund(owner, charge, null)), "$.razorpayRefundId"), charge, 14900);
 		assertThat(refunds(charge)).singleElement().satisfies(r -> assertThat(r.status()).isEqualTo(Refund.Status.FAILED));
 		notEmailed(charge.user().email(), "refund-processed");
+		// Staff sort it out: the plan stays ended.
+		assertThat(planOf(charge.user())).isEqualTo(FREE);
+		assertThat(audits("payment.refund-failed", charge.payment().id())).isEqualTo(1);
+		get("/admin/v1/audit-events?action=payment.refund-failed&targetId=" + charge.payment().id(), owner).expectStatus().isOk()
+			.expectBody().jsonPath("$.items[0].details.planEnded").isEqualTo(true);
 
 		// Made in the Razorpay dashboard: known only from the webhook.
 		refundWebhook("refund.processed", "rfnd_" + Ids.newId(), charge, 4900);
@@ -177,6 +228,9 @@ class AdminBillingTests extends BillingTestBase {
 		assertThat((String) JsonPath.read(list, "$.items[0].owner.name")).startsWith("Acme ");
 		assertThat((String) JsonPath.read(list, "$.items[0].owner.email")).isEqualTo(businessOwner.email());
 		assertThat((Integer) JsonPath.read(list, "$.items[0].refundedAmount")).isEqualTo(10000);
+
+		assertThat((Boolean) JsonPath.read(body(refund(owner, charge, null)), "$.planEnded")).isTrue();
+		assertThat((String) JsonPath.read(body(get("/admin/v1/businesses/" + businessId, owner)), "$.planCode")).contains("free");
 	}
 
 	@Test

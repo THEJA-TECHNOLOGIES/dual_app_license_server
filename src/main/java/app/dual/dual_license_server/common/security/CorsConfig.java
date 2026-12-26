@@ -24,6 +24,7 @@ public class CorsConfig {
 		cors.setAllowedOrigins(properties.allowedOrigins());
 		cors.setAllowedMethods(properties.allowedMethods());
 		cors.setAllowedHeaders(properties.allowedHeaders());
+		cors.setExposedHeaders(List.of(HttpHeaders.RETRY_AFTER));
 		cors.setAllowCredentials(properties.allowCredentials());
 		cors.setMaxAge(properties.maxAge());
 		CorsConfiguration admin = new CorsConfiguration();

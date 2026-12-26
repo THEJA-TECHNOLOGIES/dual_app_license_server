@@ -351,6 +351,24 @@ public class SubscriptionService {
 		return this.mongo.findOne(query, Subscription.class);
 	}
 
+	/**
+	 * The user's own subscription behind their current plan, a paid one before a complimentary one;
+	 * empty on Free and for a Business member (their Business pays).
+	 */
+	public Mono<Subscription> givingPlan(User user) {
+		String plan = this.catalog.canonicalCode(user.planCode());
+		Query held = ofOwner(new Owner(OwnerType.USER, user.id())).addCriteria(Criteria.where("planEndedAt").isNull()
+			.and("status").nin(Status.CREATED, Status.HALTED, Status.EXPIRED))
+			.with(Sort.by(Sort.Direction.DESC, "createdAt"));
+		return this.mongo.find(held, Subscription.class)
+			.filter(sub -> this.catalog.canonicalCode(sub.planCode()).equals(plan))
+			.collectList()
+			.flatMap(subs -> Mono.justOrEmpty(subs.stream()
+				.filter(sub -> sub.source() != Subscription.Source.COMPLIMENTARY)
+				.findFirst()
+				.or(() -> subs.stream().findFirst())));
+	}
+
 	private Mono<Subscription> subscribed(Owner owner) {
 		return latest(owner, SUBSCRIBED);
 	}
@@ -772,6 +790,33 @@ public class SubscriptionService {
 				log.warn("Could not cancel the subscriptions of a deleted {}: {}", ownerType, error.getClass().getSimpleName());
 				return Mono.empty();
 			});
+	}
+
+	/**
+	 * After {@code payment} was fully refunded: when it is the latest captured charge of a
+	 * subscription that is still ACTIVE, PENDING or HALTED, cancels it at once and ends its plan. A
+	 * failed cancel sets {@code cancelRetryAt} for the hourly job. True when it ended the plan.
+	 */
+	Mono<Boolean> endRefunded(Payment payment) {
+		Query latestCharge = Query.query(Criteria.where("subscriptionId").is(payment.subscriptionId()).and("status").is("captured"))
+			.with(Sort.by(Sort.Direction.DESC, "paidAt", "_id")).limit(1);
+		Query live = Query.query(Criteria.where("_id").is(payment.subscriptionId()).and("source").is(Subscription.Source.RAZORPAY)
+			.and("status").in(Status.ACTIVE, Status.PENDING, Status.HALTED));
+		return this.mongo.findOne(latestCharge, Payment.class)
+			.filter(latest -> latest.id().equals(payment.id()))
+			.flatMap(_ -> this.mongo.findOne(live, Subscription.class))
+			.flatMap(sub -> this.razorpay.cancelSubscription(sub.externalId(), false)
+				.thenReturn(new Update())
+				.onErrorResume(error -> {
+					log.warn("Could not cancel refunded subscription {}; the hourly job retries: {}", sub.externalId(),
+							error.getClass().getSimpleName());
+					return Mono.just(new Update().set("cancelRetryAt", this.clock.instant()));
+				})
+				.flatMap(update -> this.mongo.updateFirst(byId(sub.id()), update.set("status", Status.CANCELLED)
+					.set("cancelAtPeriodEnd", false).set("updatedAt", this.clock.instant()), Subscription.class))
+				.then(endPlan(sub, true))
+				.thenReturn(true))
+			.defaultIfEmpty(false);
 	}
 
 	/** Ends plans of CANCELLED or COMPLETED subscriptions whose paid period is over (a missed webhook). */

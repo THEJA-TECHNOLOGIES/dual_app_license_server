@@ -57,7 +57,7 @@ class AdminAnalyticsTests extends AdminTestBase {
 		String id = Ids.newId();
 		Instant created = ist(createdAt);
 		this.mongo.insert(new User(id, "a-" + id + "@example.com", User.Status.ACTIVE, plan, created, null, "Seeded", edition, null, null,
-				null, null, null)).block();
+				null, null, null, null)).block();
 		for (int i = 0; i < providers.length; i++) {
 			this.mongo.insert(new Identity(Ids.newId(), id, providers[i], "s-" + Ids.newId(), created.plusSeconds(i))).block();
 		}

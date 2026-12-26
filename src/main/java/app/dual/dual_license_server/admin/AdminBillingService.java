@@ -126,7 +126,8 @@ public class AdminBillingService {
 
 	/**
 	 * {@code POST /admin/v1/payments/{id}/refund}: money roles with step-up; {@code amount} in whole
-	 * rupees, or whatever is left. The subscription stays as it is.
+	 * rupees, or whatever is left. A full refund of the charge that pays for the current period ends
+	 * the subscription (see {@link RefundService#refund}).
 	 */
 	public Mono<AdminRefundResponse> refund(StaffPrincipal principal, String paymentId, RefundPaymentRequest request) {
 		String reason = request.reason().trim();
@@ -150,16 +151,19 @@ public class AdminBillingService {
 						.businessId((payment.ownerType() == Subscription.OwnerType.BUSINESS) ? payment.ownerId() : null)
 						.reason(reason)
 						.details(Map.of("amount", refund.amount(), "currency", refund.currency(), "razorpayRefundId",
-								refund.razorpayRefundId()))
-						.build()).thenReturn(this.mapper.toRefund(refund)))));
+								refund.razorpayRefundId(), "planEnded", Boolean.TRUE.equals(refund.planEnded())))
+						.build())
+						.then(this.refunds.cancelPending(payment))
+						.map(pending -> this.mapper.toRefund(refund, pending)))));
 	}
 
 	/** {@code GET /admin/v1/payments/{id}/refunds}: every role, newest first. */
 	public Mono<List<AdminRefundResponse>> refunds(StaffPrincipal principal, String paymentId) {
 		return this.access.caller(principal, StaffRole.values())
 			.then(payment(paymentId))
-			.flatMap(payment -> this.refunds.of(payment.id()))
-			.map(found -> found.stream().map(this.mapper::toRefund).toList());
+			.flatMap(payment -> this.refunds.of(payment.id())
+				.zipWith(this.refunds.cancelPending(payment)))
+			.map(found -> found.getT1().stream().map(refund -> this.mapper.toRefund(refund, found.getT2())).toList());
 	}
 
 	/** {@code GET /admin/v1/billing-events}: newest first; the raw payload only for the money roles. */

@@ -173,8 +173,10 @@ class AdminBusinessDeleteTests extends AdminTestBase {
 	void theListShowsDeletionRequestsAndTheDetailTheirReason() {
 		Seeded b = seeded();
 		Seeded other = seeded();
+		this.client.post().uri("/v1/business/deletion-request/code").headers(h -> h.setBearerAuth(b.owner().access()))
+			.exchange().expectStatus().isAccepted();
 		this.client.post().uri("/v1/business/deletion-request").headers(h -> h.setBearerAuth(b.owner().access()))
-			.bodyValue(Map.of("reason", "We are closing the company")).exchange().expectStatus().isNoContent();
+			.bodyValue(Map.of("reason", "We are closing the company", "code", sender().businessDeletionCode(b.owner().email()))).exchange().expectStatus().isNoContent();
 		Signed viewer = signedIn(StaffRole.VIEWER);
 		String page = get("/admin/v1/businesses?deletionRequested=true&size=100", viewer).expectStatus().isOk()
 			.expectBody(String.class).returnResult().getResponseBody();

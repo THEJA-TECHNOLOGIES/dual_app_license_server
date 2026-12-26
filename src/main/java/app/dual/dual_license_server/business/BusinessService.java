@@ -53,6 +53,7 @@ import app.dual.dual_license_server.business.dto.response.PendingInviteResponse;
 import app.dual.dual_license_server.business.dto.response.PolicyResponse;
 import app.dual.dual_license_server.business.dto.response.SeatsResponse;
 import app.dual.dual_license_server.business.dto.response.UsageResponse;
+import app.dual.dual_license_server.business.event.BusinessDeletionCancelledEvent;
 import app.dual.dual_license_server.business.event.BusinessDeletionRequestedEvent;
 import app.dual.dual_license_server.business.event.BusinessOwnerInvitedEvent;
 import app.dual.dual_license_server.business.event.MemberInvitedEvent;
@@ -121,6 +122,8 @@ public class BusinessService {
 
 	private final AuditService audit;
 
+	private final EmailCodeService codes;
+
 	private final Clock clock;
 
 	/** The caller's membership and Business. */
@@ -186,13 +189,28 @@ public class BusinessService {
 		});
 	}
 
+	/** {@code POST /v1/business/deletion-request/code}: Owner. Emails them the code the request needs. */
+	public Mono<Void> startDeletionRequest(String userId, String clientIp) {
+		return deletionCaller(userId).flatMap(caller -> this.users.findById(userId)
+			.flatMap(owner -> this.codes.startBusinessDeletion(owner.email(), caller.business().name(), clientIp)));
+	}
+
+	/** The Owner, or 409 {@code /problems/deletion-already-requested} while a request is pending. */
+	private Mono<Caller> deletionCaller(String userId) {
+		return caller(userId, BusinessRole.OWNER).flatMap(caller -> (caller.business().deletionRequestedAt() != null)
+				? Mono.error(new ApiException(ErrorCode.DELETION_ALREADY_REQUESTED)) : Mono.just(caller));
+	}
+
 	/**
-	 * {@code POST /v1/business/deletion-request}: Owner. Records the request (409
-	 * {@code /problems/deletion-already-requested} while one is pending), audits it and tells support.
+	 * {@code POST /v1/business/deletion-request}: Owner, with the emailed code. Records the request (409
+	 * {@code /problems/deletion-already-requested} while one is pending, which leaves the code
+	 * unused), audits it and tells support.
 	 */
-	public Mono<Void> requestDeletion(String userId, String reason) {
+	public Mono<Void> requestDeletion(String userId, String reason, String code) {
 		String why = reason.trim();
-		return caller(userId, BusinessRole.OWNER).flatMap(caller -> {
+		return deletionCaller(userId).flatMap(caller -> this.users.findById(userId)
+			.flatMap(owner -> this.codes.verifyBusinessDeletion(owner.email(), code))
+			.thenReturn(caller)).flatMap(caller -> {
 			Instant now = this.clock.instant();
 			// One conditional update, so two requests at once can't both pass.
 			Query pending = Query.query(Criteria.where("_id").is(caller.business().id()).and("deletionRequestedAt").isNull()
@@ -204,6 +222,26 @@ public class BusinessService {
 						: audit(caller, "business.deletion-request", "BUSINESS", caller.business().id(), caller.business().name(), null, why))
 				.doOnSuccess(_ -> this.events.publishEvent(new BusinessDeletionRequestedEvent(caller.business().id(),
 						caller.business().name(), why, now)));
+		});
+	}
+
+	/**
+	 * {@code DELETE /v1/business/deletion-request}: Owner. Clears the pending request (409
+	 * {@code /problems/no-deletion-request} when there is none), audits it and tells support.
+	 */
+	public Mono<Void> cancelDeletionRequest(String userId) {
+		return caller(userId, BusinessRole.OWNER).flatMap(caller -> {
+			Instant now = this.clock.instant();
+			// One conditional update, so two cancels at once can't both pass.
+			Query pending = Query.query(Criteria.where("_id").is(caller.business().id()).and("deletionRequestedAt").ne(null)
+				.and("status").ne(Business.Status.DELETED));
+			return this.mongo.updateFirst(pending, new Update().unset("deletionRequestedAt").unset("deletionRequestReason")
+				.set("updatedAt", now), Business.class)
+				.flatMap(result -> (result.getModifiedCount() == 0)
+						? Mono.<Void>error(new ApiException(ErrorCode.NO_DELETION_REQUEST))
+						: audit(caller, "business.deletion-cancel", "BUSINESS", caller.business().id(), caller.business().name(), null, null))
+				.doOnSuccess(_ -> this.events.publishEvent(new BusinessDeletionCancelledEvent(caller.business().id(),
+						caller.business().name(), now)));
 		});
 	}
 

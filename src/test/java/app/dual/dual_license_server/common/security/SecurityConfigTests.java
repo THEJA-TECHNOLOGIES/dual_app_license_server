@@ -76,7 +76,7 @@ class SecurityConfigTests {
 	Device activeDevice(String userId) {
 		Instant now = Instant.now();
 		this.users.findById(userId)
-			.switchIfEmpty(this.users.insert(new User(userId, null, User.Status.ACTIVE, "free", now, null, null, null, null, null, null, null, null)))
+			.switchIfEmpty(this.users.insert(new User(userId, null, User.Status.ACTIVE, "free", now, null, null, null, null, null, null, null, null, null)))
 			.block();
 		return this.devices.insert(new Device(Ids.newId(), userId, Ids.newId(), Platform.ANDROID, "Pixel", "3.0", now, now, null, null, null, null))
 			.block();
@@ -122,7 +122,7 @@ class SecurityConfigTests {
 		Device device = activeDevice(userId);
 		String token = this.tokens.issueAccessToken(userId, device.id(), "free", Edition.PERSONAL).value();
 		User user = this.users.findById(userId).block();
-		this.users.save(new User(user.id(), user.email(), User.Status.DISABLED, user.planCode(), user.createdAt(), null, null, null, null, null, null, null, null)).block();
+		this.users.save(new User(user.id(), user.email(), User.Status.DISABLED, user.planCode(), user.createdAt(), null, null, null, null, null, null, null, null, null)).block();
 
 		this.client.get().uri("/v1/test/principal").headers(h -> h.setBearerAuth(token)).exchange()
 			.expectStatus().isUnauthorized();
