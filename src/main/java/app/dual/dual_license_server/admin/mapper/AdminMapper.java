@@ -112,6 +112,7 @@ public interface AdminMapper {
 	@Mapping(target = "planCode", source = "business.planCode")
 	@Mapping(target = "createdAt", source = "business.createdAt")
 	@Mapping(target = "updatedAt", source = "business.updatedAt")
+	@Mapping(target = "countryCode", expression = "java(app.dual.dual_license_server.business.BusinessService.countryCode(business))")
 	AdminBusinessDetailResponse toBusinessDetail(Business business, String contactPhoneMasked, AdminBusinessDetailResponse.Owner owner,
 			SeatsResponse seats, AdminBusinessDetailResponse.Limits limits, PolicyResponse policy,
 			AdminBusinessDetailResponse.Counts counts,

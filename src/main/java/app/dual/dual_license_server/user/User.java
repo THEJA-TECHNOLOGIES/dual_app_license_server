@@ -19,6 +19,7 @@ import org.springframework.data.mongodb.core.mapping.Document;
  * @param planCode {@code free}, {@code plus} or {@code pro}
  * @param displayName trimmed, 1 to 80 characters; required at sign-up, null only for users created
  * before names existed
+ * @param redactedAt when a DELETED user's name, email and phone were last removed from billing events (and first from the audit log)
  * @param edition {@code PERSONAL} for every sign-up; {@code BUSINESS} is not used yet
  */
 @With
@@ -29,7 +30,7 @@ public record User(@Id String id,
 				partialFilter = "{ 'email': { '$type': 2 } }") String email,
 		Status status, String planCode, Instant createdAt, Instant lastSignInAt, String displayName,
 		Edition edition, String businessId, Instant deletedAt, String consoleTotpSecretEnc, Boolean consoleTotpEnabled,
-		Long consoleTotpLastStep) {
+		Long consoleTotpLastStep, Instant redactedAt) {
 
 	public static final String DEFAULT_PLAN = "free";
 

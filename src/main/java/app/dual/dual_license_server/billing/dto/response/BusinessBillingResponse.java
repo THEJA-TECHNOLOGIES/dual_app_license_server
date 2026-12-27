@@ -16,5 +16,9 @@ public record BusinessBillingResponse(@Schema(example = "business-plus") String 
 		boolean cancelAtPeriodEnd, List<PaymentResponse> payments,
 		@Schema(example = "accounts@acme.example", nullable = true) String billingEmail,
 		@Schema(example = "29ABCDE1234F1Z5", nullable = true) String gstin,
-		@Schema(description = "Razorpay's page to update the payment method, while the subscription is ACTIVE or PENDING.", nullable = true) String updatePaymentUrl) {
+		@Schema(description = "Razorpay's page to update the payment method, while the subscription is ACTIVE or PENDING.", nullable = true) String updatePaymentUrl,
+		@Schema(description = "The seats from `scheduledAt`; null when no change is scheduled.", example = "3", nullable = true) Integer scheduledSeats,
+		@Schema(nullable = true) Instant scheduledAt,
+		@Schema(description = "A seat change waits for the payer's approval in Razorpay Checkout (at most 24 hours).") boolean pendingApproval,
+		@Schema(description = "The seats once it is approved; null when `pendingApproval` is false.", example = "8", nullable = true) Integer pendingSeats) {
 }

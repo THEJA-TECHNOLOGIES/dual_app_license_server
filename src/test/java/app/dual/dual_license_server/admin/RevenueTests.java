@@ -89,7 +89,7 @@ class RevenueTests extends BillingTestBase {
 			.currency("INR").status(Refund.Status.PROCESSED).createdAt(ist("2021-02-11T10:00")).processedAt(ist("2021-02-12T10:00"))
 			.build()).block();
 		this.mongo.insert(new BillingEvent("evt_" + Ids.newId(), Source.RAZORPAY, "subscription.pending", "{}", ist("2021-02-15T10:00"),
-				ist("2021-02-15T10:00"), null)).block();
+				ist("2021-02-15T10:00"), null, null)).block();
 
 		Signed finance = signedIn(StaffRole.FINANCE);
 		String range = "from=2021-01-01&to=2021-03-31&groupBy=month";

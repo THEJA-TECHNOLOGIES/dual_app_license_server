@@ -6,5 +6,6 @@ import io.swagger.v3.oas.annotations.media.Schema;
 public record BusinessLimitsResponse(@Schema(example = "1") int devices, @Schema(example = "2") int workspaces,
 		@Schema(example = "5") int linkedAccountsPerWorkspace, @Schema(example = "true") boolean desktop,
 		@Schema(example = "true") boolean sync, @Schema(example = "false") boolean loginSync,
-		@Schema(example = "false") boolean appLock) {
+		@Schema(example = "false") boolean appLock,
+		@Schema(description = "The fewest seats a paid plan can have; the seats of a free plan. 0 when the plan sets none.", example = "3") int includedSeats) {
 }

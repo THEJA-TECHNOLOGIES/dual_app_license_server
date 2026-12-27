@@ -18,8 +18,9 @@ public record PlanProperties(@DefaultValue Map<String, Plan> plans) {
 	public static final int UNLIMITED = -1;
 
 	/**
-	 * Business plans also set {@code maxWorkspaces}, {@code maxLinkedAccountsPerWorkspace} and,
-	 * for business-free, {@code includedSeats}; they are 0 (not used) for personal plans.
+	 * Business plans also set {@code maxWorkspaces}, {@code maxLinkedAccountsPerWorkspace} and
+	 * {@code includedSeats} (a free plan's seats, a paid plan's minimum); they are 0 (not used) for
+	 * personal plans.
 	 */
 	public record Plan(int maxDevices, int maxLinkedAccounts, boolean desktop, boolean sync, boolean loginSync,
 			Boolean appLock, int maxWorkspaces, int maxLinkedAccountsPerWorkspace, int includedSeats) {

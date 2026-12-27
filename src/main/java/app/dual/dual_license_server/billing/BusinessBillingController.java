@@ -25,6 +25,7 @@ import app.dual.dual_license_server.billing.dto.request.SeatsRequest;
 import app.dual.dual_license_server.billing.dto.request.VerifyPaymentRequest;
 import app.dual.dual_license_server.billing.dto.response.BusinessBillingResponse;
 import app.dual.dual_license_server.billing.dto.response.CheckoutResponse;
+import app.dual.dual_license_server.billing.dto.response.SeatChangeResponse;
 import app.dual.dual_license_server.common.OpenApiConfig;
 import app.dual.dual_license_server.common.ProblemDoc;
 import app.dual.dual_license_server.common.security.CurrentPrincipal;
@@ -50,13 +51,13 @@ public class BusinessBillingController {
 		return this.subscriptions.businessBillingView(principal.userId());
 	}
 
-	@Operation(summary = "Start a Business checkout", description = "Razorpay subscription with quantity = seats (per-seat price for the Business's country, else US). Seats at least those in use. A HALTED subscription is cancelled first. OWNER, BILLING; at most 10 per hour.")
+	@Operation(summary = "Start a Business checkout", description = "Razorpay subscription with quantity = seats (per-seat price for the Business's country, else US). Seats at least the larger of the plan's minimum (`limits.includedSeats`) and those in use, else 400 on `seats`. A HALTED subscription is cancelled first. OWNER, BILLING; at most 10 per hour.")
 	@ApiResponse(responseCode = "200", description = "Values for Razorpay Checkout.")
 	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required` (allowed: OWNER, BILLING).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "404", description = "`/problems/no-price`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "409", description = "`/problems/already-subscribed` or `/problems/not-enough-seats` (with `inUse`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/already-subscribed`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "502", description = "`/problems/payment-provider-error` with Razorpay's description.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)
@@ -81,22 +82,23 @@ public class BusinessBillingController {
 		return this.subscriptions.businessVerify(principal.userId(), body);
 	}
 
-	@Operation(summary = "Change seats", description = "More seats apply now; fewer at the end of the paid period, never below those in use. OWNER, BILLING. Audited `seats.add` or `seats.remove`.")
-	@ApiResponse(responseCode = "200", description = "Business billing.")
+	@Operation(summary = "Change seats", description = "With a card, more seats apply now (APPLIED) and fewer at the end of the paid period (SCHEDULED). With UPI or a bank mandate Razorpay needs a new approval (APPROVAL_NEEDED): open Checkout with `checkout`, which charges extra seats for the rest of the paid period, then call verify; more seats apply on approval, fewer at the end of the paid period, and nothing changes if it isn't approved within 24 hours. A new request replaces one still waiting. Seats at least the larger of the plan's minimum (`limits.includedSeats`) and those in use, else 400 on `seats`. OWNER, BILLING. Audited `seats.add` or `seats.remove`.")
+	@ApiResponse(responseCode = "200", description = "What changed, or the Checkout values to approve it with.")
 	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required` (allowed: OWNER, BILLING).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "404", description = "`/problems/no-subscription`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "409", description = "`/problems/not-enough-seats` (with `inUse`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/subscription-not-active`: with UPI or a bank mandate, the last payment failed or the subscription was cancelled.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited`: at most 10 approvals and checkouts per hour.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "502", description = "`/problems/payment-provider-error` with Razorpay's description.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)
 	@PostMapping("/seats")
-	Mono<BusinessBillingResponse> changeBusinessSeats(@AuthenticationPrincipal CurrentPrincipal principal,
+	Mono<SeatChangeResponse> changeBusinessSeats(@AuthenticationPrincipal CurrentPrincipal principal,
 			@Valid @RequestBody SeatsRequest body) {
 		return this.subscriptions.businessSeats(principal.userId(), body.seats());
 	}
 
-	@Operation(summary = "Change the Business plan", description = "An upgrade applies now, a downgrade at the end of the paid period. OWNER, BILLING.")
+	@Operation(summary = "Change the Business plan", description = "An upgrade applies now, a downgrade at the end of the paid period. The current seats must reach the new plan's minimum (`limits.includedSeats`) and those in use, else 400 on `seats`: add seats first. OWNER, BILLING.")
 	@ApiResponse(responseCode = "200", description = "Business billing.")
 	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))

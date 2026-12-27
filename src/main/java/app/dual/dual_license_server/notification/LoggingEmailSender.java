@@ -98,6 +98,16 @@ class LoggingEmailSender implements EmailSender {
 	}
 
 	@Override
+	public Mono<Void> sendDeletionCancelled(String to, String businessName, String businessId, Instant cancelledAt) {
+		return Mono.fromRunnable(() -> log.debug("Business deletion cancelled for {} sent to {}", businessId, mask(to)));
+	}
+
+	@Override
+	public Mono<Void> sendBusinessDeletionCode(String email, String businessName, String code) {
+		return Mono.fromRunnable(() -> log.debug("Business deletion code for {}: {}", mask(email), code));
+	}
+
+	@Override
 	public Mono<Void> sendStaffInvite(String email, String name, StaffRole role, String inviterName, String consoleUrl) {
 		return Mono.fromRunnable(() -> log.debug("Theja Admin invite for {}: sign in with this email at {}", mask(email), consoleUrl));
 	}

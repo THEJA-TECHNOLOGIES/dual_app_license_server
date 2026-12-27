@@ -46,6 +46,12 @@ public interface EmailSender {
 	/** To Theja support: the Owner of {@code businessName} ({@code businessId}) asked for its deletion. */
 	Mono<Void> sendDeletionRequest(String to, String businessName, String businessId, String reason, Instant requestedAt);
 
+	/** To Theja support: the Owner cancelled that request. */
+	Mono<Void> sendDeletionCancelled(String to, String businessName, String businessId, Instant cancelledAt);
+
+	/** The code an Owner confirms their Business deletion request with (10 minutes). */
+	Mono<Void> sendBusinessDeletionCode(String email, String businessName, String code);
+
 	/** "{@code inviterName} added you to Theja Admin as {@code role}, sign in at {@code consoleUrl}" to a new Theja staff member. */
 	Mono<Void> sendStaffInvite(String email, String name, StaffRole role, String inviterName, String consoleUrl);
 

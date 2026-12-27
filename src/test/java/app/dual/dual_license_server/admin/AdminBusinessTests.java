@@ -151,6 +151,29 @@ class AdminBusinessTests extends AdminTestBase {
 	}
 
 	@Test
+	void countryCodeSetsTheCountryAndIsAudited() {
+		Signed support = signedIn(StaffRole.SUPPORT);
+		Map<String, Object> onboard = onboardBody("Country Co", randomEmail(), "business-free", 0);
+		onboard.put("countryCode", "in");
+		String id = JsonPath.read(post("/admin/v1/businesses", support, onboard).expectStatus().isCreated().expectBody(String.class)
+			.returnResult().getResponseBody(), "$.businessId");
+		get("/admin/v1/businesses/" + id, support).expectStatus().isOk().expectBody()
+			.jsonPath("$.country").isEqualTo("India")
+			.jsonPath("$.countryCode").isEqualTo("IN");
+		Map<String, Object> body = new HashMap<>(reason());
+		body.put("countryCode", "DE");
+		patch("/admin/v1/businesses/" + id, support, body).expectStatus().isOk().expectBody()
+			.jsonPath("$.country").isEqualTo("Germany")
+			.jsonPath("$.countryCode").isEqualTo("DE");
+		AuditEvent event = events(id, "business.update").getFirst();
+		assertThat(event.details().get("before")).isEqualTo(Map.of("country", "India", "countryCode", "IN"));
+		assertThat(event.details().get("after")).isEqualTo(Map.of("country", "Germany", "countryCode", "DE"));
+		onboard.put("countryCode", "ZZ");
+		post("/admin/v1/businesses", support, onboard).expectStatus().isBadRequest().expectBody()
+			.jsonPath("$.errors[0].field").isEqualTo("countryCode");
+	}
+
+	@Test
 	void membersWorkspacesAndAudit() {
 		AppUser owner = businessOwner();
 		String businessId = this.mongo.findOne(Query.query(Criteria.where("userId").is(owner.userId())), BusinessMember.class)
@@ -193,7 +216,11 @@ class AdminBusinessTests extends AdminTestBase {
 		put("/admin/v1/businesses/" + businessId + "/plan", signedIn(StaffRole.SUPPORT),
 				Map.of("planCode", "business-plus", "seats", 5, "reason", "Downgrade ticket 77")).expectStatus().isForbidden();
 		put("/admin/v1/businesses/" + businessId + "/plan", finance,
-				Map.of("planCode", "business-plus", "seats", 1, "reason", "Downgrade ticket 77")).expectStatus().isEqualTo(409)
+				Map.of("planCode", "business-plus", "seats", 1, "reason", "Downgrade ticket 77")).expectStatus().isBadRequest()
+			.expectBody().jsonPath("$.errors[0].field").isEqualTo("seats")
+			.jsonPath("$.errors[0].message").isEqualTo("must be at least 2");
+		put("/admin/v1/businesses/" + businessId + "/plan", finance,
+				Map.of("planCode", "business-free", "seats", 1, "reason", "Downgrade ticket 77")).expectStatus().isEqualTo(409)
 			.expectBody().jsonPath("$.type").isEqualTo("/problems/not-enough-seats").jsonPath("$.inUse").isEqualTo(2);
 		put("/admin/v1/businesses/" + businessId + "/plan", finance, Map.of("planCode", "pro", "seats", 5, "reason", "Wrong plan code"))
 			.expectStatus().isBadRequest();

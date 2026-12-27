@@ -83,7 +83,10 @@ class RevenueService {
 		}
 		Mono<List<Payment>> payments = this.mongo.find(Query.query(charged).with(Sort.by("paidAt")), Payment.class).collectList();
 		Mono<List<Subscription>> subs = this.mongo.find(Query.query(subscriptions(ownerType, q.plan())
-			.and("status").ne(Subscription.Status.CREATED)), Subscription.class).collectList();
+			.and("status").ne(Subscription.Status.CREATED)), Subscription.class)
+			// A replacement nobody approved never was a subscription.
+			.filter(sub -> sub.source() != Subscription.Source.RAZORPAY || sub.status() != Subscription.Status.EXPIRED)
+			.collectList();
 		return payments.zipWhen(_ -> subs)
 			.flatMap(found -> {
 				Map<String, Subscription> byId = found.getT2().stream().collect(Collectors.toMap(Subscription::id, Function.identity()));
@@ -96,6 +99,7 @@ class RevenueService {
 			})
 			.then(mrr(ownerType, q.plan()).doOnNext(mrr -> metrics.put("mrr", mrr)))
 			.then(mrrOf(subscriptions(ownerType, q.plan()).and("source").is(Subscription.Source.RAZORPAY)
+				.and("replacedBySubscriptionId").isNull()
 				.and("planEndedAt").gte(q.start()).lt(q.end())).doOnNext(mrr -> metrics.put("churnedMrr", mrr)))
 			.then(failedRenewals(q.start(), q.end()).doOnNext(count -> metrics.put("failedRenewals", count)))
 			.then();
@@ -109,7 +113,10 @@ class RevenueService {
 		long revenue = 0;
 		long renewals = 0;
 		for (Payment p : charges) {
-			boolean first = seen.add(p.subscriptionId());
+			boolean topUp = p.kind() == Payment.Kind.SEAT_TOPUP;
+			Subscription sub = byId.get(p.subscriptionId());
+			boolean replacement = sub != null && sub.replacesSubscriptionId() != null;
+			boolean first = topUp || (seen.add(p.subscriptionId()) && !replacement);
 			if (p.paidAt().isBefore(q.start())) {
 				continue;
 			}
@@ -123,7 +130,7 @@ class RevenueService {
 		metrics.put("renewals", renewals);
 		series.put("mrr", rows(q, period -> {
 			LocalDate end = q.periodEnd(period);
-			return charges.stream().mapToLong(p -> monthly(p, byId.get(p.subscriptionId()), end)).sum();
+			return charges.stream().filter(p -> p.kind() != Payment.Kind.SEAT_TOPUP).mapToLong(p -> monthly(p, byId.get(p.subscriptionId()), end)).sum();
 		}));
 		series.put("revenue", sums(q, perDay));
 	}

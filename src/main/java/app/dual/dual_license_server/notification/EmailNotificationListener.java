@@ -38,6 +38,7 @@ import app.dual.dual_license_server.common.PlanProperties;
 import app.dual.dual_license_server.common.security.SignedOutForSafetyEvent;
 import app.dual.dual_license_server.device.DeviceRepository;
 import app.dual.dual_license_server.device.DeviceService;
+import app.dual.dual_license_server.business.event.BusinessDeletionCancelledEvent;
 import app.dual.dual_license_server.business.event.BusinessDeletionRequestedEvent;
 import app.dual.dual_license_server.business.event.BusinessOwnerInvitedEvent;
 import app.dual.dual_license_server.business.event.MemberInvitedEvent;
@@ -106,9 +107,8 @@ class EmailNotificationListener {
 
 	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
 	void onBusinessOwnerInvited(BusinessOwnerInvitedEvent event) {
-		int included = this.plans.limits(event.planCode()).includedSeats();
 		send("owner invite", this.sender.sendOwnerInvite(event.email(), event.ownerName(), event.businessName(), event.planCode(),
-				(included > 0) ? included : event.seats(), event.token(), event.expiresAt()));
+				this.plans.seats(event.planCode(), event.seats()), event.token(), event.expiresAt()));
 	}
 
 	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
@@ -147,6 +147,15 @@ class EmailNotificationListener {
 		if (StringUtils.hasText(this.mail.supportEmail())) {
 			send("deletion request", this.sender.sendDeletionRequest(this.mail.supportEmail(), event.businessName(), event.businessId(),
 					event.reason(), event.requestedAt()));
+		}
+	}
+
+	/** Tells Theja support; skipped when {@code app.mail.support-email} is empty. */
+	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+	void onBusinessDeletionCancelled(BusinessDeletionCancelledEvent event) {
+		if (StringUtils.hasText(this.mail.supportEmail())) {
+			send("deletion cancelled", this.sender.sendDeletionCancelled(this.mail.supportEmail(), event.businessName(),
+					event.businessId(), event.cancelledAt()));
 		}
 	}
 

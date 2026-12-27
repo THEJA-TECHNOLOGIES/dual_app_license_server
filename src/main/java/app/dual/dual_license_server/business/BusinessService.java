@@ -53,14 +53,15 @@ import app.dual.dual_license_server.business.dto.response.PendingInviteResponse;
 import app.dual.dual_license_server.business.dto.response.PolicyResponse;
 import app.dual.dual_license_server.business.dto.response.SeatsResponse;
 import app.dual.dual_license_server.business.dto.response.UsageResponse;
+import app.dual.dual_license_server.business.event.BusinessDeletionCancelledEvent;
 import app.dual.dual_license_server.business.event.BusinessDeletionRequestedEvent;
 import app.dual.dual_license_server.business.event.BusinessOwnerInvitedEvent;
 import app.dual.dual_license_server.business.event.MemberInvitedEvent;
 import app.dual.dual_license_server.business.mapper.BusinessMapper;
+import app.dual.dual_license_server.common.Countries;
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.common.PlanProperties;
-import app.dual.dual_license_server.common.PlanProperties.Plan;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.security.DataCipher;
@@ -121,6 +122,8 @@ public class BusinessService {
 
 	private final AuditService audit;
 
+	private final EmailCodeService codes;
+
 	private final Clock clock;
 
 	/** The caller's membership and Business. */
@@ -139,12 +142,15 @@ public class BusinessService {
 	public Mono<OnboardBusinessResponse> onboard(OnboardBusinessRequest request) {
 		String ownerEmail = EmailCodeService.normalize(request.ownerEmail());
 		Instant now = this.clock.instant();
+		String countryCode = (request.countryCode() != null) ? Countries.normalizeCode(request.countryCode())
+				: Countries.codeFor(request.country());
 		Business business = Business.builder()
 			.id(Ids.newId())
 			.name(request.name().trim())
 			.legalName(request.legalName())
 			.gstin(request.gstin())
-			.country(request.country())
+			.country((request.countryCode() != null) ? Countries.name(countryCode) : request.country())
+			.countryCode(countryCode)
 			.address(request.address())
 			.website(request.website())
 			.industry(request.industry())
@@ -186,13 +192,28 @@ public class BusinessService {
 		});
 	}
 
+	/** {@code POST /v1/business/deletion-request/code}: Owner. Emails them the code the request needs. */
+	public Mono<Void> startDeletionRequest(String userId, String clientIp) {
+		return deletionCaller(userId).flatMap(caller -> this.users.findById(userId)
+			.flatMap(owner -> this.codes.startBusinessDeletion(owner.email(), caller.business().name(), clientIp)));
+	}
+
+	/** The Owner, or 409 {@code /problems/deletion-already-requested} while a request is pending. */
+	private Mono<Caller> deletionCaller(String userId) {
+		return caller(userId, BusinessRole.OWNER).flatMap(caller -> (caller.business().deletionRequestedAt() != null)
+				? Mono.error(new ApiException(ErrorCode.DELETION_ALREADY_REQUESTED)) : Mono.just(caller));
+	}
+
 	/**
-	 * {@code POST /v1/business/deletion-request}: Owner. Records the request (409
-	 * {@code /problems/deletion-already-requested} while one is pending), audits it and tells support.
+	 * {@code POST /v1/business/deletion-request}: Owner, with the emailed code. Records the request (409
+	 * {@code /problems/deletion-already-requested} while one is pending, which leaves the code
+	 * unused), audits it and tells support.
 	 */
-	public Mono<Void> requestDeletion(String userId, String reason) {
+	public Mono<Void> requestDeletion(String userId, String reason, String code) {
 		String why = reason.trim();
-		return caller(userId, BusinessRole.OWNER).flatMap(caller -> {
+		return deletionCaller(userId).flatMap(caller -> this.users.findById(userId)
+			.flatMap(owner -> this.codes.verifyBusinessDeletion(owner.email(), code))
+			.thenReturn(caller)).flatMap(caller -> {
 			Instant now = this.clock.instant();
 			// One conditional update, so two requests at once can't both pass.
 			Query pending = Query.query(Criteria.where("_id").is(caller.business().id()).and("deletionRequestedAt").isNull()
@@ -207,6 +228,26 @@ public class BusinessService {
 		});
 	}
 
+	/**
+	 * {@code DELETE /v1/business/deletion-request}: Owner. Clears the pending request (409
+	 * {@code /problems/no-deletion-request} when there is none), audits it and tells support.
+	 */
+	public Mono<Void> cancelDeletionRequest(String userId) {
+		return caller(userId, BusinessRole.OWNER).flatMap(caller -> {
+			Instant now = this.clock.instant();
+			// One conditional update, so two cancels at once can't both pass.
+			Query pending = Query.query(Criteria.where("_id").is(caller.business().id()).and("deletionRequestedAt").ne(null)
+				.and("status").ne(Business.Status.DELETED));
+			return this.mongo.updateFirst(pending, new Update().unset("deletionRequestedAt").unset("deletionRequestReason")
+				.set("updatedAt", now), Business.class)
+				.flatMap(result -> (result.getModifiedCount() == 0)
+						? Mono.<Void>error(new ApiException(ErrorCode.NO_DELETION_REQUEST))
+						: audit(caller, "business.deletion-cancel", "BUSINESS", caller.business().id(), caller.business().name(), null, null))
+				.doOnSuccess(_ -> this.events.publishEvent(new BusinessDeletionCancelledEvent(caller.business().id(),
+						caller.business().name(), now)));
+		});
+	}
+
 	/** The company fields of {@code request} applied to {@code b} (null fields unchanged); not saved. */
 	public Business apply(Business b, UpdateBusinessRequest request) {
 		if (request.name() != null) {
@@ -218,8 +259,12 @@ public class BusinessService {
 		if (request.gstin() != null) {
 			b = b.withGstin(request.gstin());
 		}
-		if (request.country() != null) {
-			b = b.withCountry(request.country());
+		if (request.countryCode() != null) {
+			String code = Countries.normalizeCode(request.countryCode());
+			b = b.withCountryCode(code).withCountry(Countries.name(code));
+		}
+		else if (request.country() != null) {
+			b = b.withCountry(request.country()).withCountryCode(Countries.codeFor(request.country()));
 		}
 		if (request.address() != null) {
 			b = b.withAddress(request.address());
@@ -249,7 +294,8 @@ public class BusinessService {
 	public static List<String> changedFields(UpdateBusinessRequest request) {
 		List<String> fields = new ArrayList<>();
 		Object[][] given = { { "name", request.name() }, { "legalName", request.legalName() }, { "gstin", request.gstin() },
-				{ "country", request.country() }, { "address", request.address() }, { "website", request.website() },
+				{ "country", (request.countryCode() != null) ? request.countryCode() : request.country() },
+				{ "countryCode", request.countryCode() }, { "address", request.address() }, { "website", request.website() },
 				{ "industry", request.industry() }, { "teamSize", request.teamSize() }, { "billingEmail", request.billingEmail() },
 				{ "contactName", request.contactName() }, { "contactPhone", request.contactPhone() } };
 		for (Object[] field : given) {
@@ -811,18 +857,22 @@ public class BusinessService {
 			.map(seats -> this.mapper.toResponse(business, limits(business), seats, myRole, this.cipher));
 	}
 
+	/** The ISO code prices use: the stored one, else (older documents) the one its country text names; null when unknown. */
+	public static String countryCode(Business business) {
+		return (business.countryCode() != null) ? business.countryCode() : Countries.codeFor(business.country());
+	}
+
 	/** The limits of the plan that applies ({@link #effectivePlanCode}). */
 	public BusinessLimitsResponse limits(Business business) {
 		return this.mapper.toLimits(this.plans.limits(effectivePlanCode(business)));
 	}
 
 	/**
-	 * total: the plan's included seats (business-free), else the Business's seats; used: members
+	 * total: {@link PlanCatalog#seats}; used: members
 	 * using a seat (suspended ones too); invited: pending invites using a seat.
 	 */
 	public Mono<SeatsResponse> seats(Business business, Instant now) {
-		Plan plan = this.plans.limits(business.planCode());
-		int total = (plan.includedSeats() > 0) ? plan.includedSeats() : business.seats();
+		int total = this.plans.seats(business.planCode(), business.seats());
 		return this.members.countByBusinessIdAndUsesSeatTrue(business.id())
 			.zipWith(this.invites.findByBusinessIdAndUsedAtIsNullAndExpiresAtAfterOrderByCreatedAtAsc(business.id(), now)
 				.filter(BusinessInvite::usesSeat)
@@ -832,6 +882,17 @@ public class BusinessService {
 				int invited = counts.getT2().intValue();
 				return new SeatsResponse(total, used, invited, Math.max(0, total - used - invited));
 			});
+	}
+
+	/**
+	 * 400 on {@code seats} when fewer than {@code planCode}'s included seats (its minimum) or than
+	 * the seats in use (members and pending invites using one).
+	 */
+	public Mono<Void> requireMinimumSeats(Business business, String planCode, int seats) {
+		return seats(business, this.clock.instant()).flatMap(found -> {
+			int minimum = Math.max(this.plans.limits(planCode).includedSeats(), found.used() + found.invited());
+			return (seats < minimum) ? Mono.error(badField("seats", "must be at least " + minimum)) : Mono.empty();
+		});
 	}
 
 	/** 409 {@code /problems/not-enough-seats} unless one seat is free. */

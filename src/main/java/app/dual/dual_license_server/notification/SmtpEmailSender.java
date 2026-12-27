@@ -143,6 +143,18 @@ public class SmtpEmailSender implements EmailSender {
 	}
 
 	@Override
+	public Mono<Void> sendDeletionCancelled(String to, String businessName, String businessId, Instant cancelledAt) {
+		return send(to, "Deletion request cancelled: " + businessName, "business-deletion-cancelled",
+				Map.of("businessName", businessName, "businessId", businessId, "cancelledAt", format(cancelledAt)));
+	}
+
+	@Override
+	public Mono<Void> sendBusinessDeletionCode(String email, String businessName, String code) {
+		return send(email, "Your code to delete " + businessName + ": " + code, "business-deletion-code",
+				Map.of("businessName", businessName, "code", code, "expiresMinutes", "10"));
+	}
+
+	@Override
 	public Mono<Void> sendStaffInvite(String email, String name, StaffRole role, String inviterName, String consoleUrl) {
 		return send(email, "You're invited to Theja Admin", "staff-invite",
 				Map.of("name", text(name), "email", email, "roleName", staffRoleName(role), "inviterName",

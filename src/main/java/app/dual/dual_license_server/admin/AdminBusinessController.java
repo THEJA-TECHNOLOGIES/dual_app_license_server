@@ -70,7 +70,7 @@ public class AdminBusinessController {
 		return this.businesses.list(principal, q, plan, status, deletionRequested, page, size);
 	}
 
-	@Operation(summary = "Onboard a Business (Theja Admin)", description = "Creates an ACTIVE Business and emails its Owner an invite (7 days). The invite link is never returned. OWNER, SUPPORT. Audited `business.onboard`.")
+	@Operation(summary = "Onboard a Business (Theja Admin)", description = "Creates an ACTIVE Business and emails its Owner an invite (7 days). The invite link is never returned. For a paid plan, `seats` (when given) at least the plan's minimum (`includedSeats`), else 400. OWNER, SUPPORT. Audited `business.onboard`.")
 	@ApiResponse(responseCode = "201", description = "The Business id and when the invite expires.")
 	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
@@ -144,13 +144,13 @@ public class AdminBusinessController {
 		return this.businesses.audit(principal, id, page, size);
 	}
 
-	@Operation(summary = "Change a Business's plan and seats (Theja Admin)", description = "Seats must be at least those in use. Members' plan changes with the Business, in one transaction. OWNER, FINANCE. Audited `business.plan-change`.")
+	@Operation(summary = "Change a Business's plan and seats (Theja Admin)", description = "Seats must be at least those in use and, for a paid plan, its minimum (`includedSeats`): 400 on `seats`. Members' plan changes with the Business, in one transaction. OWNER, FINANCE. Audited `business.plan-change`.")
 	@ApiResponse(responseCode = "200", description = "The Business.")
 	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER, FINANCE).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "404", description = "`/problems/business-not-found`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "409", description = "`/problems/not-enough-seats` (with `inUse`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/not-enough-seats` (with `inUse`): a free plan with fewer seats than are in use.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)
 	@PutMapping("/{id}/plan")
 	Mono<AdminBusinessDetailResponse> changeAdminBusinessPlan(@AuthenticationPrincipal StaffPrincipal principal, @PathVariable String id,
@@ -226,13 +226,12 @@ public class AdminBusinessController {
 		return this.businesses.resendOwnerInvite(principal, id, body);
 	}
 
-	@Operation(summary = "Grant a complimentary subscription to a Business (Theja Admin)", description = "Grants FIXED, RECURRING or LIFETIME paid Business plan access. Audited `business.complimentary-grant`. OWNER only.")
+	@Operation(summary = "Grant a complimentary subscription to a Business (Theja Admin)", description = "Grants FIXED, RECURRING or LIFETIME paid Business plan access. Seats (the current ones when not given) at least the plan's minimum (`includedSeats`) and those in use, else 400 on `seats`. Audited `business.complimentary-grant`. OWNER only.")
 	@ApiResponse(responseCode = "200", description = "The updated Business detail.")
 	@ApiResponse(responseCode = "400", description = "Invalid request (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "404", description = "`/problems/business-not-found`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
-	@ApiResponse(responseCode = "409", description = "`/problems/not-enough-seats`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@SecurityRequirement(name = OpenApiConfig.BEARER)
 	@PostMapping("/{id}/complimentary-subscription")
 	Mono<AdminBusinessDetailResponse> grantBusinessComplimentary(@AuthenticationPrincipal StaffPrincipal principal,
