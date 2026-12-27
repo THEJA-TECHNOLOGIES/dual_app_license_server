@@ -87,6 +87,11 @@ app:
   # with APP_DEV_TOOLS_ENABLED=true in the run configuration. Never true under prod.
   dev-tools:
     enabled: false
+  # Test accounts: emails matching email-pattern (default testda...@theja.in) are never emailed, their
+  # codes and invite links are logged, and POST /admin/v1/test-accounts/reset deletes them. On only in
+  # application-local.yaml and application-test.yaml; never true under prod.
+  test-accounts:
+    enabled: false
   # License token lifetime (exp) and offline grace after it (grace = exp + grace).
   license:
     valid-for: 7d

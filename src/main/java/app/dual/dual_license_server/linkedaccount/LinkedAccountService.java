@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -282,6 +283,20 @@ public class LinkedAccountService {
 				.then(this.accountDevices.deleteByLinkedAccountId(id))
 				.then(audit(userId, "account.remove", found.getT1(), null));
 		}).then();
+	}
+
+	/**
+	 * Test-account reset: deletes the workspace linked accounts these users added, as
+	 * {@link #businessDelete} does (tombstones, so other members' devices drop them). Returns how many.
+	 */
+	public Mono<Long> deleteAddedBy(Collection<String> userIds) {
+		Instant now = this.clock.instant();
+		return this.mongo.find(Query.query(Criteria.where("addedBy").in(userIds).and("deletedAt").isNull()), LinkedAccount.class)
+			.concatMap(account -> this.mongo.updateFirst(Query.query(Criteria.where("_id").is(account.id()).and("deletedAt").isNull()),
+					new Update().set("deletedAt", now).set("updatedAt", now).inc("version", 1), LinkedAccount.class)
+				.then(this.accountDevices.deleteByLinkedAccountId(account.id()))
+				.thenReturn(account))
+			.count();
 	}
 
 	/**

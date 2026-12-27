@@ -8,6 +8,9 @@ springdoc:
   swagger-ui:
     enabled: true
 app:
+  # testda...@theja.in addresses get no email (codes and invite links are logged) and can be reset.
+  test-accounts:
+    enabled: true
   admin:
     allowed-domain: theja.in
     # The test site is served over https.

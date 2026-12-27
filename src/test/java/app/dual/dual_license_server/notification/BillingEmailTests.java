@@ -48,7 +48,7 @@ class BillingEmailTests {
 	final PlanCatalog plans = new PlanCatalog(new PlanProperties(Map.of()), this.mongo, Clock.systemUTC());
 
 	final EmailNotificationListener listener = new EmailNotificationListener(
-			new SmtpEmailSender(this.mail, SmtpEmailSenderTests.PROPERTIES, "", Clock.systemUTC()), this.users, null, null, null, this.plans,
+			new SmtpEmailSender(this.mail, SmtpEmailSenderTests.PROPERTIES, "", Clock.systemUTC(), SmtpEmailSenderTests.TEST_ACCOUNTS), this.users, null, null, null, this.plans,
 			Clock.systemUTC(), SmtpEmailSenderTests.PROPERTIES, this.mongo);
 
 	static Plan plan(String code, User.Edition edition, String name, boolean paid, int devices, int accounts, int perWorkspace) {

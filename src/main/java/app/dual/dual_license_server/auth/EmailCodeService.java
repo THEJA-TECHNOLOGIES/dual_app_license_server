@@ -8,8 +8,11 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -23,9 +26,12 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.common.Hashes;
+import app.dual.dual_license_server.common.TestAccounts;
+import app.dual.dual_license_server.common.ratelimit.RateLimitCounter;
 import app.dual.dual_license_server.common.ratelimit.RateLimiter;
 import app.dual.dual_license_server.auth.dto.request.EmailStartRequest;
 import app.dual.dual_license_server.business.MembershipService;
@@ -64,6 +70,10 @@ public class EmailCodeService {
     /** Theja Admin step-up codes: for confirming an action, never for signing in. */
     static final String STAFF_STEP_UP = "staff-step-up:";
 
+    /** The send-limit key prefix of each kind of code, by the prefix its email is hashed with. */
+    private static final Map<String, String> SEND_LIMITS = Map.of("", "code-email:", STAFF, "staff-code-email:", DELETE,
+            "delete-code-email:", DELETE_BUSINESS, "delete-business-code-email:", STAFF_STEP_UP, "staff-step-up-email:");
+
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final OtpCodeRepository codes;
@@ -84,12 +94,14 @@ public class EmailCodeService {
 
     private final boolean logOtpCodes;
 
+    private final TestAccounts testAccounts;
+
     /**
      * Hand-written (not {@code @RequiredArgsConstructor}) because the pepper is derived here.
      */
     public EmailCodeService(OtpCodeRepository codes, UserService users, MembershipService memberships,
                             ReactiveMongoTemplate mongo, EmailSender emailSender, RateLimiter rateLimiter, AuthProperties properties,
-                            Environment environment, Clock clock) {
+                            Environment environment, Clock clock, TestAccounts testAccounts) {
         this.codes = codes;
         this.users = users;
         this.memberships = memberships;
@@ -98,6 +110,7 @@ public class EmailCodeService {
         this.rateLimiter = rateLimiter;
         this.clock = clock;
         this.pepper = pepper(properties, environment);
+        this.testAccounts = testAccounts;
         this.logOtpCodes = environment.acceptsProfiles(Profiles.of("local | test"));
     }
 
@@ -317,6 +330,19 @@ public class EmailCodeService {
         });
     }
 
+    /**
+     * Test-account reset: deletes the pending codes and per-email send limits of {@code emails}, every kind.
+     */
+    public Mono<Void> forget(Collection<String> emails) {
+        return Flux.fromIterable(emails)
+                .concatMap(email -> Flux.fromIterable(SEND_LIMITS.entrySet()).concatMap(kind -> {
+                    String emailKey = Hashes.sha256(kind.getKey() + normalize(email));
+                    Query limits = Query.query(Criteria.where("_id").regex("^" + Pattern.quote(kind.getValue() + emailKey + ":")));
+                    return this.codes.deleteById(emailKey).then(this.mongo.remove(limits, RateLimitCounter.class));
+                }))
+                .then();
+    }
+
     String hmac(String normalizedEmail, String code) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
@@ -333,7 +359,7 @@ public class EmailCodeService {
     }
 
     private Mono<Void> send(String email, String code, String emailKey, Mono<Void> sending) {
-        if (this.logOtpCodes) {
+        if (this.logOtpCodes || this.testAccounts.isTest(email)) {
             log.info("[OTP] (local/test) email={}, code={}", email, code);
         }
         return
