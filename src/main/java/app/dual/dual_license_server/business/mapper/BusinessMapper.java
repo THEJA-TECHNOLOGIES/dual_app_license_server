@@ -13,6 +13,7 @@ import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.business.BusinessInvite;
 import app.dual.dual_license_server.business.BusinessMember;
 import app.dual.dual_license_server.business.BusinessRole;
+import app.dual.dual_license_server.business.BusinessService;
 import app.dual.dual_license_server.business.Workspace;
 import app.dual.dual_license_server.business.WorkspaceRole;
 import app.dual.dual_license_server.business.dto.response.AuditEventResponse;
@@ -58,6 +59,7 @@ public interface BusinessMapper {
 	BusinessLimitsResponse toLimits(Plan plan);
 
 	@Mapping(target = "contactPhone", source = "business.contactPhoneEnc", qualifiedByName = "decrypt")
+	@Mapping(target = "countryCode", source = "business", qualifiedByName = "countryCode")
 	@Mapping(target = "seats", source = "seats")
 	@Mapping(target = "status", source = "business.status")
 	BusinessResponse toResponse(Business business, BusinessLimitsResponse limits, SeatsResponse seats, BusinessRole myRole,
@@ -112,6 +114,11 @@ public interface BusinessMapper {
 	@Mapping(target = "name", source = "workspace.name")
 	@Mapping(target = "role", source = "role")
 	MemberWorkspaceRoleResponse toMemberWorkspaceRole(Workspace workspace, WorkspaceRole role);
+
+	@Named("countryCode")
+	default String countryCode(Business business) {
+		return BusinessService.countryCode(business);
+	}
 
 	@Named("decrypt")
 	default String decrypt(String value, @Context DataCipher cipher) {

@@ -234,6 +234,37 @@ class AdminBillingTests extends BillingTestBase {
 	}
 
 	@Test
+	void aSeatTopUpRefundKeepsThePlanAndThePeriodsChargeEndsItWithTheReplacement() {
+		Signed owner = signedIn(StaffRole.OWNER);
+		AppUser businessOwner = businessOwner();
+		String businessId = JsonPath.read(body(get("/v1/business", businessOwner)), "$.id");
+		String sub = JsonPath.read(body(post("/v1/business/billing/subscription", businessOwner,
+				Map.of("planCode", "business_plus", "period", "MONTHLY", "seats", 5))), "$.subscriptionId");
+		String paymentId = "pay_" + Ids.newId();
+		razorpay(this.client, "subscription.charged", sub, until(inDays(15)), payment(paymentId, sub, "captured", 99500));
+		String replacement = JsonPath.read(body(post("/v1/business/billing/seats", businessOwner, Map.of("seats", 7))),
+				"$.checkout.subscriptionId");
+		Map<String, Object> topUp = payment("pay_" + Ids.newId(), replacement, "captured", 20000);
+		RAZORPAY.payment(topUp);
+		razorpay(this.client, "subscription.authenticated", replacement, Map.of(), topUp);
+
+		Charge extraSeats = new Charge(businessOwner, replacement, paid((String) topUp.get("id")));
+		assertThat((Boolean) JsonPath.read(body(refund(owner, extraSeats, null)), "$.planEnded")).isFalse();
+		assertThat(subscription(replacement).status()).isEqualTo(Subscription.Status.AUTHENTICATED);
+		get("/v1/business/billing", businessOwner).expectBody().jsonPath("$.planCode").isEqualTo("business_plus")
+			.jsonPath("$.seats").isEqualTo(7);
+		String list = body(get("/admin/v1/payments?ownerType=BUSINESS&ownerId=" + businessId, owner));
+		assertThat((List<String>) JsonPath.read(list, "$.items[*].kind")).containsExactlyInAnyOrder("SUBSCRIPTION", "SEAT_TOPUP");
+
+		Charge period = new Charge(businessOwner, sub, paid(paymentId));
+		assertThat((Boolean) JsonPath.read(body(refund(owner, period, null)), "$.planEnded")).isTrue();
+		assertThat(subscription(sub).status()).isEqualTo(Subscription.Status.CANCELLED);
+		assertThat(subscription(replacement).status()).isEqualTo(Subscription.Status.CANCELLED);
+		assertThat((String) JsonPath.read(body(get("/admin/v1/businesses/" + businessId, owner)), "$.planCode")).contains("free");
+		emailed(businessOwner.email(), "back-to-free", 1);
+	}
+
+	@Test
 	void subscriptionsAndPaymentsAreListedAndExported() {
 		Signed finance = signedIn(StaffRole.FINANCE);
 		Signed viewer = signedIn(StaffRole.VIEWER);

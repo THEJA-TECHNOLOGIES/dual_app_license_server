@@ -131,6 +131,11 @@ public class AdminBusinessService {
 	 */
 	public Mono<AdminOnboardBusinessResponse> onboard(StaffPrincipal principal, AdminOnboardBusinessRequest request) {
 		return this.access.caller(principal, OPS)
+			.flatMap(caller -> {
+				int minimum = this.plans.isPaid(request.planCode()) ? this.plans.limits(request.planCode()).includedSeats() : 0;
+				return (request.seats() != null && request.seats() < minimum)
+						? Mono.error(StaffAccess.badField("seats", "must be at least " + minimum)) : Mono.just(caller);
+			})
 			.flatMap(caller -> ownerEmailFree(request.ownerEmail()).thenReturn(caller))
 			.flatMap(caller -> this.business.onboard(this.mapper.toOnboard(request))
 				.flatMap(created -> record(caller, "business.onboard", created.businessId(), request.name().trim(), request.reason(),
@@ -204,7 +209,8 @@ public class AdminBusinessService {
 
 	/**
 	 * {@code PUT /admin/v1/businesses/{id}/plan} (money): {@code seats} at least the seats in use
-	 * (else 409 {@code /problems/not-enough-seats}); the Business and every member's plan change in
+	 * and a paid plan's minimum (else 400 on {@code seats}; for a free plan 409
+	 * {@code /problems/not-enough-seats}); the Business and every member's plan change in
 	 * one transaction (their access time stays, so sync is not reset).
 	 */
 	public Mono<AdminBusinessDetailResponse> changePlan(StaffPrincipal principal, String id, AdminPlanRequest request) {
@@ -213,8 +219,9 @@ public class AdminBusinessService {
 			if (plan == null || plan.edition() != User.Edition.BUSINESS) {
 				return Mono.error(StaffAccess.badField("planCode", "must be a Business plan"));
 			}
-			return liveBusiness(id).flatMap(before -> this.business
-			.seats(before, this.clock.instant())
+			return liveBusiness(id).flatMap(before -> (plan.paid()
+					? this.business.requireMinimumSeats(before, plan.code(), request.seats()) : Mono.<Void>empty())
+			.then(this.business.seats(before, this.clock.instant()))
 			.flatMap(seats -> {
 				int inUse = seats.used() + seats.invited();
 				if (request.seats() < inUse) {
@@ -245,24 +252,16 @@ public class AdminBusinessService {
 				&& (request.expiresAt() == null || !request.expiresAt().isAfter(this.clock.instant()))) {
 			return Mono.error(StaffAccess.badField("expiresAt", "must be in the future for FIXED mode"));
 		}
-		return this.access.caller(principal, StaffRole.OWNER).flatMap(caller -> liveBusiness(id).flatMap(before -> this.business
-			.seats(before, this.clock.instant())
-			.flatMap(seats -> {
-				int targetSeats = (request.seats() != null) ? request.seats() : before.seats();
-				int inUse = seats.used() + seats.invited();
-				if (targetSeats < inUse) {
-					return Mono.error(new ApiException(ErrorCode.NOT_ENOUGH_SEATS, "Fewer seats than are in use.")
-						.with("inUse", inUse)
-						.with("requested", targetSeats));
-				}
-				return this.subscriptions
-					.grantComplimentary(Subscription.OwnerType.BUSINESS, id, request.planCode(), request.mode(),
-							request.expiresAt(), request.period(), targetSeats)
-					.flatMap(saved -> record(caller, "business.complimentary-grant", before.id(), before.name(),
-							request.reason(), complimentaryDetails(saved)))
-					.then(liveBusiness(id))
-					.flatMap(this::toDetail);
-			})));
+		return this.access.caller(principal, StaffRole.OWNER).flatMap(caller -> liveBusiness(id).flatMap(before -> {
+			int targetSeats = (request.seats() != null) ? request.seats() : before.seats();
+			return this.business.requireMinimumSeats(before, plan.code(), targetSeats)
+				.then(Mono.defer(() -> this.subscriptions.grantComplimentary(Subscription.OwnerType.BUSINESS, id, request.planCode(),
+						request.mode(), request.expiresAt(), request.period(), targetSeats)))
+				.flatMap(saved -> record(caller, "business.complimentary-grant", before.id(), before.name(),
+						request.reason(), complimentaryDetails(saved)))
+				.then(liveBusiness(id))
+				.flatMap(this::toDetail);
+		}));
 	}
 
 	/** {@code DELETE /admin/v1/businesses/{id}/complimentary-subscription} (OWNER only, reason required). */
@@ -459,6 +458,7 @@ public class AdminBusinessService {
 		all.put("legalName", b.legalName());
 		all.put("gstin", b.gstin());
 		all.put("country", b.country());
+		all.put("countryCode", BusinessService.countryCode(b));
 		all.put("address", b.address());
 		all.put("website", b.website());
 		all.put("industry", b.industry());

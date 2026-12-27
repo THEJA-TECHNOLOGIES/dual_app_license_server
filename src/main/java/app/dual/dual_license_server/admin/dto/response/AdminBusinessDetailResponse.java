@@ -11,7 +11,8 @@ import app.dual.dual_license_server.business.dto.response.SeatsResponse;
 
 @Schema(description = "One Business for Theja Admin. The contact phone is masked.")
 public record AdminBusinessDetailResponse(String id, String name, @Schema(nullable = true) String legalName,
-		@Schema(nullable = true) String gstin, @Schema(nullable = true) String country, @Schema(nullable = true) String address,
+		@Schema(nullable = true) String gstin, @Schema(nullable = true) String country,
+		@Schema(description = "ISO 3166-1 alpha-2, used for prices", example = "IN", nullable = true) String countryCode, @Schema(nullable = true) String address,
 		@Schema(nullable = true) String website, @Schema(nullable = true) String industry, @Schema(nullable = true) String teamSize,
 		@Schema(nullable = true) String billingEmail, @Schema(nullable = true) String contactName,
 		@Schema(example = "+91 ••••• ••118", nullable = true) String contactPhoneMasked, @Schema(nullable = true) String logoUrl,

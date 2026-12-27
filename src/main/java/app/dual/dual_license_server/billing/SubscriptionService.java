@@ -1,9 +1,14 @@
 package app.dual.dual_license_server.billing;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
@@ -26,6 +31,7 @@ import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.MissingNode;
 
 import app.dual.dual_license_server.billing.Subscription.OwnerType;
 import app.dual.dual_license_server.billing.Subscription.Status;
@@ -35,6 +41,8 @@ import app.dual.dual_license_server.billing.dto.request.CheckoutRequest;
 import app.dual.dual_license_server.billing.dto.request.VerifyPaymentRequest;
 import app.dual.dual_license_server.billing.dto.response.BusinessBillingResponse;
 import app.dual.dual_license_server.billing.dto.response.CheckoutResponse;
+import app.dual.dual_license_server.billing.dto.response.SeatChangeResponse;
+import app.dual.dual_license_server.billing.dto.response.SeatChangeResponse.Result;
 import app.dual.dual_license_server.billing.dto.response.SubscriptionResponse;
 import app.dual.dual_license_server.billing.event.BillingEmailEvent;
 import app.dual.dual_license_server.billing.mapper.BillingMapper;
@@ -60,10 +68,18 @@ import app.dual.dual_license_server.user.User;
 public class SubscriptionService {
 
 	/** Statuses that count as "already subscribed". */
-	static final Set<Status> SUBSCRIBED = EnumSet.of(Status.ACTIVE, Status.PENDING);
+	static final Set<Status> SUBSCRIBED = EnumSet.of(Status.AUTHENTICATED, Status.ACTIVE, Status.PENDING);
 
 	/** Statuses Razorpay may still charge. */
-	static final Set<Status> LIVE = EnumSet.of(Status.CREATED, Status.ACTIVE, Status.PENDING, Status.HALTED);
+	static final Set<Status> LIVE = EnumSet.of(Status.CREATED, Status.AUTHENTICATED, Status.ACTIVE, Status.PENDING,
+			Status.HALTED);
+
+	/** How long a replacement subscription waits for the payer's approval. */
+	private static final Duration APPROVAL_TIME = Duration.ofHours(24);
+
+	private static final ZoneId BILLING_ZONE = ZoneId.of("Asia/Kolkata");
+
+	private static final DateTimeFormatter ADDON_DATE = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
 
 	/** RevenueCat statuses that give the plan. */
 	static final Set<Status> STORE_PAYING = EnumSet.of(Status.ACTIVE, Status.BILLING_ISSUE);
@@ -142,13 +158,14 @@ public class SubscriptionService {
 
 	// Business
 
-	/** {@code POST /v1/business/billing/subscription}: OWNER or BILLING; seats at least those in use. */
+	/** {@code POST /v1/business/billing/subscription}: OWNER or BILLING; seats at least the plan's minimum and those in use. */
 	public Mono<CheckoutResponse> businessCheckout(String userId, BusinessCheckoutRequest request) {
 		if (!paidPlanOf(request.planCode(), User.Edition.BUSINESS)) {
 			return Mono.error(badField("planCode", "must be a paid Business plan"));
 		}
-		return billingBusiness(userId).flatMap(b -> requireSeats(b, request.seats()).then(Mono.defer(() -> {
-			String region = PriceService.region(b.country());
+		return billingBusiness(userId).flatMap(b -> this.business.requireMinimumSeats(b, request.planCode(), request.seats())
+			.then(settleReplacements(owner(b))).then(Mono.defer(() -> {
+			String region = PriceService.region(BusinessService.countryCode(b));
 			return checkout(owner(b), request.planCode(), request.period(), region, request.seats(), Map.of("businessId", b.id(),
 					"planCode", request.planCode(), "period", request.period().name(), "region", region));
 		})));
@@ -161,45 +178,181 @@ public class SubscriptionService {
 
 	/** {@code POST /v1/business/billing/cancel}. */
 	public Mono<BusinessBillingResponse> businessCancel(String userId) {
-		return billingBusiness(userId).flatMap(b -> cancel(owner(b)).then(businessBilling(b.id())));
+		return billingBusiness(userId).flatMap(b -> settleReplacements(owner(b)).then(Mono.defer(() -> cancel(owner(b))))
+			.then(businessBilling(b.id())));
 	}
 
 	/** {@code POST /v1/business/billing/change}. */
 	public Mono<BusinessBillingResponse> businessChange(String userId, ChangePlanRequest request) {
-		return billingBusiness(userId).flatMap(b -> change(owner(b), request).then(businessBilling(b.id())));
+		return billingBusiness(userId).flatMap(b -> {
+			// change() refuses a wrong plan code or a missing subscription; this only adds the new plan's minimum seats.
+			Mono<Void> enoughSeats = !paidPlanOf(request.planCode(), User.Edition.BUSINESS) ? Mono.empty()
+					: subscribed(owner(b)).flatMap(sub -> this.business.requireMinimumSeats(b, request.planCode(), sub.seats()));
+			return enoughSeats.then(settleReplacements(owner(b))).then(Mono.defer(() -> change(owner(b), request))).then(businessBilling(b.id()));
+		});
 	}
 
 	/**
-	 * {@code POST /v1/business/billing/seats}: more seats apply now (Razorpay quantity now), fewer
-	 * at cycle end and never below those in use; audited {@code seats.add} or {@code seats.remove}.
+	 * {@code POST /v1/business/billing/seats}: never below the plan's minimum or the seats in use.
+	 * Razorpay can update a card subscription: more seats apply now, fewer at cycle end. A UPI or
+	 * bank mandate needs a new approval, see {@link #replaceForSeats}. A change still waiting for
+	 * approval is dropped first. Audited {@code seats.add} or {@code seats.remove} once it is made.
 	 */
-	public Mono<BusinessBillingResponse> businessSeats(String userId, int seats) {
-		return billingBusiness(userId).flatMap(b -> requireSeats(b, seats)
-			.then(subscribed(owner(b)).switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.NO_SUBSCRIPTION))))
-			.flatMap(sub -> {
-				if (seats == sub.seats()) {
-					return Mono.empty();
-				}
-				boolean more = seats > sub.seats();
-				Map<String, Object> body = Map.of("quantity", seats, "schedule_change_at", more ? "now" : "cycle_end");
-				Mono<Void> applied = more ? this.mongo.updateFirst(byId(sub.id()), new Update().set("seats", seats)
-					.set("updatedAt", this.clock.instant()), Subscription.class)
-					.then(this.mongo.updateFirst(byId(b.id()), new Update().set("seats", seats).set("updatedAt", this.clock.instant()),
-							Business.class))
-					.then() : Mono.empty();
-				return this.razorpay.updateSubscription(sub.externalId(), body)
-					.then(applied)
-					.then(this.audit.record(AuditService.Entry.builder()
-						.businessId(b.id())
-						.actorUserId(userId)
-						.action(more ? "seats.add" : "seats.remove")
-						.targetType("BUSINESS")
-						.targetId(b.id())
-						.targetLabel(b.name())
-						.details(Map.of("before", sub.seats(), "after", seats, "applies", more ? "now" : "cycle_end"))
-						.build()));
+	public Mono<SeatChangeResponse> businessSeats(String userId, int seats) {
+		return billingBusiness(userId).flatMap(b -> {
+			Mono<Subscription> paid = subscribed(owner(b)).switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.NO_SUBSCRIPTION)));
+			return paid.flatMap(sub -> this.business.requireMinimumSeats(b, sub.planCode(), seats))
+				.then(settleReplacements(owner(b)))
+				.then(paid)
+				.flatMap(sub -> {
+					if (seats == sub.seats() && sub.scheduledSeats() == null) {
+						return Mono.just(new SeatChangeResponse(Result.APPLIED, seats, null, null, null));
+					}
+					if (sub.scheduledSeats() != null && seats == sub.scheduledSeats()) {
+						return Mono.just(new SeatChangeResponse(Result.SCHEDULED, sub.seats(), seats, sub.scheduledAt(), null));
+					}
+					return updatable(sub).flatMap(update -> update ? updateSeats(b, sub, userId, seats) : replaceForSeats(b, sub, userId, seats));
+				});
+		});
+	}
+
+	/** Whether Razorpay can update the subscription: only one that is paid by card and has started. */
+	private Mono<Boolean> updatable(Subscription sub) {
+		if (sub.status() == Status.AUTHENTICATED) {
+			return Mono.just(false);
+		}
+		Query latest = Query.query(Criteria.where("subscriptionId").is(sub.id()).and("status").is("captured"))
+			.with(Sort.by(Sort.Direction.DESC, "paidAt", "_id")).limit(1);
+		return this.mongo.findOne(latest, Payment.class)
+			.flatMap(payment -> (payment.method() != null) ? Mono.just(payment.method())
+					: this.razorpay.fetchPayment(payment.razorpayPaymentId()).map(found -> found.path("method").asString("")))
+			.switchIfEmpty(Mono.defer(() -> this.razorpay.fetchSubscription(sub.externalId())
+				.map(found -> found.path("payment_method").asString(""))))
+			.onErrorResume(ApiException.class, error -> {
+				log.warn("Could not read how subscription {} is paid: {}", sub.externalId(), error.getMessage());
+				return Mono.just("");
 			})
-			.then(businessBilling(b.id())));
+			.map("card"::equals);
+	}
+
+	private Mono<SeatChangeResponse> updateSeats(Business b, Subscription sub, String userId, int seats) {
+		Instant now = this.clock.instant();
+		boolean fewer = seats < sub.seats();
+		boolean pending = sub.scheduledSeats() != null && (sub.scheduledAt() == null || sub.scheduledAt().isAfter(now));
+		Mono<Void> dropScheduled = pending ? this.razorpay.cancelScheduledChanges(sub.externalId()).then() : Mono.empty();
+		Mono<Void> change = (seats == sub.seats()) ? Mono.empty() : Mono.defer(() -> this.razorpay.updateSubscription(sub.externalId(),
+				Map.of("quantity", seats, "schedule_change_at", fewer ? "cycle_end" : "now")).then());
+		Update update = new Update().set("updatedAt", now);
+		if (fewer) {
+			update.set("scheduledSeats", seats).set("scheduledAt", sub.currentPeriodEnd());
+		}
+		else {
+			update.set("seats", seats).unset("scheduledSeats").unset("scheduledAt");
+		}
+		Mono<Void> applied = fewer ? Mono.empty() : this.mongo.updateFirst(byId(b.id()),
+				new Update().set("seats", seats).set("updatedAt", now), Business.class).then();
+		return dropScheduled.then(change)
+			.then(this.mongo.updateFirst(byId(sub.id()), update, Subscription.class))
+			.then(applied)
+			.then(auditSeats(b, userId, sub, seats))
+			.thenReturn(fewer ? new SeatChangeResponse(Result.SCHEDULED, sub.seats(), seats, sub.currentPeriodEnd(), null)
+					: new SeatChangeResponse(Result.APPLIED, seats, null, null, null));
+	}
+
+	private Mono<Void> auditSeats(Business b, String userId, Subscription sub, int seats) {
+		boolean fewer = seats < sub.seats();
+		return this.audit.record(AuditService.Entry.builder()
+			.businessId(b.id())
+			.actorUserId(userId)
+			.action(fewer ? "seats.remove" : "seats.add")
+			.targetType("BUSINESS")
+			.targetId(b.id())
+			.targetLabel(b.name())
+			.details(Map.of("before", sub.seats(), "after", seats, "applies", fewer ? "cycle_end" : "now"))
+			.build());
+	}
+
+	/**
+	 * A new Razorpay subscription with the new quantity that starts when the paid period of
+	 * {@code sub} ends; approving it charges extra seats for the rest of that period. Nothing
+	 * changes until {@link #approve}.
+	 */
+	private Mono<SeatChangeResponse> replaceForSeats(Business b, Subscription sub, String userId, int seats) {
+		Instant now = this.clock.instant();
+		Instant start = sub.currentPeriodEnd();
+		if (!EnumSet.of(Status.ACTIVE, Status.AUTHENTICATED).contains(sub.status()) || sub.cancelAtPeriodEnd() || start == null
+				|| !start.isAfter(now)) {
+			return Mono.error(new ApiException(ErrorCode.SUBSCRIPTION_NOT_ACTIVE,
+					"Seats can't change now: the last payment failed or the subscription was cancelled."));
+		}
+		return this.rateLimiter.check("checkout:" + b.id(), 10, Duration.ofHours(1))
+			.then(this.mongo.findOne(Query.query(Criteria.where("razorpayPlanId").is(sub.razorpayPlanId())), PlanPrice.class))
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.NO_PRICE)))
+			.flatMap(price -> {
+				long upfront = upfrontAmount(price.amount(), seats - sub.seats(), sub.period(), start, now);
+				Map<String, Object> body = new HashMap<>();
+				body.put("plan_id", sub.razorpayPlanId());
+				body.put("total_count", totalCount(sub.period()));
+				body.put("quantity", seats);
+				body.put("start_at", start.getEpochSecond());
+				body.put("customer_notify", 1);
+				body.put("notes", Map.of("planCode", sub.planCode(), "region", sub.region(), "replaces", sub.externalId(),
+						"businessId", b.id()));
+				if (upfront > 0) {
+					body.put("addons", List.of(Map.of("item", Map.of("name", "Extra seats until " + ADDON_DATE.format(start.atZone(BILLING_ZONE)),
+							"amount", upfront, "currency", price.currency()))));
+				}
+				return this.razorpay.createSubscription(body).flatMap(created -> {
+					Subscription replacement = Subscription.builder()
+						.id(Ids.newId())
+						.ownerType(OwnerType.BUSINESS)
+						.ownerId(b.id())
+						.source(Subscription.Source.RAZORPAY)
+						.externalId(created.path("id").asString())
+						.planCode(sub.planCode())
+						.razorpayPlanId(sub.razorpayPlanId())
+						.period(sub.period())
+						.region(sub.region())
+						.seats(seats)
+						.status(Status.CREATED)
+						.currentPeriodEnd(start)
+						.createdAt(now)
+						.updatedAt(now)
+						.shortUrl(nullIfBlank(created.path("short_url").asString("")))
+						.replacesSubscriptionId(sub.id())
+						.pendingSeats(seats)
+						.upfrontAmount((upfront > 0) ? upfront : null)
+						.requestedByUserId(userId)
+						.build();
+					return this.mongo.insert(replacement).thenReturn(new SeatChangeResponse(Result.APPROVAL_NEEDED, sub.seats(), null, null,
+							new CheckoutResponse(replacement.externalId(), this.properties.keyId(), upfront, price.currency(),
+									planName(sub.planCode()), seats)));
+				});
+			});
+	}
+
+	/**
+	 * What {@code added} seats cost for the rest of the paid period, in minor units rounded half up
+	 * to whole rupees; 0 for fewer seats or under one rupee.
+	 */
+	static long upfrontAmount(long unitAmount, int added, BillingPeriod period, Instant periodEnd, Instant now) {
+		if (added <= 0) {
+			return 0;
+		}
+		ZonedDateTime end = periodEnd.atZone(BILLING_ZONE);
+		Instant start = ((period == BillingPeriod.YEARLY) ? end.minusYears(1) : end.minusMonths(1)).toInstant();
+		long whole = Duration.between(start, periodEnd).toSeconds();
+		long left = Math.min(whole, Duration.between(now, periodEnd).toSeconds());
+		return BigDecimal.valueOf(unitAmount)
+			.multiply(BigDecimal.valueOf(added))
+			.multiply(BigDecimal.valueOf(left))
+			.divide(BigDecimal.valueOf(whole).multiply(BigDecimal.valueOf(100)), 0, RoundingMode.HALF_UP)
+			.longValueExact() * 100;
+	}
+
+	/** Charges until a Razorpay subscription completes: 10 years. */
+	private static int totalCount(BillingPeriod period) {
+		return (period == BillingPeriod.MONTHLY) ? 120 : 10;
 	}
 
 	/** {@code GET /v1/business/billing}: OWNER or BILLING. */
@@ -211,25 +364,18 @@ public class SubscriptionService {
 		Owner owner = new Owner(OwnerType.BUSINESS, businessId);
 		Query payments = Query.query(Criteria.where("ownerType").is(OwnerType.BUSINESS).and("ownerId").is(businessId))
 			.with(Sort.by(Sort.Direction.DESC, "paidAt")).limit(24);
-		return this.mongo.findById(businessId, Business.class)
-			.zipWith(current(owner).map(Optional::of).defaultIfEmpty(Optional.empty()))
-			.zipWith(this.mongo.find(payments, Payment.class).map(this.mapper::toPayment).collectList())
-			.zipWith(subscribed(owner).mapNotNull(Subscription::shortUrl).defaultIfEmpty(""))
-			.map(found -> this.mapper.toBusinessBilling(found.getT1().getT1().getT1(), found.getT1().getT1().getT2().orElse(null),
-					found.getT1().getT2(), nullIfBlank(found.getT2())));
+		return Mono.zip(this.mongo.findById(businessId, Business.class),
+				current(owner).map(Optional::of).defaultIfEmpty(Optional.empty()),
+				this.mongo.find(payments, Payment.class).map(this.mapper::toPayment).collectList(),
+				subscribed(owner).mapNotNull(Subscription::shortUrl).defaultIfEmpty(""),
+				this.mongo.findOne(waitingReplacements(owner), Subscription.class).map(waiting -> Optional.of(waiting.pendingSeats()))
+					.defaultIfEmpty(Optional.empty()))
+			.map(found -> this.mapper.toBusinessBilling(found.getT1(), found.getT2().orElse(null), found.getT3(),
+					nullIfBlank(found.getT4()), found.getT5().orElse(null)));
 	}
 
 	private Mono<Business> billingBusiness(String userId) {
 		return this.business.businessFor(userId, BusinessRole.OWNER, BusinessRole.BILLING);
-	}
-
-	private Mono<Void> requireSeats(Business b, int seats) {
-		return this.business.seats(b, this.clock.instant()).flatMap(found -> {
-			int inUse = found.used() + found.invited();
-			return (seats < inUse) ? Mono.error(new ApiException(ErrorCode.NOT_ENOUGH_SEATS, "Fewer seats than are in use.")
-				.with("inUse", inUse)
-				.with("requested", seats)) : Mono.empty();
-		});
 	}
 
 	private static Owner owner(Business b) {
@@ -256,7 +402,7 @@ public class SubscriptionService {
 			.flatMap(price -> {
 				Map<String, Object> body = new HashMap<>();
 				body.put("plan_id", price.razorpayPlanId());
-				body.put("total_count", (period == BillingPeriod.MONTHLY) ? 120 : 10);
+				body.put("total_count", totalCount(period));
 				body.put("customer_notify", 1);
 				body.put("notes", notes);
 				if (owner.type() == OwnerType.BUSINESS) {
@@ -267,7 +413,7 @@ public class SubscriptionService {
 					Subscription sub = new Subscription(Ids.newId(), owner.type(), owner.id(), Subscription.Source.RAZORPAY,
 							created.path("id").asString(), planCode, price.razorpayPlanId(), period, price.region(), quantity,
 							Status.CREATED, null, false, null, null, now, now, null, null, null, false,
-							nullIfBlank(created.path("short_url").asString("")));
+							nullIfBlank(created.path("short_url").asString("")), null, null, null, null, null, null, null);
 					return this.mongo.insert(sub).thenReturn(new CheckoutResponse(sub.externalId(), this.properties.keyId(),
 							price.amount() * quantity, price.currency(), planName(planCode), quantity));
 				});
@@ -277,7 +423,7 @@ public class SubscriptionService {
 	/**
 	 * Checks the Checkout signature, then activates a CREATED subscription with the period end
 	 * Razorpay reports. One that is already paying is returned as it is; any other is refused, so
-	 * an old signature never brings an ended plan back.
+	 * an old signature never brings an ended plan back. A replacement is approved instead ({@link #approve}).
 	 */
 	private Mono<SubscriptionResponse> verify(Owner owner, VerifyPaymentRequest request) {
 		byte[] signed = (request.razorpayPaymentId() + "|" + request.razorpaySubscriptionId()).getBytes(StandardCharsets.UTF_8);
@@ -289,6 +435,9 @@ public class SubscriptionService {
 		return this.mongo.findOne(mine, Subscription.class)
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.NO_SUBSCRIPTION)))
 			.flatMap(sub -> {
+				if (unstartedReplacement(sub)) {
+					return approve(sub).then(storeTopUp(sub, request.razorpayPaymentId()));
+				}
 				if (SUBSCRIBED.contains(sub.status())) {
 					return Mono.empty();
 				}
@@ -303,14 +452,16 @@ public class SubscriptionService {
 
 	/**
 	 * {@code cancel}: at cycle end (the plan stays until {@code currentPeriodEnd}); a HALTED one
-	 * is cancelled at once and its plan ended without another email.
+	 * is cancelled at once and its plan ended without another email. A replacement that hasn't
+	 * started has no cycle yet, so Razorpay cancels it at once; its plan stays until then too.
 	 */
 	private Mono<SubscriptionResponse> cancel(Owner owner) {
-		return latest(owner, EnumSet.of(Status.ACTIVE, Status.PENDING, Status.HALTED))
+		return latest(owner, EnumSet.of(Status.AUTHENTICATED, Status.ACTIVE, Status.PENDING, Status.HALTED))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.NO_SUBSCRIPTION)))
 			.flatMap(sub -> (sub.status() == Status.HALTED) ? cancelNow(sub).then(endPlan(sub, false))
-					: this.razorpay.cancelSubscription(sub.externalId(), true)
+					: this.razorpay.cancelSubscription(sub.externalId(), sub.status() != Status.AUTHENTICATED)
 						.then(this.mongo.updateFirst(byId(sub.id()), new Update().set("cancelAtPeriodEnd", true)
+							.set("status", (sub.status() == Status.AUTHENTICATED) ? Status.CANCELLED : sub.status())
 							.set("updatedAt", this.clock.instant()), Subscription.class))
 						.doOnSuccess(_ -> email(BillingEmailEvent.Kind.SUBSCRIPTION_CANCELLED, sub.id(), null, null))
 						.then())
@@ -346,7 +497,7 @@ public class SubscriptionService {
 	 * ended yet.
 	 */
 	private Mono<Subscription> current(Owner owner) {
-		Query query = ofOwner(owner).addCriteria(Criteria.where("status").ne(Status.CREATED).and("planEndedAt").isNull())
+		Query query = ofOwner(owner).addCriteria(Criteria.where("status").nin(Status.CREATED, Status.EXPIRED).and("planEndedAt").isNull())
 			.with(Sort.by(Sort.Direction.DESC, "createdAt")).limit(1);
 		return this.mongo.findOne(query, Subscription.class);
 	}
@@ -373,8 +524,10 @@ public class SubscriptionService {
 		return latest(owner, SUBSCRIBED);
 	}
 
+	/** The newest in one of {@code statuses}, never one that an approved replacement took over from. */
 	private Mono<Subscription> latest(Owner owner, Set<Status> statuses) {
-		return this.mongo.findOne(razorpayOf(owner).addCriteria(Criteria.where("status").in(statuses))
+		return this.mongo.findOne(razorpayOf(owner).addCriteria(Criteria.where("status").in(statuses)
+				.and("replacedBySubscriptionId").isNull())
 			.with(Sort.by(Sort.Direction.DESC, "createdAt")).limit(1), Subscription.class);
 	}
 
@@ -463,7 +616,8 @@ public class SubscriptionService {
 
 	/**
 	 * Takes the plan away once ({@code planEndedAt}): the owner gets the plan of another
-	 * subscription that still gives one, else free. Deleted owners are left alone.
+	 * subscription that still gives one, else free. Deleted owners are left alone. A replaced
+	 * subscription never takes the plan away: its replacement does when it ends.
 	 */
 	Mono<Void> endPlan(Subscription sub, boolean notify) {
 		Query notEnded = Query.query(Criteria.where("_id").is(sub.id()).and("planEndedAt").isNull());
@@ -474,6 +628,9 @@ public class SubscriptionService {
 				}
 				if (sub.ownerType() == OwnerType.USER) {
 					return userBackToFree(sub, notify);
+				}
+				if (sub.replacedBySubscriptionId() != null) {
+					return Mono.empty();
 				}
 				return liveBusiness(sub.ownerId())
 					.flatMap(b -> applyHeldPlan(b)
@@ -490,6 +647,9 @@ public class SubscriptionService {
 
 	/** {@code subscription.updated}: plan, period and seats from Razorpay; applied when the subscription is paying. */
 	Mono<Void> updated(Subscription sub, JsonNode entity) {
+		if (unstartedReplacement(sub)) {
+			return Mono.empty(); // its quantity counts from the first charge
+		}
 		String planId = entity.path("plan_id").asString("");
 		int quantity = Math.max(1, entity.path("quantity").asInt(sub.seats()));
 		return this.mongo.findOne(Query.query(Criteria.where("razorpayPlanId").is(planId)), PlanPrice.class)
@@ -502,6 +662,9 @@ public class SubscriptionService {
 					.withPeriod(period).withSeats((sub.ownerType() == OwnerType.BUSINESS) ? quantity : sub.seats());
 				Update update = new Update().set("planCode", after.planCode()).set("razorpayPlanId", after.razorpayPlanId())
 					.set("period", after.period()).set("seats", after.seats()).set("updatedAt", this.clock.instant());
+				if (sub.scheduledSeats() != null && sub.scheduledSeats() == after.seats()) {
+					update.unset("scheduledSeats").unset("scheduledAt");
+				}
 				Instant periodEnd = epoch(entity.path("current_end"));
 				if (periodEnd != null) {
 					update.set("currentPeriodEnd", periodEnd);
@@ -518,7 +681,7 @@ public class SubscriptionService {
 	}
 
 	/** Stores a charge once; a new one sends the receipt, then gets its invoice link (or the hourly job fetches it). */
-	Mono<Void> storePayment(Subscription sub, JsonNode payment) {
+	Mono<Void> storePayment(Subscription sub, JsonNode payment, Payment.Kind kind) {
 		if (!payment.has("id")) {
 			return Mono.empty();
 		}
@@ -526,7 +689,7 @@ public class SubscriptionService {
 				(sub == null) ? null : sub.ownerId(), payment.path("id").asString(), nullIfBlank(payment.path("invoice_id").asString("")),
 				payment.path("amount").asLong(), payment.path("currency").asString(""), payment.path("status").asString(""),
 				Optional.ofNullable(epoch(payment.path("created_at"))).orElse(this.clock.instant()),
-				nullIfBlank(payment.path("method").asString("")), null);
+				nullIfBlank(payment.path("method").asString("")), null, kind);
 		return this.mongo.insert(stored)
 			.doOnSuccess(saved -> {
 				if (sub != null && "captured".equals(saved.status())) {
@@ -558,6 +721,158 @@ public class SubscriptionService {
 		return this.mongo.find(missing, Payment.class).concatMap(this::fetchInvoiceUrl).then();
 	}
 
+	// Replacement subscriptions (seat changes with UPI or a bank mandate)
+
+	private static boolean unstartedReplacement(Subscription sub) {
+		return sub.replacesSubscriptionId() != null && (sub.status() == Status.CREATED || sub.status() == Status.AUTHENTICATED);
+	}
+
+	private static boolean neverApproved(Subscription sub) {
+		return sub.replacesSubscriptionId() != null && (sub.status() == Status.CREATED || sub.status() == Status.EXPIRED);
+	}
+
+	/** Whether cancelling a replaced subscription waits for the end of its cycle (one that never started has none). */
+	private boolean replacedMidCycle(Subscription sub) {
+		return sub.replacedBySubscriptionId() != null && sub.status() != Status.AUTHENTICATED && sub.currentPeriodEnd() != null
+				&& sub.currentPeriodEnd().isAfter(this.clock.instant());
+	}
+
+	private static Query waitingReplacements(Owner owner) {
+		return razorpayOf(owner).addCriteria(Criteria.where("status").is(Status.CREATED).and("replacesSubscriptionId").ne(null));
+	}
+
+	/**
+	 * The payer approved a replacement: from now on it gives the plan, with more seats at once or
+	 * the old ones until its first charge, and the old subscription is cancelled at cycle end. Safe
+	 * to repeat: only the call that changes the status cancels and audits. The old one is marked
+	 * first, with {@code cancelRetryAt}, so a crash part-way never leaves both charging.
+	 */
+	private Mono<Void> approve(Subscription replacement) {
+		if (replacement.status() != Status.CREATED) {
+			return applyPlan(replacement);
+		}
+		Instant now = this.clock.instant();
+		int seats = replacement.pendingSeats();
+		return this.mongo.findById(replacement.replacesSubscriptionId(), Subscription.class).flatMap(old -> {
+			boolean fewer = seats < old.seats();
+			boolean charging = SUBSCRIBED.contains(old.status()) || old.status() == Status.HALTED;
+			Update replaced = new Update().set("replacedBySubscriptionId", replacement.id()).set("cancelAtPeriodEnd", true).set("updatedAt", now);
+			if (charging) {
+				replaced.set("cancelRetryAt", now);
+			}
+			Update live = new Update().set("status", Status.AUTHENTICATED).set("seats", fewer ? old.seats() : seats).set("updatedAt", now)
+				.unset("pendingSeats");
+			if (fewer) {
+				live.set("scheduledSeats", seats).set("scheduledAt", replacement.currentPeriodEnd());
+			}
+			return this.mongo.updateFirst(byId(old.id()).addCriteria(Criteria.where("replacedBySubscriptionId").ne(replacement.id())), replaced,
+					Subscription.class)
+				.then(this.mongo.findAndModify(byId(replacement.id()).addCriteria(Criteria.where("status").is(Status.CREATED)), live,
+						FindAndModifyOptions.options().returnNew(true), Subscription.class))
+				.flatMap(approved -> applyPlan(approved)
+					.then(charging ? cancelReplaced(old.withReplacedBySubscriptionId(replacement.id())) : Mono.empty())
+					.then(liveBusiness(approved.ownerId()))
+					.flatMap(b -> auditSeats(b, approved.requestedByUserId(), old, seats)));
+		});
+	}
+
+	/** Never fails: {@code cancelRetryAt} stays set for the hourly job. */
+	private Mono<Void> cancelReplaced(Subscription old) {
+		return this.razorpay.cancelSubscription(old.externalId(), replacedMidCycle(old))
+			.then(this.mongo.updateFirst(byId(old.id()), new Update().unset("cancelRetryAt"), Subscription.class))
+			.then()
+			.onErrorResume(error -> {
+				log.warn("Could not cancel replaced subscription {}; the hourly job retries: {}", old.externalId(),
+						error.getClass().getSimpleName());
+				return Mono.empty();
+			});
+	}
+
+	/** The subscription as stored, a replacement approved first (its approval event may be late or missed). */
+	private Mono<Subscription> approved(Subscription sub) {
+		return (unstartedReplacement(sub) && sub.status() == Status.CREATED)
+				? approve(sub).then(this.mongo.findById(sub.id(), Subscription.class)) : Mono.just(sub);
+	}
+
+	/** Stores what approving charged for extra seats: the event's payment, else the one Razorpay's invoices name. */
+	private Mono<Void> storeTopUp(Subscription replacement, JsonNode payment) {
+		if (payment.has("id")) {
+			return storeTopUp(replacement, payment.path("id").asString());
+		}
+		return (replacement.upfrontAmount() == null) ? Mono.empty()
+				: this.razorpay.subscriptionInvoices(replacement.externalId())
+					.map(invoice -> invoice.path("payment_id").asString(""))
+					.filter(id -> !id.isBlank())
+					.concatMap(id -> storeTopUp(replacement, id))
+					.then()
+					.onErrorResume(error -> topUpMissing(replacement, error));
+	}
+
+	private Mono<Void> storeTopUp(Subscription replacement, String razorpayPaymentId) {
+		return (replacement.upfrontAmount() == null) ? Mono.empty()
+				: this.razorpay.fetchPayment(razorpayPaymentId)
+					.filter(payment -> "captured".equals(payment.path("status").asString("")))
+					.flatMap(payment -> storePayment(replacement, payment, Payment.Kind.SEAT_TOPUP))
+					.onErrorResume(error -> topUpMissing(replacement, error));
+	}
+
+	/** The seats are approved either way, so a payment that can't be read never fails the request. */
+	private static Mono<Void> topUpMissing(Subscription replacement, Throwable error) {
+		log.warn("Could not store the seat top-up of subscription {}: {}", replacement.externalId(), error.getClass().getSimpleName());
+		return Mono.empty();
+	}
+
+	/** Drops the owner's replacements still waiting for approval, or applies one approved meanwhile. */
+	private Mono<Void> settleReplacements(Owner owner) {
+		return this.mongo.find(waitingReplacements(owner), Subscription.class).concatMap(this::settle).then();
+	}
+
+	/** Hourly: the same for those older than 24 hours or whose start has passed. */
+	public Mono<Void> settleStaleReplacements() {
+		Instant now = this.clock.instant();
+		Query stale = Query.query(Criteria.where("status").is(Status.CREATED).and("replacesSubscriptionId").ne(null)
+			.orOperator(Criteria.where("createdAt").lt(now.minus(APPROVAL_TIME)), Criteria.where("currentPeriodEnd").lt(now)));
+		return this.mongo.find(stale, Subscription.class)
+			.concatMap(sub -> settle(sub).onErrorResume(error -> {
+				log.warn("Could not drop replacement subscription {}: {}", sub.externalId(), error.getClass().getSimpleName());
+				return Mono.empty();
+			}))
+			.then();
+	}
+
+	private Mono<Void> settle(Subscription replacement) {
+		return this.razorpay.fetchSubscription(replacement.externalId()).flatMap(found -> {
+			String status = found.path("status").asString("");
+			if (Set.of("authenticated", "active").contains(status)) {
+				// Once active, its invoices are renewals too, so the top-up can't be told apart.
+				return approve(replacement).then("active".equals(status) ? Mono.empty() : storeTopUp(replacement, MissingNode.getInstance()));
+			}
+			Mono<Void> cancelled = Set.of("cancelled", "completed", "expired").contains(status) ? Mono.empty()
+					: this.razorpay.cancelSubscription(replacement.externalId(), false).then();
+			return cancelled.then(this.mongo.updateFirst(byId(replacement.id()).addCriteria(Criteria.where("status").is(Status.CREATED)),
+					new Update().set("status", Status.EXPIRED).set("updatedAt", this.clock.instant()), Subscription.class)).then();
+		});
+	}
+
+	/**
+	 * A charge: ACTIVE until {@code periodEnd}. When that starts a new period, a Business gets the
+	 * charged quantity as its seats (a scheduled change, or a replacement's first charge).
+	 */
+	private Mono<Void> renew(Subscription sub, JsonNode entity, Instant periodEnd) {
+		boolean newPeriod = periodEnd != null && (sub.currentPeriodEnd() == null || periodEnd.isAfter(sub.currentPeriodEnd()));
+		int expected = (sub.scheduledSeats() != null) ? sub.scheduledSeats() : sub.seats();
+		int seats = (newPeriod && sub.ownerType() == OwnerType.BUSINESS) ? Math.max(1, entity.path("quantity").asInt(expected)) : sub.seats();
+		if (!newPeriod || (seats == sub.seats() && sub.scheduledSeats() == null)) {
+			return activate(sub, periodEnd);
+		}
+		Subscription after = sub.withSeats(seats);
+		return this.mongo.updateFirst(byId(sub.id()), new Update().set("seats", seats).unset("scheduledSeats").unset("scheduledAt")
+			.set("updatedAt", this.clock.instant()), Subscription.class)
+			.then(activate(after, periodEnd))
+			// activate() applies the plan only when the status changes.
+			.then((sub.status() == Status.ACTIVE) ? applyPlan(after) : Mono.empty());
+	}
+
 	// Webhook events
 
 	/**
@@ -570,17 +885,24 @@ public class SubscriptionService {
 		String externalId = entity.path("id").asString(payment.path("subscription_id").asString(""));
 		Mono<Subscription> sub = this.mongo.findOne(Query.query(Criteria.where("externalId").is(externalId)), Subscription.class);
 		if ("payment.failed".equals(type)) {
-			return sub.map(Optional::of).defaultIfEmpty(Optional.empty()).flatMap(found -> storePayment(found.orElse(null), payment));
+			return sub.map(Optional::of).defaultIfEmpty(Optional.empty()).flatMap(found -> storePayment(found.orElse(null), payment,
+					Payment.Kind.SUBSCRIPTION));
 		}
 		Instant periodEnd = epoch(entity.path("current_end"));
 		return sub.switchIfEmpty(Mono.error(() -> new IllegalStateException("Unknown subscription " + externalId)))
 			.flatMap(found -> switch (type) {
-				case "subscription.activated" -> activate(found, periodEnd);
-				case "subscription.charged" -> activate(found, periodEnd).then(storePayment(found, payment));
-				case "subscription.pending" -> pending(found, epoch(entity.path("charge_at")));
-				case "subscription.halted" -> halted(found, epoch(entity.path("charge_at")));
-				case "subscription.cancelled" -> ended(found, Status.CANCELLED, periodEnd);
-				case "subscription.completed" -> ended(found, Status.COMPLETED, periodEnd);
+				case "subscription.authenticated" -> unstartedReplacement(found) ? approve(found).then(storeTopUp(found, payment)) : Mono.empty();
+				// Without a cycle, a replacement was only approved: the payment is for extra seats.
+				case "subscription.activated", "subscription.charged" -> (unstartedReplacement(found) && periodEnd == null)
+						? approve(found).then(storeTopUp(found, payment))
+						: approved(found).flatMap(stored -> renew(stored, entity, periodEnd))
+							.then("subscription.charged".equals(type) ? storePayment(found, payment, Payment.Kind.SUBSCRIPTION) : Mono.empty());
+				case "subscription.pending" -> approved(found).flatMap(stored -> pending(stored, epoch(entity.path("charge_at"))));
+				case "subscription.halted" -> approved(found).flatMap(stored -> halted(stored, epoch(entity.path("charge_at"))));
+				case "subscription.cancelled" -> neverApproved(found) ? setStatus(found, Status.EXPIRED)
+						: ended(found, Status.CANCELLED, periodEnd);
+				case "subscription.completed" -> neverApproved(found) ? setStatus(found, Status.EXPIRED)
+						: ended(found, Status.COMPLETED, periodEnd);
 				case "subscription.updated" -> updated(found, entity);
 				default -> Mono.empty();
 			});
@@ -793,30 +1115,41 @@ public class SubscriptionService {
 	}
 
 	/**
-	 * After {@code payment} was fully refunded: when it is the latest captured charge of a
-	 * subscription that is still ACTIVE, PENDING or HALTED, cancels it at once and ends its plan. A
-	 * failed cancel sets {@code cancelRetryAt} for the hourly job. True when it ended the plan.
+	 * After {@code payment} was fully refunded: when it is the latest captured charge (seat top-ups
+	 * don't count) of a subscription that is still ACTIVE, PENDING or HALTED, cancels it at once, with
+	 * a replacement that hasn't started, and ends its plan. A failed cancel sets
+	 * {@code cancelRetryAt} for the hourly job. True when it ended the plan.
 	 */
 	Mono<Boolean> endRefunded(Payment payment) {
-		Query latestCharge = Query.query(Criteria.where("subscriptionId").is(payment.subscriptionId()).and("status").is("captured"))
+		Query latestCharge = Query.query(Criteria.where("subscriptionId").is(payment.subscriptionId()).and("status").is("captured")
+			.and("kind").ne(Payment.Kind.SEAT_TOPUP))
 			.with(Sort.by(Sort.Direction.DESC, "paidAt", "_id")).limit(1);
 		Query live = Query.query(Criteria.where("_id").is(payment.subscriptionId()).and("source").is(Subscription.Source.RAZORPAY)
 			.and("status").in(Status.ACTIVE, Status.PENDING, Status.HALTED));
 		return this.mongo.findOne(latestCharge, Payment.class)
 			.filter(latest -> latest.id().equals(payment.id()))
 			.flatMap(_ -> this.mongo.findOne(live, Subscription.class))
-			.flatMap(sub -> this.razorpay.cancelSubscription(sub.externalId(), false)
-				.thenReturn(new Update())
-				.onErrorResume(error -> {
-					log.warn("Could not cancel refunded subscription {}; the hourly job retries: {}", sub.externalId(),
-							error.getClass().getSimpleName());
-					return Mono.just(new Update().set("cancelRetryAt", this.clock.instant()));
-				})
-				.flatMap(update -> this.mongo.updateFirst(byId(sub.id()), update.set("status", Status.CANCELLED)
-					.set("cancelAtPeriodEnd", false).set("updatedAt", this.clock.instant()), Subscription.class))
+			.flatMap(sub -> cancelRefunded(sub)
+				.then((sub.replacedBySubscriptionId() == null) ? Mono.<Void>empty()
+						: subscriptions(new Owner(sub.ownerType(), sub.ownerId()), EnumSet.of(Status.AUTHENTICATED))
+							.concatMap(next -> cancelRefunded(next).then(endPlan(next, true)))
+							.then())
 				.then(endPlan(sub, true))
 				.thenReturn(true))
 			.defaultIfEmpty(false);
+	}
+
+	private Mono<Void> cancelRefunded(Subscription sub) {
+		return this.razorpay.cancelSubscription(sub.externalId(), false)
+			.thenReturn(new Update())
+			.onErrorResume(error -> {
+				log.warn("Could not cancel refunded subscription {}; the hourly job retries: {}", sub.externalId(),
+						error.getClass().getSimpleName());
+				return Mono.just(new Update().set("cancelRetryAt", this.clock.instant()));
+			})
+			.flatMap(changed -> this.mongo.updateFirst(byId(sub.id()), changed.set("status", Status.CANCELLED)
+				.set("cancelAtPeriodEnd", false).set("updatedAt", this.clock.instant()), Subscription.class))
+			.then();
 	}
 
 	/** Ends plans of CANCELLED or COMPLETED subscriptions whose paid period is over (a missed webhook). */
@@ -832,10 +1165,10 @@ public class SubscriptionService {
 			.then();
 	}
 
-	/** Retries immediate cancels that failed; a subscription Razorpay already shows as ended counts as done. */
+	/** Retries cancels that failed (a replaced subscription's at cycle end, others at once); a subscription Razorpay already shows as ended counts as done. */
 	public Mono<Void> retryCancels() {
 		return this.mongo.find(Query.query(Criteria.where("cancelRetryAt").ne(null)), Subscription.class)
-			.concatMap(sub -> this.razorpay.cancelSubscription(sub.externalId(), false).then()
+			.concatMap(sub -> this.razorpay.cancelSubscription(sub.externalId(), replacedMidCycle(sub)).then()
 				.onErrorResume(error -> this.razorpay.fetchSubscription(sub.externalId())
 					.filter(found -> Set.of("cancelled", "completed", "expired").contains(found.path("status").asString("")))
 					.switchIfEmpty(Mono.error(error))
@@ -1081,12 +1414,17 @@ public class SubscriptionService {
 
 	/**
 	 * The subscription that gives a Business its plan: the highest of an ACTIVE or PENDING Razorpay
-	 * one and an ACTIVE complimentary one, and the one with more seats when both give the same
-	 * tier; empty when there is none.
+	 * one (or its approved replacement, from then on) and an ACTIVE complimentary one, and the one
+	 * with more seats when both give the same tier; empty when there is none.
 	 */
 	private Mono<Subscription> payingBusiness(String businessId) {
 		Query paying = ofOwner(new Owner(OwnerType.BUSINESS, businessId)).addCriteria(new Criteria().orOperator(
-				Criteria.where("source").is(Subscription.Source.RAZORPAY).and("status").in(SUBSCRIBED),
+				Criteria.where("source").is(Subscription.Source.RAZORPAY).and("status").in(SUBSCRIBED)
+					.and("replacedBySubscriptionId").isNull(),
+				// A replacement cancelled before its end: what it replaced no longer counts, so it keeps the plan until then.
+				Criteria.where("source").is(Subscription.Source.RAZORPAY).and("status").is(Status.CANCELLED)
+					.and("replacesSubscriptionId").ne(null).and("replacedBySubscriptionId").isNull().and("planEndedAt").isNull()
+					.and("currentPeriodEnd").gt(this.clock.instant()),
 				Criteria.where("source").is(Subscription.Source.COMPLIMENTARY).and("status").is(Status.ACTIVE)))
 			.with(Sort.by(Sort.Direction.DESC, "currentPeriodEnd"));
 		return this.mongo.find(paying, Subscription.class)

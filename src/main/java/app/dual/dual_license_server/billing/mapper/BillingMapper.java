@@ -37,7 +37,11 @@ public interface BillingMapper {
 	@Mapping(target = "cancelAtPeriodEnd", source = "subscription.cancelAtPeriodEnd")
 	@Mapping(target = "billingEmail", source = "business.billingEmail")
 	@Mapping(target = "gstin", source = "business.gstin")
+	@Mapping(target = "scheduledSeats", source = "subscription.scheduledSeats")
+	@Mapping(target = "scheduledAt", source = "subscription.scheduledAt")
+	@Mapping(target = "pendingSeats", source = "pendingSeats")
+	@Mapping(target = "pendingApproval", expression = "java(pendingSeats != null)")
 	BusinessBillingResponse toBusinessBilling(Business business, Subscription subscription, List<PaymentResponse> payments,
-			String updatePaymentUrl);
+			String updatePaymentUrl, Integer pendingSeats);
 
 }

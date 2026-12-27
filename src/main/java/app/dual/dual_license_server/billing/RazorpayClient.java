@@ -88,6 +88,21 @@ public class RazorpayClient {
 			.bodyValue(Map.of("cancel_at_cycle_end", atCycleEnd ? 1 : 0)));
 	}
 
+	/** Drops an update scheduled for the end of the cycle. */
+	public Mono<JsonNode> cancelScheduledChanges(String subscriptionId) {
+		return call(this.web.post().uri("/v1/subscriptions/{id}/cancel_scheduled_changes", subscriptionId));
+	}
+
+	public Mono<JsonNode> fetchPayment(String paymentId) {
+		return call(this.web.get().uri("/v1/payments/{id}", paymentId));
+	}
+
+	/** The invoices of a subscription ({@code payment_id} once paid). */
+	public Flux<JsonNode> subscriptionInvoices(String subscriptionId) {
+		return call(this.web.get().uri(uri -> uri.path("/v1/invoices").queryParam("subscription_id", subscriptionId).build()))
+			.flatMapIterable(found -> found.path("items").valueStream().toList());
+	}
+
 	/** {@code GET /v1/invoices/{id}}: the invoice of a subscription charge ({@code short_url} is its page). */
 	public Mono<JsonNode> fetchInvoice(String invoiceId) {
 		return call(this.web.get().uri("/v1/invoices/{id}", invoiceId));

@@ -39,7 +39,7 @@ import app.dual.dual_license_server.user.User;
 /**
  * Refunds of Razorpay payments: a Business's request to Theja support, the refund staff make, and
  * Razorpay's refund webhooks. A full refund by staff of the charge that pays for the current period
- * ends the subscription; any other refund leaves it as it is.
+ * ends the subscription; any other refund (a seat top-up's too) leaves it as it is.
  */
 @Service
 @RequiredArgsConstructor

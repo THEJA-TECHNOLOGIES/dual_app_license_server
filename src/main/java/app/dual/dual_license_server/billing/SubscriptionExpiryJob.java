@@ -13,7 +13,7 @@ import app.dual.dual_license_server.user.AccountDeletionService;
  * the webhook was missed), retries immediate cancels that failed when an owner was deleted, and
  * refreshes RevenueCat subscriptions past their period end from RevenueCat, and runs again
  * Razorpay and RevenueCat webhook events whose processing failed in the last 3 days, and fetches
- * invoice links still missing on recent payments.
+ * invoice links still missing on recent payments, and drops replacement subscriptions nobody approved.
  * Daily at 02:30 IST: cleans up deleted accounts ({@link AccountDeletionService#cleanUp}).
  * Also turns on scheduling for the plan catalog's reload.
  */
@@ -41,6 +41,7 @@ public class SubscriptionExpiryJob {
 			.then(this.razorpayWebhooks.retryFailed())
 			.then(this.revenueCatWebhooks.retryFailed())
 			.then(this.subscriptions.fetchMissingInvoiceUrls())
+			.then(this.subscriptions.settleStaleReplacements())
 			.subscribe(null, error -> log.warn("Hourly subscription job failed: {}", error.toString()));
 	}
 

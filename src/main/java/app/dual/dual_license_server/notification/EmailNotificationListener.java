@@ -107,9 +107,8 @@ class EmailNotificationListener {
 
 	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
 	void onBusinessOwnerInvited(BusinessOwnerInvitedEvent event) {
-		int included = this.plans.limits(event.planCode()).includedSeats();
 		send("owner invite", this.sender.sendOwnerInvite(event.email(), event.ownerName(), event.businessName(), event.planCode(),
-				(included > 0) ? included : event.seats(), event.token(), event.expiresAt()));
+				this.plans.seats(event.planCode(), event.seats()), event.token(), event.expiresAt()));
 	}
 
 	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)

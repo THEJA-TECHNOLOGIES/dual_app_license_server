@@ -110,6 +110,15 @@ public class PlanCatalog implements SmartInitializingSingleton {
 		return plan(planCode).map(Plan::paid).orElse(false);
 	}
 
+	/**
+	 * The seats a Business has: on a paid plan those bought, at least the plan's included seats (its
+	 * minimum); on a free plan with included seats just those, so seats kept from an ended plan don't count.
+	 */
+	public int seats(String planCode, int bought) {
+		int included = limits(planCode).includedSeats();
+		return (included > 0 && !isPaid(planCode)) ? included : Math.max(included, bought);
+	}
+
 	/** Tier rank for upgrade/downgrade ordering. */
 	public int tier(String planCode) {
 		return plan(planCode).map(Plan::tier).orElse(0);
