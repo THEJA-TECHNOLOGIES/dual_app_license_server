@@ -59,6 +59,9 @@ public class RequiredProductionSettings implements EnvironmentPostProcessor, Ord
 		if ("prod".equals(profile) && Boolean.parseBoolean(environment.getProperty("app.dev-tools.enabled", "false"))) {
 			throw new IllegalStateException("app.dev-tools.enabled must not be true under profile 'prod'");
 		}
+		if ("prod".equals(profile) && Boolean.parseBoolean(environment.getProperty("app.test-accounts.enabled", "false"))) {
+			throw new IllegalStateException("app.test-accounts.enabled must not be true under profile 'prod'");
+		}
 	}
 
 	@Override

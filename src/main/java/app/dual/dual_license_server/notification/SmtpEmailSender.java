@@ -34,6 +34,7 @@ import reactor.core.scheduler.Schedulers;
 
 import app.dual.dual_license_server.admin.StaffRole;
 import app.dual.dual_license_server.business.BusinessRole;
+import app.dual.dual_license_server.common.TestAccounts;
 import app.dual.dual_license_server.device.Device.Platform;
 import app.dual.dual_license_server.user.UserActivityDay;
 
@@ -41,7 +42,7 @@ import app.dual.dual_license_server.user.UserActivityDay;
  * Sends email over SMTP ({@code spring.mail.*}) with the HTML templates in
  * {@code templates/<name>.html}. Each {@code ${key}} is replaced with its HTML-escaped value; a
  * key without a value fails the send (logged with the template and key, never the values).
- * Active only when {@code spring.mail.host} is set.
+ * Active only when {@code spring.mail.host} is set. Test addresses ({@link TestAccounts}) are never emailed.
  */
 @Slf4j
 @Component
@@ -54,6 +55,10 @@ public class SmtpEmailSender implements EmailSender {
 
 	private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("d MMM yyyy, h:mm a 'IST'", Locale.ENGLISH);
 
+	/** The value that holds the link, per invite template. */
+	private static final Map<String, String> INVITE_LINKS = Map.of("member-invite", "actionUrl", "business-owner-invite", "inviteUrl",
+			"staff-invite", "signInUrl");
+
 	private final JavaMailSender mail;
 
 	private final MailProperties properties;
@@ -62,14 +67,17 @@ public class SmtpEmailSender implements EmailSender {
 
 	private final Clock clock;
 
+	private final TestAccounts testAccounts;
+
 	private final Map<String, String> templates = new ConcurrentHashMap<>();
 
 	public SmtpEmailSender(JavaMailSender mail, MailProperties properties, @Value("${spring.mail.username:}") String username,
-			Clock clock) {
+			Clock clock, TestAccounts testAccounts) {
 		this.mail = mail;
 		this.properties = properties;
 		this.from = StringUtils.hasText(properties.from()) ? properties.from() : username;
 		this.clock = clock;
+		this.testAccounts = testAccounts;
 	}
 
 	@Override
@@ -300,7 +308,18 @@ public class SmtpEmailSender implements EmailSender {
 	}
 
 	private Mono<Void> send(String to, String subject, String template, Map<String, String> values) {
+		if (this.testAccounts.isTest(to)) {
+			return Mono.fromRunnable(() -> logInstead(to, template, values));
+		}
 		return Mono.fromCallable(() -> render(template, values)).flatMap(html -> deliver(to, subject, html));
+	}
+
+	/** A test address: nothing is sent; an invite's link is logged (EmailCodeService logs the codes). */
+	private static void logInstead(String to, String template, Map<String, String> values) {
+		log.info("[TEST-MAIL] skipped {} {}", template, to);
+		if (INVITE_LINKS.containsKey(template)) {
+			log.info("[INVITE] {} {}", to, values.get(INVITE_LINKS.get(template)));
+		}
 	}
 
 	private Mono<Void> deliver(String to, String subject, String html) {

@@ -9,19 +9,25 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 
 import app.dual.dual_license_server.admin.StaffRole;
 import app.dual.dual_license_server.business.BusinessRole;
+import app.dual.dual_license_server.common.TestAccounts;
 import app.dual.dual_license_server.device.Device.Platform;
 
 /** The SMTP sender against a capturing JavaMailSender: subjects, recipients, filled and escaped templates. */
+@ExtendWith(OutputCaptureExtension.class)
 class SmtpEmailSenderTests {
 
 	/** Keeps messages instead of talking SMTP. */
@@ -43,9 +49,12 @@ class SmtpEmailSenderTests {
 
 	static final Instant WHEN = Instant.parse("2026-12-18T05:00:00Z");
 
+	/** On, with the default pattern. */
+	static final TestAccounts TEST_ACCOUNTS = new TestAccounts(true, Pattern.compile("(?i)^testda[^@]*@theja\\.in$"));
+
 	final CapturingMailSender mail = new CapturingMailSender();
 
-	final SmtpEmailSender sender = new SmtpEmailSender(this.mail, PROPERTIES, "", Clock.systemUTC());
+	final SmtpEmailSender sender = new SmtpEmailSender(this.mail, PROPERTIES, "", Clock.systemUTC(), TEST_ACCOUNTS);
 
 	MimeMessage last() {
 		return this.mail.sent.getLast();
@@ -61,6 +70,35 @@ class SmtpEmailSenderTests {
 		assertThat(message.getAllRecipients()[0].toString()).isEqualTo(to);
 		assertThat(message.getFrom()[0].toString()).contains("no-reply@example.com");
 		assertThat(html(message)).doesNotContain("${").contains("https://example.com/privacy");
+	}
+
+	@Test
+	void testAddressesAreNeverEmailedAndTheirInviteLinksAreLogged(CapturedOutput output) {
+		this.sender.sendSignInCode("testda1@theja.in", "482913").block();
+		this.sender.sendWelcome("TestDA+x@Theja.in", "Ann").block();
+		this.sender.sendStaffStepUpCode("testda@theja.in", "Sam", "482913").block();
+		this.sender.sendBackToFree("testda1@theja.in", "Ann", "Plus", 1L, "2 accounts", 1).block();
+		this.sender.sendBusinessInvite("testda2@theja.in", "Acme", "Ravi", null, List.of(), "tokMember", WHEN).block();
+		this.sender.sendOwnerInvite("testda3@theja.in", "Owner", "Acme", "business-plus", 5, "tokOwner", WHEN).block();
+		this.sender.sendStaffInvite("testda4@theja.in", "Sam", StaffRole.SUPPORT, "Priya", "https://site.example.com/admin").block();
+		assertThat(this.mail.sent).isEmpty();
+		assertThat(output).contains("[TEST-MAIL] skipped sign-in-code testda1@theja.in")
+			.contains("[TEST-MAIL] skipped welcome TestDA+x@Theja.in")
+			.contains("[INVITE] testda2@theja.in https://example.com/download?invite=tokMember")
+			.contains("[INVITE] testda3@theja.in https://console.example.com/invite/tokOwner")
+			.contains("[INVITE] testda4@theja.in https://site.example.com/admin");
+	}
+
+	@Test
+	void everyOtherAddressIsStillEmailed() {
+		List<String> normal = List.of("ravi@theja.in", "testda1@gmail.com", "mytestda1@theja.in", "testda1@theja.in.example.com",
+				"testda1@thejaxin");
+		normal.forEach(email -> this.sender.sendSignInCode(email, "482913").block());
+		assertThat(this.mail.sent).hasSize(normal.size());
+		// Off (the default, and always under prod): test addresses are emailed like any other.
+		new SmtpEmailSender(this.mail, PROPERTIES, "", Clock.systemUTC(), new TestAccounts(false, TEST_ACCOUNTS.emailPattern()))
+			.sendSignInCode("testda1@theja.in", "482913").block();
+		assertThat(this.mail.sent).hasSize(normal.size() + 1);
 	}
 
 	@Test
@@ -140,7 +178,7 @@ class SmtpEmailSenderTests {
 	@Test
 	void aMissingValueFailsTheSendAndSendsNothing() {
 		MailProperties noLogo = new MailProperties("Dual App <no-reply@example.com>", null, "s", "p", "t", "o", "d", "v", "r", "c", "w", "");
-		SmtpEmailSender broken = new SmtpEmailSender(this.mail, noLogo, "", Clock.systemUTC());
+		SmtpEmailSender broken = new SmtpEmailSender(this.mail, noLogo, "", Clock.systemUTC(), TEST_ACCOUNTS);
 		assertThatThrownBy(() -> broken.sendWelcome("a@example.com", "Ann").block()).isInstanceOf(IllegalStateException.class)
 			.hasMessageContaining("welcome")
 			.hasMessageContaining("logoUrl")
@@ -155,6 +193,7 @@ class SmtpEmailSenderTests {
 			.withUserConfiguration(LoggingEmailSender.class, SmtpEmailSender.class)
 			.withBean(JavaMailSender.class, CapturingMailSender::new)
 			.withBean(MailProperties.class, () -> PROPERTIES)
+			.withBean(TestAccounts.class, () -> TEST_ACCOUNTS)
 			.withBean(Clock.class, Clock::systemUTC);
 		runner.run(context -> assertThat(context).getBean(EmailSender.class).isInstanceOf(LoggingEmailSender.class));
 		runner.withPropertyValues("spring.mail.host=").run(context -> assertThat(context).getBean(EmailSender.class)

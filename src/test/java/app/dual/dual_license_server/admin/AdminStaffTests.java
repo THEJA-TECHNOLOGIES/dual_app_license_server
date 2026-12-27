@@ -28,6 +28,12 @@ class AdminStaffTests extends AdminTestBase {
 	}
 
 	@Test
+	void testAccountResetIsNotFoundWhereTestAccountsAreOff() {
+		Signed owner = signedIn(StaffRole.OWNER);
+		post("/admin/v1/test-accounts/reset", owner, stepUp(nextCode(owner.secret()))).expectStatus().isNotFound();
+	}
+
+	@Test
 	void theLastActiveOwnerStaysAndNobodyChangesThemselves() {
 		this.mongo.remove(new Query(), Staff.class).block();
 		Signed only = signedIn(StaffRole.OWNER);

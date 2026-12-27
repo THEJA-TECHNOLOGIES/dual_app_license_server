@@ -1,0 +1,5 @@
+# Profile local: a developer's machine (SPRING_PROFILES_ACTIVE=local). Secrets never go in this file.
+app:
+  # testda...@theja.in addresses get no email (codes and invite links are logged) and can be reset.
+  test-accounts:
+    enabled: true

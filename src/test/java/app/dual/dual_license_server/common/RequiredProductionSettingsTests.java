@@ -74,6 +74,15 @@ class RequiredProductionSettingsTests {
 	}
 
 	@Test
+	void prodWithTestAccountsOnFails() {
+		MockEnvironment env = prodWithAllButDataKey().withProperty("app.data-key", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+			.withProperty("app.test-accounts.enabled", "true");
+		assertThatIllegalStateException()
+			.isThrownBy(() -> new RequiredProductionSettings().postProcessEnvironment(env, new SpringApplication()))
+			.withMessageContaining("app.test-accounts.enabled");
+	}
+
+	@Test
 	void prodWithDataKeyStarts() {
 		MockEnvironment env = prodWithAllButDataKey().withProperty("app.data-key", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
 		assertThatNoException().isThrownBy(() -> new RequiredProductionSettings().postProcessEnvironment(env, new SpringApplication()));
