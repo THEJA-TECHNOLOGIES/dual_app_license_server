@@ -284,7 +284,42 @@ class EndpointTests {
 		get("/v1/devices", b.access()).expectStatus().isOk()
 			.expectBody().jsonPath("$.length()").isEqualTo(1).jsonPath("$[0].id").isEqualTo(b.deviceId());
 		get("/v1/me", a.access()).expectStatus().isUnauthorized();
+		refresh(a.refresh()).expectStatus().isForbidden()
+			.expectBody().jsonPath("$.type").isEqualTo("/problems/device-removed");
+	}
+
+	@Test
+	void removedDeviceIsToldOnRefreshAndLicenseUntilItSignsInAgain() {
+		String sub = "g-" + Ids.newId();
+		String email = randomEmail();
+		Session a = signIn(sub, email, "install-a");
+		Session b = signIn(sub, email, "install-b");
+		this.client.delete().uri("/v1/devices/{id}", a.deviceId()).headers(h -> h.setBearerAuth(b.access())).exchange()
+			.expectStatus().isNoContent();
+
+		refresh(a.refresh()).expectStatus().isForbidden().expectBody()
+			.jsonPath("$.type").isEqualTo("/problems/device-removed")
+			.jsonPath("$.title").isEqualTo("Device removed");
+		license(a.access()).expectStatus().isForbidden()
+			.expectBody().jsonPath("$.type").isEqualTo("/problems/device-removed");
+		get("/v1/devices", a.access()).expectStatus().isUnauthorized();
+
+		Session back = signIn(sub, email, "install-a");
+		license(back.access()).expectStatus().isOk();
+		refresh(back.refresh()).expectStatus().isOk();
+	}
+
+	@Test
+	void removingTheCallingDeviceIsASignOutNotARemoval() {
+		Session a = signIn("g-" + Ids.newId(), randomEmail(), "install-a");
+		this.client.delete().uri("/v1/devices/{id}", a.deviceId()).headers(h -> h.setBearerAuth(a.access())).exchange()
+			.expectStatus().isNoContent();
 		refresh(a.refresh()).expectStatus().isUnauthorized();
+		license(a.access()).expectStatus().isUnauthorized();
+	}
+
+	WebTestClient.ResponseSpec license(String access) {
+		return this.client.post().uri("/v1/licenses").headers(h -> h.setBearerAuth(access)).exchange();
 	}
 
 	@Test

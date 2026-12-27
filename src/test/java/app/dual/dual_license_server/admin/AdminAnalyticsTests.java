@@ -103,7 +103,7 @@ class AdminAnalyticsTests extends AdminTestBase {
 		this.mongo.insert(LinkedAccount.builder().id(Ids.newId()).businessId("b-" + u3).workspaceId("w-" + u3).addedBy(u3).label("Work")
 			.type(LinkedAccount.Type.TELEGRAM).createdAt(ist("2020-03-09T13:00")).updatedAt(ist("2020-03-09T13:00")).build()).block();
 		this.mongo.insert(new Device(Ids.newId(), u2, "i-" + u2, Platform.IOS, "iPhone", "3.0.0", ist("2020-03-03T01:00"), null,
-				ist("2020-03-04T10:00"), "17", null, null)).block();
+				ist("2020-03-04T10:00"), "17", null, null, null)).block();
 		this.mongo.insert(new Business("b-" + u3, "Seeded Co", null, null, null, null, null, null, null, null, null, null, null, null, u3,
 				"business-pro", 5, Business.Status.ACTIVE, null, ist("2020-03-09T12:00"), ist("2020-03-09T12:00"), null, null, null, null)).block();
 		// Deleted on the same day: never counted as a new Business.

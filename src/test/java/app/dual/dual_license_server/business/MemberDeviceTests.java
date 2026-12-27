@@ -48,10 +48,12 @@ class MemberDeviceTests extends BusinessTestBase {
 			.expectStatus().isNoContent();
 		get("/v1/me", admin).expectStatus().isUnauthorized();
 		get("/v1/me", second).expectStatus().isOk();
+		refresh(admin).expectStatus().isForbidden().expectBody().jsonPath("$.type").isEqualTo("/problems/device-removed");
 
 		post("/v1/business/members/" + admin.userId() + "/sign-out-all", owner, Map.of()).expectStatus().isNoContent();
 		get("/v1/me", second).expectStatus().isUnauthorized();
 		get("/v1/me", console).expectStatus().isOk();
+		refresh(second).expectStatus().isUnauthorized();
 	}
 
 	@Test
@@ -104,6 +106,10 @@ class MemberDeviceTests extends BusinessTestBase {
 		Session suspended = member(owner, null);
 		post("/v1/business/members/" + suspended.userId() + "/suspend", owner, Map.of("reason", "Leave")).expectStatus().isNoContent();
 		refresh(suspended).expectBody().jsonPath("$.type").isEqualTo("/problems/member-suspended");
+		post("/v1/licenses", suspended, Map.of()).expectStatus().isUnauthorized();
+		post("/v1/business/members/" + suspended.userId() + "/resume", owner, Map.of()).expectStatus().isNoContent();
+		// Suspended is not removed: after resuming, the old token is just signed out.
+		refresh(suspended).expectStatus().isUnauthorized().expectBody().jsonPath("$.type").isEqualTo("/problems/token-reused");
 
 		Session removed = member(owner, null);
 		post("/v1/business/members/" + removed.userId() + "/remove", owner, Map.of()).expectStatus().isNoContent();

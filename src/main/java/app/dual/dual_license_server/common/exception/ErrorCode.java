@@ -88,6 +88,8 @@ public enum ErrorCode {
 			"Ownership can only go to an active Admin or Billing member."),
 	DEVICE_WIPED(HttpStatus.FORBIDDEN, "/problems/device-wiped", "Device wiped",
 			"Your admin removed this device. Delete this Business's data on it."),
+	DEVICE_REMOVED(HttpStatus.FORBIDDEN, "/problems/device-removed", "Device removed",
+			"This device was removed from your account. Its accounts were erased."),
 	CONSOLE_ONLY(HttpStatus.FORBIDDEN, "/problems/console-only", "Console only",
 			"Billing members use the Business console, not Dual App."),
 	WORKSPACE_NOT_FOUND(HttpStatus.NOT_FOUND, "/problems/workspace-not-found", "Workspace not found",

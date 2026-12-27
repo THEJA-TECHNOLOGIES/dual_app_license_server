@@ -24,6 +24,7 @@ import org.springframework.security.oauth2.server.resource.web.server.authentica
 import org.springframework.security.web.server.SecurityWebFilterChain;
 import org.springframework.security.web.server.ServerAuthenticationEntryPoint;
 import org.springframework.security.web.server.authorization.ServerAccessDeniedHandler;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -47,6 +48,8 @@ public class SecurityConfig {
 
 	private static final String REVENUECAT_WEBHOOK = "/v1/webhooks/revenuecat";
 
+	private static final String LICENSES = "/v1/licenses";
+
 	private static final ServerBearerTokenAuthenticationConverter BEARER = new ServerBearerTokenAuthenticationConverter();
 
 	@Bean
@@ -54,7 +57,8 @@ public class SecurityConfig {
 			SecurityProperties paths, @Value("${springdoc.api-docs.enabled:true}") boolean docsEnabled) {
 		// A token refused with a reason (suspended member or Business) answers with that problem type.
 		ServerAuthenticationEntryPoint unauthorized = (exchange, error) -> ProblemResponses.write(exchange.getResponse(),
-				(error.getCause() instanceof ProblemJwtException refused) ? refused.code() : ErrorCode.UNAUTHORIZED);
+				(error.getCause() instanceof ProblemJwtException refused && shown(refused.code(), exchange)) ? refused.code()
+						: ErrorCode.UNAUTHORIZED);
 		ServerAccessDeniedHandler forbidden = (exchange, _) -> ProblemResponses.write(exchange.getResponse(),
 				ErrorCode.FORBIDDEN);
 		return http.csrf(ServerHttpSecurity.CsrfSpec::disable)
@@ -107,13 +111,25 @@ public class SecurityConfig {
 						aud -> aud != null && aud.contains(TokenService.APP_AUDIENCE))));
 		return token -> signatureAndClaims.decode(token)
 			.flatMap(jwt -> devices.findById(String.valueOf(jwt.getClaimAsString("did")))
-				.filter(device -> device.isActive() && device.userId().equals(jwt.getSubject()))
-				.flatMap(_ -> users.findById(Objects.requireNonNull(jwt.getSubject())))
-				.filter(User::isActive)
-				.flatMap(user -> memberships.check(user)
-					.onErrorMap(ApiException.class, error -> new ProblemJwtException(error.getCode())))
+				.filter(device -> (device.isActive() || device.isRemoved()) && device.userId().equals(jwt.getSubject()))
+				.flatMap(device -> users.findById(Objects.requireNonNull(jwt.getSubject()))
+					.filter(User::isActive)
+					.flatMap(user -> device.isRemoved() ? removed(memberships, user) : memberships.check(user)
+						.onErrorMap(ApiException.class, error -> new ProblemJwtException(error.getCode()))))
 				.map(_ -> jwt)
 				.switchIfEmpty(Mono.error(() -> new BadJwtException("Device or account is not active"))));
+	}
+
+	/** A removed device of a user in good standing; a suspended one stays the generic 401 (refresh says why). */
+	private static Mono<MembershipService.Access> removed(MembershipService memberships, User user) {
+		return memberships.check(user)
+			.onErrorComplete(ApiException.class)
+			.flatMap(_ -> Mono.error(new ProblemJwtException(ErrorCode.DEVICE_REMOVED)));
+	}
+
+	/** {@code /problems/device-removed} is answered only by {@code POST /v1/licenses} (and refresh); elsewhere 401. */
+	private static boolean shown(ErrorCode code, ServerWebExchange exchange) {
+		return code != ErrorCode.DEVICE_REMOVED || LICENSES.equals(exchange.getRequest().getPath().value());
 	}
 
 }

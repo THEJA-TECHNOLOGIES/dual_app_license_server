@@ -66,6 +66,7 @@ import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.security.DataCipher;
 import app.dual.dual_license_server.device.Device;
+import app.dual.dual_license_server.device.Device.RevokedReason;
 import app.dual.dual_license_server.device.DeviceService;
 import app.dual.dual_license_server.linkedaccount.LinkedAccount;
 import app.dual.dual_license_server.linkedaccount.LinkedAccountDevice;
@@ -529,7 +530,7 @@ public class BusinessService {
 	/** Signs a member out of one device (as {@code DELETE /v1/devices/{id}}); 404 if not theirs. */
 	public Mono<Void> signOutDevice(String userId, String targetUserId, String deviceId) {
 		return deviceTarget(userId, targetUserId).flatMap(caller -> this.devices.memberDevices(targetUserId)
-			.flatMap(list -> this.devices.remove(targetUserId, deviceId)
+			.flatMap(list -> this.devices.remove(targetUserId, deviceId, RevokedReason.REMOVED)
 				.then(auditMember(caller, "member.device-sign-out", targetUserId, list.stream()
 					.filter(device -> device.id().equals(deviceId))
 					.findFirst()
@@ -596,7 +597,7 @@ public class BusinessService {
 			.flatMap(found -> this.members.save(found.getT2()
 				.withStatus(BusinessMember.Status.SUSPENDED)
 				.withSuspendedReason(reason.trim()))
-				.then(this.devices.revokeAll(targetUserId))
+				.then(this.devices.revokeAll(targetUserId, RevokedReason.SUSPENDED))
 				.then(auditMember(found.getT1(), "member.suspend", targetUserId, null, reason.trim())));
 	}
 
@@ -629,7 +630,7 @@ public class BusinessService {
 				.then(this.users.findById(targetUserId))
 				.flatMap(user -> this.users.save(user.withStatus(User.Status.DISABLED).withBusinessId(null))))
 			.then(this.devices.wipeAppDevices(targetUserId))
-			.then(this.devices.revokeAll(targetUserId));
+			.then(this.devices.revokeAll(targetUserId, RevokedReason.SIGNED_OUT));
 	}
 
 	/**
@@ -672,7 +673,7 @@ public class BusinessService {
 		return this.mongo.remove(ofBusiness(id), BusinessInvite.class)
 			.thenMany(this.members.findByBusinessId(id))
 			.concatMap(member -> this.devices.wipeAppDevices(member.userId())
-				.then(this.devices.revokeAll(member.userId()))
+				.then(this.devices.revokeAll(member.userId(), RevokedReason.SIGNED_OUT))
 				.then(removeMember(member)))
 			.then(Mono.defer(() -> {
 				Instant now = this.clock.instant();
