@@ -5,6 +5,6 @@ import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
-@Schema(description = "A staff email (in the allowed Google Workspace domain).")
+@Schema(description = "A staff email (in an allowed email domain).")
 public record AdminEmailStartRequest(@Schema(example = "ravi@theja.in") @NotBlank @Email @Size(max = 254) String email) {
 }

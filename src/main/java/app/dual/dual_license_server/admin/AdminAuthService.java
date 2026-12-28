@@ -3,7 +3,6 @@ package app.dual.dual_license_server.admin;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Locale;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -30,7 +29,7 @@ import app.dual.dual_license_server.common.security.DataCipher;
 import app.dual.dual_license_server.common.security.Totp;
 
 /**
- * Staff sign-in: an emailed code (staff emails are in the allowed domain), then a TOTP code;
+ * Staff sign-in: an emailed code (staff emails are in an allowed domain), then a TOTP code;
  * staff without an authenticator add one or skip it (not with {@code app.admin.require-totp}); refresh with rotation and logout. Tokens, codes and secrets
  * are never logged; refresh tokens and pending tokens are stored as SHA-256 only.
  */
@@ -71,7 +70,7 @@ public class AdminAuthService {
 
 	/**
 	 * {@code POST /admin/v1/auth/email/start}: always completes the same way. A code is sent only
-	 * to an email in the allowed domain that belongs to INVITED or ACTIVE staff, or to the
+	 * to an email in an allowed domain that belongs to INVITED or ACTIVE staff, or to the
 	 * bootstrap Owner email while there is no OWNER (which creates the INVITED Owner).
 	 */
 	public Mono<Void> emailStart(String email, String ip) {
@@ -232,9 +231,7 @@ public class AdminAuthService {
 	}
 
 	boolean inAllowedDomain(String normalizedEmail) {
-		String domain = (this.properties.allowedDomain() == null) ? ""
-				: this.properties.allowedDomain().trim().toLowerCase(Locale.ROOT);
-		return !domain.isEmpty() && normalizedEmail.endsWith("@" + domain);
+		return this.properties.allows(normalizedEmail);
 	}
 
 	/** {@code bootstrap-owner-email} becomes an INVITED OWNER while the staff collection has no OWNER. */

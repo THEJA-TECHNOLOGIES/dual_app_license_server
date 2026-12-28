@@ -71,7 +71,7 @@ public class AdminBusinessController {
 		return this.businesses.list(principal, q, plan, status, deletionRequested, page, size);
 	}
 
-	@Operation(summary = "Onboard a Business (Theja Admin)", description = "Creates an ACTIVE Business and emails its Owner an invite (7 days). The invite link is never returned. For a paid plan, `seats` is required and at least the plan's minimum (`includedSeats`), else 400. OWNER, SUPPORT. Audited `business.onboard`.")
+	@Operation(summary = "Onboard a Business (Theja Admin)", description = "Creates an ACTIVE Business and emails its Owner an invite (7 days). The invite link is never returned. It starts on the free Business plan; the Owner picks and pays for another in the console. OWNER, SUPPORT. Audited `business.onboard`.")
 	@ApiResponse(responseCode = "201", description = "The Business id and when the invite expires.")
 	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))

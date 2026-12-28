@@ -28,11 +28,13 @@ public record ProblemDoc(
 		@Schema(description = "`/problems/account-not-found` from a Google/Apple `SIGN_IN` only: single-use value (10 minutes) for `POST /v1/auth/oauth/sign-up`.", example = "Zk8pQ2v1c2lnbnVw...", nullable = true) String signUpToken,
 		@Schema(description = "`/problems/account-not-found` from a Google/Apple `SIGN_IN` only: verified email from the provider ID token, if present.", example = "alex@example.com", nullable = true) String email,
 		@Schema(description = "`/problems/account-not-found` from a Google/Apple `SIGN_IN` only: display name from the provider ID token, if present.", example = "Alex Mercer", nullable = true) String displayName,
-		@Schema(description = "`/problems/account-not-found` only, when the email has a pending Business invite: sign up to join. `businessName` only from a Google/Apple `SIGN_IN`; empty from `POST /v1/auth/email/start`.", nullable = true) InviteDoc invite,
+		@Schema(description = "`/problems/account-not-found` only, when the email has a pending Business invite: sign up to join. `businessName` and `inviteeName` only from a Google/Apple `SIGN_IN`; only `hasName` from `POST /v1/auth/email/start`.", nullable = true) InviteDoc invite,
 		@Schema(description = "400 validation errors only: each invalid field and the rule it broke (never the submitted value).", nullable = true) List<FieldErrorDoc> errors) {
 
 	@Schema(name = "InviteHint", description = "The email has a pending Business invite.")
-	public record InviteDoc(@Schema(example = "Acme Digital", nullable = true) String businessName) {
+	public record InviteDoc(@Schema(example = "Acme Digital", nullable = true) String businessName,
+			@Schema(description = "The name on the invite; left out when it has none.", example = "Asha Rao", nullable = true) String inviteeName,
+			@Schema(description = "Whether the invite has a name, so the sign-up needs no `displayName`.", example = "true", nullable = true) Boolean hasName) {
 	}
 
 	@Schema(name = "FieldError", description = "An invalid request field.")

@@ -3,7 +3,6 @@ package app.dual.dual_license_server.admin;
 import java.time.Clock;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 import lombok.RequiredArgsConstructor;
@@ -60,14 +59,13 @@ public class AdminStaffService {
 	}
 
 	/**
-	 * {@code POST /admin/v1/staff}: an INVITED staff member (email in the allowed domain, else 400;
+	 * {@code POST /admin/v1/staff}: an INVITED staff member (email in an allowed domain, else 400;
 	 * already staff: 409 {@code /problems/email-in-use}) and an invite email.
 	 */
 	public Mono<StaffResponse> invite(StaffPrincipal principal, StaffInviteRequest request) {
 		String email = EmailCodeService.normalize(request.email());
-		String domain = (this.properties.allowedDomain() == null) ? "" : this.properties.allowedDomain().trim().toLowerCase(Locale.ROOT);
-		if (domain.isEmpty() || !email.endsWith("@" + domain)) {
-			return Mono.error(StaffAccess.badField("email", "must be in the allowed Google Workspace domain"));
+		if (!this.properties.allows(email)) {
+			return Mono.error(StaffAccess.badField("email", this.properties.domainHint()));
 		}
 		return this.access.caller(principal, StaffRole.OWNER)
 			.flatMap(caller -> this.staff.insert(Staff.builder()

@@ -18,7 +18,6 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
-import app.dual.dual_license_server.auth.AuthTestSupport;
 import app.dual.dual_license_server.billing.Plan;
 import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.common.PlanProperties;
@@ -246,7 +245,7 @@ class WorkspaceTests extends BusinessTestBase {
 		String list = body(get("/v1/business/linked-accounts?workspaceId=" + ws, owner));
 		assertThat((List<String>) JsonPath.read(list, "$[*].identifier")).contains("+91 98765 43210");
 		assertThat((List<String>) JsonPath.read(list, "$[*].workspaceName")).containsOnly("Bakery");
-		assertThat((List<String>) JsonPath.read(list, "$[*].addedByName")).containsOnly(AuthTestSupport.GOOGLE_NAME);
+		assertThat((List<String>) JsonPath.read(list, "$[*].addedByName")).containsOnly("Owner Name");
 
 		patch("/v1/business/linked-accounts/" + id, owner, Map.of("identifier", "second")).expectStatus().isEqualTo(409);
 		patch("/v1/business/linked-accounts/" + id, owner, Map.of("label", "Renamed")).expectStatus().isOk().expectBody()

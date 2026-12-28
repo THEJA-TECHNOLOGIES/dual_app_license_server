@@ -58,8 +58,11 @@ class TestAccountResetTests extends BillingTestBase {
 
 	String onboard(String ownerEmail) {
 		Map<String, Object> body = Map.of("name", "Acme " + Ids.newId(), "ownerEmail", ownerEmail, "ownerName", "Owner Name",
-				"ownerUsesSeat", true, "planCode", "business-pro", "seats", 5);
-		return JsonPath.read(body(this.client.post().uri("/dev/businesses").bodyValue(body).exchange()), "$.businessId");
+				"ownerUsesSeat", true);
+		String id = JsonPath.read(body(this.client.post().uri("/dev/businesses").bodyValue(body).exchange()), "$.businessId");
+		// As if it had paid: every Business starts on the free plan.
+		this.businessService.applyPlan(this.mongo.findById(id, Business.class).block(), "business-pro", 5).block();
+		return id;
 	}
 
 	void invite(AppUser owner, String... emails) {

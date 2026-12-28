@@ -8,7 +8,7 @@ import jakarta.validation.constraints.Size;
 
 import app.dual.dual_license_server.admin.StaffRole;
 
-@Schema(description = "A new staff member: an email in the allowed Google Workspace domain, a name and a role.")
+@Schema(description = "A new staff member: an email in an allowed email domain, a name and a role.")
 public record StaffInviteRequest(@Schema(example = "ravi@theja.in") @NotBlank @Email @Size(max = 254) String email,
 		@Schema(example = "Ravi Kumar") @NotBlank @Size(max = 80) String name, @NotNull StaffRole role,
 		@Schema(example = "Joining support") @NotBlank @Size(min = 5, max = 500) String reason) {

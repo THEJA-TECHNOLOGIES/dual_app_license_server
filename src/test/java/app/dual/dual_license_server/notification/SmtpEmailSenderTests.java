@@ -79,7 +79,7 @@ class SmtpEmailSenderTests {
 		this.sender.sendStaffStepUpCode("testda@theja.in", "Sam", "482913").block();
 		this.sender.sendBackToFree("testda1@theja.in", "Ann", "Plus", 1L, "2 accounts", 1).block();
 		this.sender.sendBusinessInvite("testda2@theja.in", "Acme", "Ravi", null, List.of(), "tokMember", WHEN).block();
-		this.sender.sendOwnerInvite("testda3@theja.in", "Owner", "Acme", "business-plus", 5, "tokOwner", WHEN).block();
+		this.sender.sendOwnerInvite("testda3@theja.in", "Owner", "Acme", "tokOwner", WHEN).block();
 		this.sender.sendStaffInvite("testda4@theja.in", "Sam", StaffRole.SUPPORT, "Priya", "https://site.example.com/admin").block();
 		assertThat(this.mail.sent).isEmpty();
 		assertThat(output).contains("[TEST-MAIL] skipped sign-in-code testda1@theja.in")
@@ -120,9 +120,9 @@ class SmtpEmailSenderTests {
 		assertRendered("m@example.com", "Ravi invited you to Acme on Dual App");
 		assertThat(html(last())).contains("https://console.example.com/invite/tok123").contains("Client A, Client B").contains("Admin");
 
-		this.sender.sendOwnerInvite("o@example.com", "Owner", "Acme", "business-plus", 5, "tok456", WHEN).block();
+		this.sender.sendOwnerInvite("o@example.com", "Owner", "Acme", "tok456", WHEN).block();
 		assertRendered("o@example.com", "Set up Acme on Dual App");
-		assertThat(html(last())).contains("https://console.example.com/invite/tok456").contains("Business Plus").contains("Monthly");
+		assertThat(html(last())).contains("https://console.example.com/invite/tok456").doesNotContain("Plan").doesNotContain("Seats");
 
 		this.sender.sendSignedOutForSafety("a@example.com", "Ann", Platform.WINDOWS, null, WHEN).block();
 		assertRendered("a@example.com", "We signed you out of Dual App on Windows");

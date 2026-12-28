@@ -1,5 +1,6 @@
 package app.dual.dual_license_server.business;
 
+import static app.dual.dual_license_server.auth.AuthTestSupport.appleToken;
 import static app.dual.dual_license_server.auth.AuthTestSupport.device;
 import static app.dual.dual_license_server.auth.AuthTestSupport.randomEmail;
 import static app.dual.dual_license_server.auth.AuthTestSupport.randomIp;
@@ -10,6 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.jayway.jsonpath.JsonPath;
 import com.nimbusds.jwt.JWTClaimsSet;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,6 +19,7 @@ import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 
+import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.user.Identity;
@@ -36,12 +39,16 @@ class BusinessJoinTests extends BusinessTestBase {
 	@Autowired
 	BusinessService businessService;
 
+	@Autowired
+	PlanCatalog catalog;
+
 	@Test
 	void onboardingCreatesTheBusinessAndAnOwnerInvite() {
-		Onboarded b = onboard("business-plus", 5, true);
+		Onboarded b = onboardOnly(true);
 		Business business = this.businesses.findById(b.businessId()).block();
 		assertThat(business.status()).isEqualTo(Business.Status.ACTIVE);
-		assertThat(business.planCode()).isEqualTo("business-plus");
+		assertThat(business.planCode()).isEqualTo(this.catalog.freePlanCode(User.Edition.BUSINESS));
+		assertThat(business.seats()).isZero();
 		BusinessInvite invite = this.invites.findByTokenHash(Hashes.sha256(b.inviteToken())).block();
 		assertThat(invite.businessRole()).isEqualTo(BusinessRole.OWNER);
 		assertThat(invite.businessId()).isEqualTo(b.businessId());
@@ -190,7 +197,7 @@ class BusinessJoinTests extends BusinessTestBase {
 	void everyFirstJoinIsAudited() {
 		Onboarded app = onboard("business-pro", 10, true);
 		Session owner = googleSignUp(app.ownerEmail());
-		assertJoinAudited(owner.userId(), "OWNER", "Google Name");
+		assertJoinAudited(owner.userId(), "OWNER", "Owner Name");
 		Onboarded console = onboard("business-pro", 10, true);
 		assertJoinAudited(consoleSignUp(console.ownerEmail()).userId(), "OWNER", "Console Name");
 		assertJoinAudited(member(owner, null).userId(), "MEMBER", "Google Name");
@@ -214,13 +221,75 @@ class BusinessJoinTests extends BusinessTestBase {
 	}
 
 	@Test
-	void onboardingAPaidPlanNeedsItsSeats() {
+	void onboardingIgnoresAPlanAndSeats() {
+		// Older clients still send them.
 		Map<String, Object> body = new HashMap<>(Map.of("name", "Acme", "ownerEmail", randomEmail(), "ownerName", "O",
-				"planCode", "business-plus"));
-		this.client.post().uri("/dev/businesses").bodyValue(body).exchange().expectStatus().isBadRequest()
-			.expectBody().jsonPath("$.errors[0].field").isEqualTo("seats");
-		body.put("planCode", "business-free");
-		this.client.post().uri("/dev/businesses").bodyValue(body).exchange().expectStatus().isCreated();
+				"planCode", "business-plus", "seats", 5));
+		String created = this.client.post().uri("/dev/businesses").bodyValue(body).exchange().expectStatus().isCreated()
+			.expectBody(String.class).returnResult().getResponseBody();
+		Business business = this.businesses.findById(JsonPath.<String>read(created, "$.businessId")).block();
+		assertThat(business.planCode()).isEqualTo(this.catalog.freePlanCode(User.Edition.BUSINESS));
+		assertThat(business.seats()).isZero();
+	}
+
+	String nameOf(Session s) {
+		return this.users.findById(s.userId()).block().displayName();
+	}
+
+	@Test
+	void theOwnersNameFromOnboardingIsUsedWhenTheSignUpSendsNone() {
+		// Console email code.
+		Onboarded console = onboard("business-free", 0, true);
+		this.client.get().uri("/v1/business/invites/{t}", console.inviteToken()).exchange().expectStatus().isOk().expectBody()
+			.jsonPath("$.inviteeName").isEqualTo("Owner Name");
+		start(console.ownerEmail(), "SIGN_UP", "CONSOLE").expectStatus().isAccepted();
+		Session joined = session(verify(console.ownerEmail(), "CONSOLE", null, console.inviteToken()).expectStatus().isOk()
+			.expectBody(String.class).returnResult().getResponseBody(), console.ownerEmail());
+		assertThat(nameOf(joined)).isEqualTo("Owner Name");
+		assertThat(this.invites.findByTokenHash(Hashes.sha256(console.inviteToken())).block().inviteeName()).isNull();
+
+		// App email code.
+		Onboarded app = onboard("business-free", 0, true);
+		start(app.ownerEmail(), "SIGN_UP", null).expectStatus().isAccepted();
+		assertThat(nameOf(session(verify(app.ownerEmail(), null, " ", null).expectStatus().isOk().expectBody(String.class)
+			.returnResult().getResponseBody(), app.ownerEmail()))).isEqualTo("Owner Name");
+
+		// Google, Apple, and the sign-up offered after a sign-in.
+		assertThat(nameOf(ownerOf("business-free", 0))).isEqualTo("Owner Name");
+		String apple = onboard("business-free", 0, true).ownerEmail();
+		assertThat(nameOf(session(this.client.post().uri("/v1/auth/oauth/apple").header("X-Forwarded-For", randomIp())
+			.bodyValue(Map.of("idToken", appleToken("a-" + apple, apple), "device", device("install-a"), "intent", "SIGN_UP"))
+			.exchange().expectStatus().isOk().expectBody(String.class).returnResult().getResponseBody(), apple))).isEqualTo("Owner Name");
+		String offered = onboard("business-free", 0, true).ownerEmail();
+		start(offered, "SIGN_IN", null).expectStatus().isNotFound().expectBody()
+			.jsonPath("$.invite").isEqualTo(Map.of("hasName", true));
+		google(offered, "SIGN_IN", "install-a", null).expectStatus().isNotFound().expectBody()
+			.jsonPath("$.invite.inviteeName").isEqualTo("Owner Name")
+			.jsonPath("$.invite.businessName").isNotEmpty();
+		String signUpToken = JsonPath.read(google(offered, "SIGN_IN", "install-a", null).expectStatus().isNotFound()
+			.expectBody(String.class).returnResult().getResponseBody(), "$.signUpToken");
+		assertThat(nameOf(session(this.client.post().uri("/v1/auth/oauth/sign-up").header("X-Forwarded-For", randomIp())
+			.bodyValue(Map.of("signUpToken", signUpToken, "device", device("install-a"))).exchange().expectStatus().isOk()
+			.expectBody(String.class).returnResult().getResponseBody(), offered))).isEqualTo("Owner Name");
+	}
+
+	@Test
+	void aTypedNameWinsAndWithoutAnyNameSignUpIsStillRefused() {
+		assertThat(nameOf(consoleSignUp(onboard("business-free", 0, true).ownerEmail()))).isEqualTo("Console Name");
+
+		// A member invite has no name to use, and its preview shows none.
+		String email = randomEmail();
+		invite(ownerOf("business-free", 0), List.of(email), null).expectStatus().isOk();
+		this.client.get().uri("/v1/business/invites/{t}", sender().lastInviteToken(email)).exchange().expectStatus().isOk()
+			.expectBody().jsonPath("$.inviteeName").isEmpty();
+		for (String nameless : List.of(email, randomEmail())) {
+			start(nameless, "SIGN_UP", null).expectStatus().isAccepted();
+			verify(nameless, null, null, null).expectStatus().isBadRequest().expectBody()
+				.jsonPath("$.errors[0].field").isEqualTo("displayName")
+				.jsonPath("$.errors[0].message").isEqualTo("must not be blank");
+			// The code is still good.
+			verify(nameless, null, "Ravi", null).expectStatus().isOk();
+		}
 	}
 
 }

@@ -154,6 +154,10 @@ The end of a period is handled by a job at **minute 5 of every hour**. Allow up 
 - [ ] Invite → email or `[INVITE]` line; joining works and takes a seat.
 - [ ] Invite more people than free seats → 409 `not-enough-seats`, and nobody is invited.
 - [ ] Open an invite after 7 days → 410 `invite-expired`.
+- [ ] Resend a pending invite → a new link; the old one stops working; the roles stay.
+- [ ] Take the Owner's seat → `seats.used` goes down by one and `seats.free` up by one. Pending invites still hold seats.
+- [ ] Onboard a Business → no plan is asked and it is on the free plan; the Owner can pay for a plan in the console.
+- [ ] Owner signs up without a name → gets the name given at onboarding.
 - [ ] Billing member signs in to the app → 403 `console-only`.
 - [ ] Owner without a seat signs in to the app → 403 `no-seat`; after the seat is given it works.
 - [ ] App Lock can be turned on only when the plan has it (`planAllowsAppLock` in the policy).
@@ -338,8 +342,8 @@ Some errors carry more fields:
 | `device-limit` | `maxDevices`, `devices`, `pendingSignIn` |
 | `plan-limit` | `limit` |
 | `not-enough-seats` | `freeSeats`, `needed` (in Theja Admin: `inUse`, `requested`) |
-| `account-not-found` after Google or Apple | `signUpToken`, `email`, and `displayName` when known; `invite.businessName` for an invited email |
-| `account-not-found` from `/email/start` | an empty `invite` for an invited email |
+| `account-not-found` after Google or Apple | `signUpToken`, `email`, and `displayName` when known; `invite.businessName` for an invited email, with `invite.inviteeName` when the invite has a name |
+| `account-not-found` from `/email/start` | `invite.hasName` (true or false) for an invited email |
 | `already-subscribed` | `source` |
 | `member-suspended` | `reason`, when there is one |
 

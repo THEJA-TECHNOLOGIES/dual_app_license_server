@@ -166,10 +166,10 @@ public class EmailCodeService {
         return limits.then(this.users.emailExists(normalized))
                 .flatMap(found -> {
                     if (intent == SignInIntent.SIGN_IN && !found) {
-                        // The email isn't proven yet, so a pending invite is mentioned without the Business's name.
+                        // The email isn't proven yet, so a pending invite is mentioned without any name, only whether it has one.
                         ApiException notFound = new ApiException(ErrorCode.ACCOUNT_NOT_FOUND);
-                        return this.memberships.invitingBusiness(normalized)
-                                .doOnNext(_ -> notFound.with("invite", Map.of()))
+                        return this.memberships.joinable(normalized)
+                                .doOnNext(join -> notFound.with("invite", Map.of("hasName", join.invite().inviteeName() != null)))
                                 .then(Mono.error(notFound));
                     }
                     if (intent == SignInIntent.SIGN_UP && found) {

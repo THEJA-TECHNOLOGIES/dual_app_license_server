@@ -11,7 +11,8 @@ public record InvitePreviewResponse(@Schema(example = "Acme Digital") String bus
 		@Schema(description = "Masked.", example = "r***@acme.example") String email,
 		@Schema(example = "ADMIN", nullable = true) BusinessRole businessRole,
 		@Schema(example = "Asha Rao", nullable = true) String inviterName,
-		@Schema(example = "2026-12-24T10:00:00Z") Instant expiresAt, @Schema(example = "VALID") Status status) {
+		@Schema(example = "2026-12-24T10:00:00Z") Instant expiresAt, @Schema(example = "VALID") Status status,
+		@Schema(description = "Owner invites only: the name given at onboarding, used when the sign-up sends no `displayName`.", example = "Asha Rao", nullable = true) String inviteeName) {
 
 	public enum Status {
 		VALID, EXPIRED, USED

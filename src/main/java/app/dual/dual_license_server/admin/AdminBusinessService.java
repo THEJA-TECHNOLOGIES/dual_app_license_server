@@ -132,11 +132,10 @@ public class AdminBusinessService {
 	 */
 	public Mono<AdminOnboardBusinessResponse> onboard(StaffPrincipal principal, AdminOnboardBusinessRequest request) {
 		return this.access.caller(principal, OPS)
-			.flatMap(caller -> this.business.requireOnboardingSeats(request.planCode(), request.seats()).thenReturn(caller))
 			.flatMap(caller -> ownerEmailFree(request.ownerEmail()).thenReturn(caller))
 			.flatMap(caller -> this.business.onboard(this.mapper.toOnboard(request))
 				.flatMap(created -> record(caller, "business.onboard", created.businessId(), request.name().trim(), request.reason(),
-						Map.of("planCode", request.planCode(), "seats", (request.seats() == null) ? 0 : request.seats()))
+						Map.of())
 					.thenReturn(new AdminOnboardBusinessResponse(created.businessId(), created.expiresAt()))));
 	}
 

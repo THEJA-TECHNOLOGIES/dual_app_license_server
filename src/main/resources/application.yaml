@@ -146,7 +146,8 @@ app:
     site-url: http://localhost:3000
     # Where Business deletion requests are emailed (APP_MAIL_SUPPORT_EMAIL); empty: no email.
     support-email: ""
-  # Theja Admin (/admin/v1): app.admin.allowed-domain (staff email domain) is set by the test
+  # Theja Admin (/admin/v1): app.admin.allowed-domain (staff email domains, one or several
+  # separated by commas, e.g. theja.in,theja.com) is set by the test
   # and prod profile files (APP_ADMIN_ALLOWED_DOMAIN overrides) and is required there.
   # Browser clients only (mobile and desktop apps don't use CORS). Deployed servers take theirs from
   # the test and prod profile files (APP_CORS_ALLOWED_ORIGINS, comma-separated, overrides).

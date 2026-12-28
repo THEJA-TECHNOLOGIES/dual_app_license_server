@@ -41,7 +41,7 @@ Users sign in with an email code, Google or Apple. Everyone needs an account, Fr
 **Rules**
 - Signing in never creates an account. Only an explicit sign-up does.
 - A code lasts 10 minutes, works once and allows 5 wrong tries. A new code replaces the old one.
-- A sign-up needs a display name of 1 to 80 characters.
+- A sign-up needs a display name of 1 to 80 characters. An invited Owner may leave it out: the name given at onboarding is used.
 - Google and Apple need a verified email to create an account. They link to an existing account with the same verified email.
 - With Google or Apple, a `SIGN_IN` with no account answers 404 with a `signUpToken` (10 minutes, single use).
 - If the device limit is reached, the answer is 409 with the device list and a `pendingSignIn` token (5 minutes).
@@ -160,6 +160,7 @@ A Business has members, seats, one plan and one Owner.
 | `POST /v1/business/transfer-owner` | Give ownership to an active Admin or Billing member |
 | `POST /v1/business/invites` | Invite by email |
 | `GET /v1/business/invites/{token}` | Preview an invite. Public |
+| `POST /v1/business/invites/{id}/resend` | New link for 7 more days. Keeps the Business role and workspace roles |
 | `DELETE /v1/business/invites/{id}` | Revoke an invite |
 
 **Policy, audit and stats** (Owner and Admin)
@@ -180,7 +181,9 @@ A Business has members, seats, one plan and one Owner.
 - An Owner or Admin without a seat uses only the console: app sign-in, refresh and license are 403 `no-seat`.
 - App Lock (`requireLock`) needs a plan with App Lock. After a downgrade it stops for members; the choice is kept for a later upgrade.
 - A member invite links to `<site-url>/invite/?token=…`; Owner, Admin and Billing invites to the console.
-- Onboarding a paid plan needs `seats`, at least the plan's minimum.
+- Onboarding asks for no plan or seats. Every Business starts on the free plan; the Owner picks a plan and pays in the console.
+- The Owner's name given at onboarding is kept on the invite. It is used when the Owner signs up without a `displayName`; a typed name wins.
+- Inviting a pending email again replaces its roles. To keep them, use resend.
 - **Suspend** signs the member out and keeps the seat. **Remove** frees the seat, wipes the devices and disables the user.
 - **Wipe:** at its next refresh, the app gets 403 `device-wiped` and deletes the Business's data on that device.
 - A narrower policy blocks new accounts and devices. It deletes nothing.

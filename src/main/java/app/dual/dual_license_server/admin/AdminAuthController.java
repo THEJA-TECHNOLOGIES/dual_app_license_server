@@ -41,7 +41,7 @@ public class AdminAuthController {
 
 	private final AdminRefreshCookie cookie;
 
-	@Operation(summary = "Staff sign-in: email a code", description = "Always 202 with no body, so it never shows who is staff. A 6-digit code (10 minutes, 5 tries) is emailed only to INVITED or ACTIVE staff in the allowed Google Workspace domain (or the bootstrap Owner email while there is no Owner). Staff codes never work on `/v1`, nor user codes here. Limits: 100 per hour per IP, 5 per hour per email.")
+	@Operation(summary = "Staff sign-in: email a code", description = "Always 202 with no body, so it never shows who is staff. A 6-digit code (10 minutes, 5 tries) is emailed only to INVITED or ACTIVE staff in an allowed email domain (or the bootstrap Owner email while there is no Owner). Staff codes never work on `/v1`, nor user codes here. Limits: 100 per hour per IP, 5 per hour per email.")
 	@ApiResponse(responseCode = "202", description = "Accepted.")
 	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited` (with `Retry-After`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))

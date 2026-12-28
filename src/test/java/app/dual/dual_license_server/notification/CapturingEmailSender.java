@@ -76,8 +76,7 @@ public final class CapturingEmailSender implements EmailSender {
 	}
 
 	@Override
-	public Mono<Void> sendOwnerInvite(String email, String ownerName, String businessName, String planCode, int seats, String token,
-			Instant expiresAt) {
+	public Mono<Void> sendOwnerInvite(String email, String ownerName, String businessName, String token, Instant expiresAt) {
 		return Mono.fromRunnable(() -> this.lastInviteToken.put(email, token));
 	}
 

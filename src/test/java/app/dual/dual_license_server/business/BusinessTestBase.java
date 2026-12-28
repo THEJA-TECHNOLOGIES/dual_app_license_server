@@ -69,6 +69,9 @@ abstract class BusinessTestBase {
 	@Autowired
 	BusinessInviteRepository invites;
 
+	@Autowired
+	BusinessService plansOf;
+
 	record Onboarded(String businessId, String ownerEmail, String inviteToken) {
 	}
 
@@ -84,15 +87,21 @@ abstract class BusinessTestBase {
 		return (CapturingEmailSender) this.emailSender;
 	}
 
+	/** Onboards a Business and puts it on the plan and seats, as if it had paid. */
 	Onboarded onboard(String planCode, int seats, boolean ownerUsesSeat) {
+		Onboarded b = onboardOnly(ownerUsesSeat);
+		this.plansOf.applyPlan(this.businesses.findById(b.businessId()).block(), planCode, seats).block();
+		return b;
+	}
+
+	/** Onboards a Business and nothing more: it is on the free plan. */
+	Onboarded onboardOnly(boolean ownerUsesSeat) {
 		String email = randomEmail();
 		Map<String, Object> body = new HashMap<>();
 		body.put("name", "Acme " + Ids.newId().substring(0, 8));
 		body.put("ownerEmail", email);
 		body.put("ownerName", "Owner Name");
 		body.put("ownerUsesSeat", ownerUsesSeat);
-		body.put("planCode", planCode);
-		body.put("seats", seats);
 		String response = this.client.post().uri("/dev/businesses").bodyValue(body).exchange()
 			.expectStatus().isCreated().expectBody(String.class).returnResult().getResponseBody();
 		return new Onboarded(JsonPath.read(response, "$.businessId"), email, JsonPath.read(response, "$.inviteToken"));

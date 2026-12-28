@@ -50,9 +50,9 @@ public class AdminStaffController {
 		return this.staff.list(principal);
 	}
 
-	@Operation(summary = "Invite a staff member (Theja Admin)", description = "Creates an INVITED staff member (email in the allowed Google Workspace domain) and emails where to sign in; on their first sign-in they may add an authenticator. Audited `staff.invite`. OWNER.")
+	@Operation(summary = "Invite a staff member (Theja Admin)", description = "Creates an INVITED staff member (email in an allowed email domain) and emails where to sign in; on their first sign-in they may add an authenticator. Audited `staff.invite`. OWNER.")
 	@ApiResponse(responseCode = "201", description = "The invited staff member.")
-	@ApiResponse(responseCode = "400", description = "Invalid request (`about:blank`, with `errors` per field), e.g. an email outside the allowed domain or a missing `reason`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "400", description = "Invalid request (`about:blank`, with `errors` per field), e.g. an email outside the allowed domains or a missing `reason`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "409", description = "`/problems/email-in-use`: already staff.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))

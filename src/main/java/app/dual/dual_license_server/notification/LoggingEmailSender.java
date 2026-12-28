@@ -49,10 +49,9 @@ class LoggingEmailSender implements EmailSender {
 	}
 
 	@Override
-	public Mono<Void> sendOwnerInvite(String email, String ownerName, String businessName, String planCode, int seats, String token,
-			Instant expiresAt) {
-		return Mono.fromRunnable(() -> log.debug("Owner invite for {} to {} on {} (until {}): token {}", mask(email), businessName,
-				planCode, expiresAt, token));
+	public Mono<Void> sendOwnerInvite(String email, String ownerName, String businessName, String token, Instant expiresAt) {
+		return Mono.fromRunnable(() -> log.debug("Owner invite for {} to {} (until {}): token {}", mask(email), businessName,
+				expiresAt, token));
 	}
 
 	@Override
