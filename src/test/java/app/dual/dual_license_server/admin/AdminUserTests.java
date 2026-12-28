@@ -14,6 +14,7 @@ import org.springframework.data.mongodb.core.query.Query;
 
 import app.dual.dual_license_server.business.AuditEvent;
 import app.dual.dual_license_server.common.Ids;
+import app.dual.dual_license_server.device.Device;
 
 /** Theja Admin user views and support actions. */
 class AdminUserTests extends AdminTestBase {
@@ -117,6 +118,7 @@ class AdminUserTests extends AdminTestBase {
 			.jsonPath("$[0].revokedAt").isNotEmpty();
 		delete("/admin/v1/users/" + user.userId() + "/devices/" + user.deviceId(), support, reason()).expectStatus().isNotFound()
 			.expectBody().jsonPath("$.type").isEqualTo("/problems/device-not-found");
+		assertThat(this.mongo.findById(user.deviceId(), Device.class).block().revokedReason()).isEqualTo(Device.RevokedReason.REMOVED);
 		assertThat(this.mongo.count(Query.query(Criteria.where("action").is("user.device-remove").and("targetId").is(user.userId())),
 				AuditEvent.class).block()).isEqualTo(1);
 	}

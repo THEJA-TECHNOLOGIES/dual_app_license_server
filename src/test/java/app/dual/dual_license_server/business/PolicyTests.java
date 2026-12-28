@@ -30,11 +30,27 @@ class PolicyTests extends BusinessTestBase {
 
 	/** Stores a new plan with App Lock on or off; returns its code. */
 	String planWithAppLock(User.Edition edition, boolean appLock) {
+		return planWithAppLock(edition, appLock, -1);
+	}
+
+	String planWithAppLock(User.Edition edition, boolean appLock, int maxDevices) {
 		String code = edition.name().toLowerCase() + "_" + UUID.randomUUID();
 		this.mongo.insert(new Plan(code, edition, "App Lock " + appLock,
-				new PlanProperties.Plan(-1, -1, true, true, false, appLock, -1, -1, 0), true, 2, null, false, Instant.now(), "test")).block();
+				new PlanProperties.Plan(maxDevices, -1, true, true, false, appLock, -1, -1, 0), true, 2, null, false, Instant.now(), "test")).block();
 		this.catalog.reload().block();
 		return code;
+	}
+
+	/** Moves the caller's Business (not its members' plan codes) to {@code planCode}. */
+	void onPlan(Session owner, String planCode) {
+		String id = this.members.findByUserId(owner.userId()).block().businessId();
+		this.mongo.updateFirst(Query.query(Criteria.where("_id").is(id)), Update.update("planCode", planCode), Business.class).block();
+	}
+
+	Object licensedLock(Session member) throws Exception {
+		String license = post("/v1/licenses", member, Map.of()).expectStatus().isOk().expectBody(String.class).returnResult()
+			.getResponseBody();
+		return SignedJWT.parse(JsonPath.read(license, "$.license")).getJWTClaimsSet().getJSONObjectClaim("pol").get("requireLock");
 	}
 
 	static Map<String, Object> policy(boolean lock, List<String> types, Integer max) {
@@ -50,6 +66,7 @@ class PolicyTests extends BusinessTestBase {
 			.jsonPath("$.requireLock").isEqualTo(false)
 			.jsonPath("$.allowedTypes.length()").isEqualTo(5)
 			.jsonPath("$.maxDevicesPerMember").isEmpty();
+		onPlan(owner, planWithAppLock(User.Edition.BUSINESS, true, 1));
 		put("/v1/business/policy", owner, policy(true, List.of("WHATSAPP"), 2)).expectStatus().isBadRequest()
 			.expectBody().jsonPath("$.errors[0].field").isEqualTo("maxDevicesPerMember");
 		put("/v1/business/policy", owner, policy(true, List.of("WHATSAPP"), 0)).expectStatus().isBadRequest();
@@ -110,6 +127,7 @@ class PolicyTests extends BusinessTestBase {
 	void membersGetThePolicyAndPersonalTokensDoNot() throws Exception {
 		Session owner = ownerOf("business-plus", 10);
 		Session plain = member(owner, null);
+		onPlan(owner, planWithAppLock(User.Edition.BUSINESS, true));
 		put("/v1/business/policy", owner, policy(true, List.of("WHATSAPP", "INSTAGRAM"), 3)).expectStatus().isOk();
 		String license = post("/v1/licenses", plain, Map.of()).expectStatus().isOk().expectBody(String.class).returnResult()
 			.getResponseBody();
@@ -163,6 +181,35 @@ class PolicyTests extends BusinessTestBase {
 			this.mongo.insert(old).block();
 			this.catalog.reload().block();
 		}
+	}
+
+	@Test
+	void theLockAppliesOnlyWhileThePlanHasAppLock() throws Exception {
+		Session owner = ownerOf("business-pro", 10);
+		Session plain = member(owner, null);
+		String with = planWithAppLock(User.Edition.BUSINESS, true);
+		get("/v1/business/policy", owner).expectStatus().isOk().expectBody().jsonPath("$.planAllowsAppLock").isEqualTo(false);
+		put("/v1/business/policy", owner, policy(true, List.of("WHATSAPP"), null)).expectStatus().isBadRequest().expectBody()
+			.jsonPath("$.errors[0].field").isEqualTo("requireLock")
+			.jsonPath("$.errors[0].message").isEqualTo("Your plan doesn't include App Lock");
+
+		onPlan(owner, with);
+		put("/v1/business/policy", owner, policy(true, List.of("WHATSAPP"), null)).expectStatus().isOk().expectBody()
+			.jsonPath("$.requireLock").isEqualTo(true).jsonPath("$.planAllowsAppLock").isEqualTo(true);
+		assertThat(licensedLock(plain)).isEqualTo(true);
+
+		// After a downgrade it stops everywhere, the other fields still save, and the stored choice stays.
+		onPlan(owner, planWithAppLock(User.Edition.BUSINESS, false));
+		assertThat(licensedLock(plain)).isEqualTo(false);
+		get("/v1/me", plain).expectStatus().isOk().expectBody().jsonPath("$.business.policy.requireLock").isEqualTo(false);
+		put("/v1/business/policy", owner, policy(false, List.of("INSTAGRAM"), 2)).expectStatus().isOk().expectBody()
+			.jsonPath("$.requireLock").isEqualTo(false).jsonPath("$.maxDevicesPerMember").isEqualTo(2);
+		onPlan(owner, with);
+		get("/v1/business/policy", owner).expectStatus().isOk().expectBody().jsonPath("$.requireLock").isEqualTo(true);
+
+		// Turned off by an admin: members' next license no longer asks for it.
+		put("/v1/business/policy", owner, policy(false, List.of("WHATSAPP"), null)).expectStatus().isOk();
+		assertThat(licensedLock(plain)).isEqualTo(false);
 	}
 
 }

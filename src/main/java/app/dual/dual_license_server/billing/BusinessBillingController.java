@@ -41,7 +41,7 @@ public class BusinessBillingController {
 
 	private final RefundService refunds;
 
-	@Operation(summary = "Get Business billing", description = "Plan, seats, subscription, the latest payments with their invoice links, billing email and GSTIN (read-only here), and Razorpay's page to update the payment method. OWNER, BILLING.")
+	@Operation(summary = "Get Business billing", description = "Plan, seats, subscription, the latest payments with their invoice links, GSTIN (read-only here), and Razorpay's page to update the payment method. OWNER, BILLING.")
 	@ApiResponse(responseCode = "200", description = "Business billing.")
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required` (allowed: OWNER, BILLING).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))

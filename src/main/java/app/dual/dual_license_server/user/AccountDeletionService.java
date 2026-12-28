@@ -181,7 +181,7 @@ public class AccountDeletionService {
 		return this.subscriptions.storeSubscriptionRenews(userId).flatMap(storeActive -> leaveBusiness
 			// Stop Razorpay charging at once; never fails (a failed cancel is retried hourly).
 			.then(this.subscriptions.cancelForDeletion(Subscription.OwnerType.USER, userId))
-			.then(this.devices.revokeAll(userId))
+			.then(this.devices.revokeAll(userId, Device.RevokedReason.ACCOUNT_DELETED))
 			.then(this.transactional.transactional(data))
 			.then(Mono.fromRunnable(() -> {
 				if (email != null) {

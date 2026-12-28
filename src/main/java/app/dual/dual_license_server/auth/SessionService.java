@@ -18,7 +18,6 @@ import app.dual.dual_license_server.auth.dto.request.CompleteRequest;
 import app.dual.dual_license_server.auth.dto.request.RefreshRequest;
 import app.dual.dual_license_server.auth.dto.response.SignInResponse;
 import app.dual.dual_license_server.auth.mapper.AuthMapper;
-import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.business.MembershipService;
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.Ids;
@@ -30,6 +29,7 @@ import app.dual.dual_license_server.common.security.CurrentPrincipal;
 import app.dual.dual_license_server.common.security.TokenService;
 import app.dual.dual_license_server.device.Device;
 import app.dual.dual_license_server.device.Device.Platform;
+import app.dual.dual_license_server.device.Device.RevokedReason;
 import app.dual.dual_license_server.device.DeviceInfo;
 import app.dual.dual_license_server.device.DeviceService;
 import app.dual.dual_license_server.user.User;
@@ -102,7 +102,7 @@ public class SessionService {
 				// Claim the pending sign-in atomically, so it works only once.
 				.flatMap(user -> this.mongo.findAndRemove(live, PendingSignIn.class)
 					.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_PENDING_SIGN_IN)))
-					.flatMap(_ -> this.devices.remove(user.id(), request.removeDeviceId()))
+					.flatMap(_ -> this.devices.remove(user.id(), request.removeDeviceId(), RevokedReason.REMOVED))
 					.then(Mono.defer(() -> signIn(user, pending.device())))));
 	}
 
@@ -113,7 +113,8 @@ public class SessionService {
 	 * rotation, so a disabled user's token is neither used up nor replaced; the check after
 	 * rotation only covers a user disabled in between. A suspended member or Business is refused
 	 * (403, with the reason) the same way, before rotation. A token of a device wiped after it was
-	 * issued is 403 {@code /problems/device-wiped}, even though it is revoked.
+	 * issued is 403 {@code /problems/device-wiped}, even though it is revoked. A removed device is
+	 * 403 {@code /problems/device-removed}, after the account checks.
 	 */
 	public Mono<SignInResponse> refresh(RefreshRequest request) {
 		String refreshToken = request.refreshToken();
@@ -123,14 +124,15 @@ public class SessionService {
 					: Mono.error(new ApiException(ErrorCode.ACCOUNT_DISABLED)));
 		Mono<Void> notWiped = this.tokens.find(refreshToken)
 			.flatMap(token -> this.devices.checkWipe(token.deviceId(), token.createdAt()));
-		return notWiped.then(notDisabled).then(this.tokens.rotate(refreshToken))
+		Mono<Void> notRemoved = this.tokens.find(refreshToken).flatMap(token -> this.devices.checkRemoved(token.deviceId()));
+		return notWiped.then(notDisabled).then(notRemoved).then(this.tokens.rotate(refreshToken))
 			.flatMap(rotation -> this.users.findById(rotation.userId())
 				.filter(User::isActive)
 				.switchIfEmpty(this.tokens.revokeFamily(rotation.refreshToken().familyId())
 					.then(Mono.error(new ApiException(ErrorCode.ACCOUNT_DISABLED))))
 				.flatMap(user -> this.memberships.check(user)
 					.flatMap(access -> this.devices.touch(rotation.deviceId())
-						// A Billing member's app session ends here (the new refresh token is never handed out).
+						// The app session of a member without a seat ends here (the new refresh token is never handed out).
 						.flatMap(device -> consoleOnly(access, device.platform())
 							.onErrorResume(error -> this.tokens.revokeFamily(rotation.refreshToken().familyId()).then(Mono.error(error)))
 							.thenReturn(device))
@@ -145,13 +147,12 @@ public class SessionService {
 	 * {@code DELETE /v1/devices/{id}} does), which frees its slot and makes its access token fail.
 	 */
 	public Mono<Void> logout(CurrentPrincipal principal) {
-		return this.devices.remove(principal.userId(), principal.deviceId());
+		return this.devices.remove(principal.userId(), principal.deviceId(), RevokedReason.SIGNED_OUT);
 	}
 
-	/** Billing members use only the console: any other device is 403 {@code /problems/console-only}. */
+	/** Billing members and members without a seat use only the console: any other device is 403, see {@link MembershipService#requireSeat}. */
 	private static Mono<Void> consoleOnly(MembershipService.Access access, Platform platform) {
-		return (access.businessRole() == BusinessRole.BILLING && platform != Platform.WEB)
-				? Mono.error(new ApiException(ErrorCode.CONSOLE_ONLY)) : Mono.empty();
+		return (platform != Platform.WEB) ? MembershipService.requireSeat(access) : Mono.empty();
 	}
 
 	/** One refresh-token family per device: a new sign-in ends the device's earlier session. */

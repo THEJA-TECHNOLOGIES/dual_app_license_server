@@ -1,6 +1,9 @@
 package app.dual.dual_license_server.business;
 
+import static app.dual.dual_license_server.auth.AuthTestSupport.appleToken;
+import static app.dual.dual_license_server.auth.AuthTestSupport.device;
 import static app.dual.dual_license_server.auth.AuthTestSupport.randomEmail;
+import static app.dual.dual_license_server.auth.AuthTestSupport.randomIp;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
@@ -11,6 +14,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.test.web.reactive.server.WebTestClient;
 
 import app.dual.dual_license_server.device.DeviceRepository;
 
@@ -89,6 +93,82 @@ class BillingConsoleOnlyTests extends BusinessTestBase {
 		post("/v1/business/transfer-owner", owner, Map.of("userId", billing.userId())).expectStatus().isNoContent();
 		assertThat(memberOf(billing).businessRole()).isEqualTo(BusinessRole.OWNER);
 		assertThat(memberOf(billing).usesSeat()).isTrue();
+	}
+
+	void noSeat(WebTestClient.ResponseSpec response) {
+		response.expectStatus().isForbidden().expectBody().jsonPath("$.type").isEqualTo("/problems/no-seat")
+			.jsonPath("$.title").isEqualTo("No Dual App seat")
+			.jsonPath("$.detail").isEqualTo("Your role doesn't include a Dual App seat. Ask your Owner to give you a seat.");
+	}
+
+	WebTestClient.ResponseSpec seat(Session caller, String userId, boolean usesSeat) {
+		return patch("/v1/business/members/" + userId + "/seat", caller, Map.of("usesSeat", usesSeat));
+	}
+
+	@Test
+	void anOwnerWithoutASeatUsesOnlyTheConsoleUntilGivenOne() {
+		Onboarded b = onboard("business-pro", 5, false);
+		Session owner = consoleSignUp(b.ownerEmail());
+		noSeat(google(owner.email(), "SIGN_IN", "install-a", null));
+		noSeat(this.client.post().uri("/v1/auth/oauth/apple").header("X-Forwarded-For", randomIp())
+			.bodyValue(Map.of("idToken", appleToken("a-" + owner.email(), owner.email()), "device", device("install-a"), "intent", "SIGN_IN"))
+			.exchange());
+		start(owner.email(), "SIGN_IN", null).expectStatus().isAccepted();
+		noSeat(verify(owner.email(), null, null, null));
+		get("/v1/business", owner).expectStatus().isOk().expectBody().jsonPath("$.seats.used").isEqualTo(0);
+		refresh(owner).expectStatus().isOk();
+
+		seat(owner, owner.userId(), true).expectStatus().isNoContent();
+		seat(owner, owner.userId(), true).expectStatus().isNoContent();
+		get("/v1/business/members/" + owner.userId(), owner).expectStatus().isOk().expectBody().jsonPath("$.usesSeat").isEqualTo(true);
+		get("/v1/business", owner).expectBody().jsonPath("$.seats.used").isEqualTo(1);
+		Session app = googleSignIn(owner.email(), "install-a");
+		post("/v1/licenses", app, Map.of()).expectStatus().isOk();
+		assertThat(this.mongo.count(Query.query(Criteria.where("businessId").is(b.businessId()).and("action").is("member.seat-change")),
+				AuditEvent.class).block()).isEqualTo(1);
+
+		seat(owner, owner.userId(), false).expectStatus().isNoContent();
+		assertThat(this.devices.findById(app.deviceId()).block().revokedAt()).isNotNull();
+		get("/v1/business", owner).expectBody().jsonPath("$.seats.used").isEqualTo(0);
+		noSeat(google(owner.email(), "SIGN_IN", "install-a", null));
+	}
+
+	@Test
+	void anAppSessionWithoutASeatGetsNoLicenseAndNoRefresh() {
+		Session admin = member(ownerOf("business-pro", 5), "ADMIN");
+		this.mongo.updateFirst(Query.query(Criteria.where("userId").is(admin.userId())), Update.update("usesSeat", false),
+				BusinessMember.class).block();
+		noSeat(post("/v1/licenses", admin, Map.of()));
+		noSeat(refresh(admin));
+		refresh(admin).expectStatus().isUnauthorized();
+	}
+
+	@Test
+	void seatsAreGivenByTheOwnerWithinTheTotal() {
+		Onboarded b = onboard("business-plus", 1, false);
+		Session owner = consoleSignUp(b.ownerEmail());
+		Session plain = member(owner, null);
+		seat(owner, owner.userId(), true).expectStatus().isEqualTo(409).expectBody()
+			.jsonPath("$.type").isEqualTo("/problems/not-enough-seats");
+		seat(plain, owner.userId(), true).expectStatus().isForbidden();
+		seat(owner, plain.userId(), false).expectStatus().isBadRequest().expectBody().jsonPath("$.errors[0].field").isEqualTo("usesSeat");
+		seat(owner, billing(owner).userId(), true).expectStatus().isBadRequest();
+		seat(owner, ownerOf("business-pro", 5).userId(), true).expectStatus().isNotFound();
+		patch("/v1/business/members/" + owner.userId() + "/seat", owner, Map.of()).expectStatus().isBadRequest();
+	}
+
+	@Test
+	void anAdminWithoutASeatNeedsOneToBecomeAMemberOrTheOwner() {
+		Session owner = ownerOf("business-plus", 2);
+		Session admin = member(owner, "ADMIN");
+		seat(owner, admin.userId(), false).expectStatus().isNoContent();
+		Session plain = member(owner, null);
+		patch("/v1/business/members/" + admin.userId(), owner, roleBody(null)).expectStatus().isEqualTo(409);
+		post("/v1/business/transfer-owner", owner, Map.of("userId", admin.userId())).expectStatus().isEqualTo(409)
+			.expectBody().jsonPath("$.type").isEqualTo("/problems/not-enough-seats");
+		post("/v1/business/members/" + plain.userId() + "/remove", owner, Map.of()).expectStatus().isNoContent();
+		patch("/v1/business/members/" + admin.userId(), owner, roleBody(null)).expectStatus().isNoContent();
+		assertThat(memberOf(admin).usesSeat()).isTrue();
 	}
 
 }

@@ -5,6 +5,7 @@ import static app.dual.dual_license_server.auth.AuthTestSupport.randomEmail;
 import static app.dual.dual_license_server.auth.AuthTestSupport.randomIp;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,10 +14,13 @@ import com.jayway.jsonpath.JsonPath;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
+import app.dual.dual_license_server.billing.Plan;
+import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.business.AuditEvent;
 import app.dual.dual_license_server.business.Business;
 import app.dual.dual_license_server.business.BusinessInvite;
@@ -24,10 +28,14 @@ import app.dual.dual_license_server.business.BusinessMember;
 import app.dual.dual_license_server.business.BusinessService;
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.Ids;
+import app.dual.dual_license_server.common.PlanProperties;
 import app.dual.dual_license_server.user.User;
 
 /** Theja Admin Businesses: list, onboarding, detail, profile, members, workspaces, audit, plan, limits, status and Owner. */
 class AdminBusinessTests extends AdminTestBase {
+
+	@Autowired
+	PlanCatalog catalog;
 
 	record Onboarded(String businessId, String ownerEmail, String name) {
 	}
@@ -47,7 +55,6 @@ class AdminBusinessTests extends AdminTestBase {
 		body.put("ownerName", "Owner Name");
 		body.put("planCode", planCode);
 		body.put("seats", seats);
-		body.put("contactPhone", "+919876543118");
 		body.put("reason", "Signed order form 118");
 		return body;
 	}
@@ -81,8 +88,7 @@ class AdminBusinessTests extends AdminTestBase {
 			.returnResult().getResponseBody();
 		assertThat((Boolean) JsonPath.read(raw, "$.owner.joined")).isFalse();
 		assertThat((String) JsonPath.read(raw, "$.owner.inviteEmailMasked")).contains("***@");
-		assertThat((String) JsonPath.read(raw, "$.contactPhoneMasked")).isEqualTo("+91 ••••• ••118");
-		assertThat(raw).doesNotContain("9876543118");
+		assertThat(raw).doesNotContain("billingEmail", "contactName", "contactPhone");
 
 		String created = post("/admin/v1/businesses", support, onboardBody("Other", randomEmail(), "business-free", 0))
 			.expectStatus().isCreated().expectBody(String.class).returnResult().getResponseBody();
@@ -138,14 +144,18 @@ class AdminBusinessTests extends AdminTestBase {
 		Onboarded b = onboard(support, "business-free", 0);
 		Map<String, Object> body = new HashMap<>(reason());
 		body.put("name", "Renamed Co");
+		body.put("industry", "Retail");
+		// Fields that no longer exist are ignored.
+		body.put("billingEmail", "not an email");
+		body.put("contactName", "Asha Rao");
 		body.put("contactPhone", "+14155550123");
 		patch("/admin/v1/businesses/" + b.businessId(), support, body).expectStatus().isOk().expectBody()
 			.jsonPath("$.name").isEqualTo("Renamed Co")
-			.jsonPath("$.contactPhoneMasked").isEqualTo("+1 ••••• ••123");
+			.jsonPath("$.industry").isEqualTo("Retail");
 		AuditEvent event = events(b.businessId(), "business.update").getFirst();
-		assertThat(event.details()).containsEntry("fields", List.of("name", "contactPhone"));
-		assertThat(event.details().get("before")).isEqualTo(Map.of("name", b.name()));
-		assertThat(event.details().get("after")).isEqualTo(Map.of("name", "Renamed Co"));
+		assertThat(event.details()).containsEntry("fields", List.of("name", "industry"));
+		assertThat(event.details().get("before").toString()).contains(b.name());
+		assertThat(event.details().get("after")).isEqualTo(Map.of("name", "Renamed Co", "industry", "Retail"));
 		assertThat(event.details().toString()).doesNotContain("4155550123");
 		patch("/admin/v1/businesses/" + b.businessId(), signedIn(StaffRole.VIEWER), body).expectStatus().isForbidden();
 	}
@@ -155,6 +165,7 @@ class AdminBusinessTests extends AdminTestBase {
 		Signed support = signedIn(StaffRole.SUPPORT);
 		Map<String, Object> onboard = onboardBody("Country Co", randomEmail(), "business-free", 0);
 		onboard.put("countryCode", "in");
+		onboard.put("contactPhone", "+919876543118"); // no longer a field: ignored
 		String id = JsonPath.read(post("/admin/v1/businesses", support, onboard).expectStatus().isCreated().expectBody(String.class)
 			.returnResult().getResponseBody(), "$.businessId");
 		get("/admin/v1/businesses/" + id, support).expectStatus().isOk().expectBody()
@@ -374,6 +385,39 @@ class AdminBusinessTests extends AdminTestBase {
 				Map.of("userId", Ids.newId(), "reason", "Owner never joined")).expectStatus().isEqualTo(409)
 			.expectBody().jsonPath("$.type").isEqualTo("/problems/owner-not-joined");
 		assertThat(events(b.businessId(), "owner.transfer")).isEmpty();
+	}
+
+	@Test
+	void onboardingAPaidPlanNeedsItsSeats() {
+		Signed support = signedIn(StaffRole.SUPPORT);
+		String code = "business_" + Ids.newId();
+		this.mongo.insert(new Plan(code, User.Edition.BUSINESS, "Five seats", new PlanProperties.Plan(-1, -1, true, true, false, false,
+				-1, -1, 5), true, 2, null, false, Instant.now(), "test")).block();
+		this.catalog.reload().block();
+		Map<String, Object> body = onboardBody("Five", randomEmail(), code, 4);
+		post("/admin/v1/businesses", support, body).expectStatus().isBadRequest().expectBody()
+			.jsonPath("$.errors[0].field").isEqualTo("seats").jsonPath("$.errors[0].message").isEqualTo("must be at least 5");
+		body.remove("seats");
+		post("/admin/v1/businesses", support, body).expectStatus().isBadRequest().expectBody()
+			.jsonPath("$.errors[0].field").isEqualTo("seats");
+		body.put("seats", 5);
+		post("/admin/v1/businesses", support, body).expectStatus().isCreated();
+	}
+
+	@Test
+	void staffGiveAndTakeSeats() {
+		AppUser owner = businessOwner();
+		String businessId = this.mongo.findById(owner.userId(), User.class).block().businessId();
+		String path = "/admin/v1/businesses/" + businessId + "/members/" + owner.userId() + "/seat";
+		Signed support = signedIn(StaffRole.SUPPORT);
+		patch(path, signedIn(StaffRole.FINANCE), Map.of("usesSeat", false, "reason", "Console only now")).expectStatus().isForbidden();
+		patch(path, support, Map.of("usesSeat", false)).expectStatus().isBadRequest();
+		patch(path, support, Map.of("usesSeat", false, "reason", "Console only now")).expectStatus().isNoContent();
+		appSignIn(owner.email()).expectStatus().isForbidden().expectBody().jsonPath("$.type").isEqualTo("/problems/no-seat");
+		patch(path, support, Map.of("usesSeat", true, "reason", "Wants the app now")).expectStatus().isNoContent();
+		appSignIn(owner.email()).expectStatus().isOk();
+		assertThat(events(businessId, "member.seat-change")).hasSize(2)
+			.allSatisfy(e -> assertThat(e.actorType()).isEqualTo(AuditEvent.ActorType.STAFF));
 	}
 
 }

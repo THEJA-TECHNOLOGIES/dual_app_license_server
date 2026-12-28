@@ -133,6 +133,9 @@ class PendingSignInTests {
 		StepVerifier.create(this.devices.findById(deviceB))
 			.assertNext(device -> assertThat(device.installId()).isEqualTo("install-b"))
 			.verifyComplete();
+		// Device A is told it was removed, so the app erases its accounts.
+		this.client.post().uri("/v1/auth/refresh").bodyValue(Map.of("refreshToken", limit.refreshA())).exchange()
+			.expectStatus().isForbidden().expectBody().jsonPath("$.type").isEqualTo("/problems/device-removed");
 		// Device A's refresh tokens no longer work.
 		StepVerifier.create(this.tokens.rotate(limit.refreshA()))
 			.expectErrorMatches(error -> ApiException.is(error, ErrorCode.TOKEN_REUSED))

@@ -114,7 +114,7 @@ public class SmtpEmailSender implements EmailSender {
 					"Sign in with this email, " + email + "."));
 		}
 		else {
-			values.putAll(Map.of("actionUrl", this.properties.downloadUrl() + "?invite=" + token, "actionText", "Get Dual App",
+			values.putAll(Map.of("actionUrl", this.properties.siteUrl() + "/invite/?token=" + token, "actionText", "Get Dual App",
 					"stepOneTitle", "Install Dual App", "stepOneText", "On your phone or computer.", "stepTwoText",
 					"Use this email, " + email + ". Google or Apple with it works too."));
 		}

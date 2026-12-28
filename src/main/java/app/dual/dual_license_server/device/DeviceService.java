@@ -25,6 +25,7 @@ import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.security.TokenService;
 import app.dual.dual_license_server.device.Device.Platform;
+import app.dual.dual_license_server.device.Device.RevokedReason;
 import app.dual.dual_license_server.device.dto.response.DeviceResponse;
 import app.dual.dual_license_server.device.event.DeviceAddedEvent;
 import app.dual.dual_license_server.device.mapper.DeviceMapper;
@@ -64,17 +65,22 @@ public class DeviceService {
 			.map(device -> this.mapper.toResponse(device, currentDeviceId));
 	}
 
+	/** {@code DELETE /v1/devices/{id}}: removing the calling device itself is a sign-out. */
+	public Mono<Void> removeFrom(String currentDeviceId, String userId, String deviceId) {
+		return remove(userId, deviceId, deviceId.equals(currentDeviceId) ? RevokedReason.SIGNED_OUT : RevokedReason.REMOVED);
+	}
+
 	/**
 	 * Removes one of the user's active devices: marks it revoked (so its access tokens stop
 	 * working) and revokes its refresh tokens. A device that is not an active device of this
 	 * user errors with 404 {@code /problems/device-not-found}.
 	 */
-	public Mono<Void> remove(String userId, String deviceId) {
-		log.info("Removing device: userId={}, deviceId={}", userId, deviceId);
+	public Mono<Void> remove(String userId, String deviceId, RevokedReason reason) {
+		log.info("Removing device: userId={}, deviceId={}, reason={}", userId, deviceId, reason);
 		return this.devices.findByIdAndUserId(deviceId, userId)
 			.filter(Device::isActive)
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.DEVICE_NOT_FOUND)))
-			.flatMap(device -> this.devices.save(device.withRevokedAt(this.clock.instant())))
+			.flatMap(device -> this.devices.save(device.revoked(this.clock.instant(), reason)))
 			.then(this.tokens.revokeDevice(deviceId))
 			.then(this.linkedAccountDevices.deleteByDeviceId(deviceId))
 			.then();
@@ -85,11 +91,11 @@ public class DeviceService {
 		return this.devices.findById(deviceId).flatMap(device -> this.devices.save(device.withLastSeenAt(this.clock.instant())));
 	}
 
-	/** Revokes all of the user's active devices and their refresh tokens (member suspended or removed). */
-	public Mono<Void> revokeAll(String userId) {
-		log.info("Revoking all devices: userId={}", userId);
+	/** Revokes all of the user's active devices and their refresh tokens (user suspended, disabled, removed or deleted). */
+	public Mono<Void> revokeAll(String userId, RevokedReason reason) {
+		log.info("Revoking all devices: userId={}, reason={}", userId, reason);
 		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
-			.concatMap(device -> this.devices.save(device.withRevokedAt(this.clock.instant()))
+			.concatMap(device -> this.devices.save(device.revoked(this.clock.instant(), reason))
 				.then(this.tokens.revokeDevice(device.id()))
 				.then(this.linkedAccountDevices.deleteByDeviceId(device.id())))
 			.then();
@@ -99,7 +105,7 @@ public class DeviceService {
 	public Mono<Void> revokeAppDevices(String userId) {
 		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
 			.filter(device -> device.platform() != Platform.WEB)
-			.concatMap(device -> this.devices.save(device.withRevokedAt(this.clock.instant()))
+			.concatMap(device -> this.devices.save(device.revoked(this.clock.instant(), RevokedReason.SIGNED_OUT))
 				.then(this.tokens.revokeDevice(device.id()))
 				.then(this.linkedAccountDevices.deleteByDeviceId(device.id())))
 			.then();
@@ -114,7 +120,7 @@ public class DeviceService {
 		Instant now = this.clock.instant();
 		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
 			.filter(device -> device.platform() != Platform.WEB)
-			.concatMap(device -> this.devices.save(device.withWipeRequestedAt(now).withWipeDeliveredAt(null).withRevokedAt(now))
+			.concatMap(device -> this.devices.save(device.withWipeRequestedAt(now).withWipeDeliveredAt(null).revoked(now, RevokedReason.WIPED))
 				.flatMap(saved -> this.tokens.revokeDevice(saved.id())
 					.then(this.linkedAccountDevices.deleteByDeviceId(saved.id()))
 					.thenReturn(saved)))
@@ -131,6 +137,13 @@ public class DeviceService {
 			.flatMap(device -> ((device.wipeDeliveredAt() == null)
 					? this.devices.save(device.withWipeDeliveredAt(this.clock.instant())).then() : Mono.<Void>empty())
 				.then(Mono.<Void>error(new ApiException(ErrorCode.DEVICE_WIPED))));
+	}
+
+	/** 403 {@code /problems/device-removed} when the device was removed and has not signed in again. */
+	public Mono<Void> checkRemoved(String deviceId) {
+		return this.devices.findById(deviceId)
+			.filter(Device::isRemoved)
+			.flatMap(_ -> Mono.error(new ApiException(ErrorCode.DEVICE_REMOVED)));
 	}
 
 	/** A member's active app devices, plus wiped ones that have not received the wipe yet. */

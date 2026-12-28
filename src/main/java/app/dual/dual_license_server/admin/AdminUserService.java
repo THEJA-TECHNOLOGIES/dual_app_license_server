@@ -334,7 +334,7 @@ public class AdminUserService {
 					.flatMap(_ -> Mono.<User>error(new ApiException(ErrorCode.OWNER_CHANGE_NOT_ALLOWED)))
 					.switchIfEmpty(Mono.just(user)))
 				.flatMap(user -> this.users.save(user.withStatus(User.Status.DISABLED)))
-				.flatMap(user -> this.devices.revokeAll(userId)
+				.flatMap(user -> this.devices.revokeAll(userId, Device.RevokedReason.SUSPENDED)
 					.then(record(caller, "user.disable", user, reason, Map.of("status", "DISABLED")))
 					.then(toUser(user))));
 	}
@@ -369,7 +369,7 @@ public class AdminUserService {
 				.flatMap(user -> this.mongo.findById(deviceId, Device.class)
 					.filter(device -> device.userId().equals(userId))
 					.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.DEVICE_NOT_FOUND, "No such device on this account.")))
-					.flatMap(device -> this.devices.remove(userId, deviceId)
+					.flatMap(device -> this.devices.remove(userId, deviceId, Device.RevokedReason.REMOVED)
 						.onErrorMap(error -> ApiException.is(error, ErrorCode.DEVICE_NOT_FOUND),
 								_ -> new ApiException(ErrorCode.DEVICE_NOT_FOUND, "No such device on this account."))
 						.then(record(caller, "user.device-remove", user, reason, Map.of("device", deviceLabel(device)))))));

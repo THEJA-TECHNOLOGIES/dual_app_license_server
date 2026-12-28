@@ -84,7 +84,7 @@ class SmtpEmailSenderTests {
 		assertThat(this.mail.sent).isEmpty();
 		assertThat(output).contains("[TEST-MAIL] skipped sign-in-code testda1@theja.in")
 			.contains("[TEST-MAIL] skipped welcome TestDA+x@Theja.in")
-			.contains("[INVITE] testda2@theja.in https://example.com/download?invite=tokMember")
+			.contains("[INVITE] testda2@theja.in https://site.example.com/invite/?token=tokMember")
 			.contains("[INVITE] testda3@theja.in https://console.example.com/invite/tokOwner")
 			.contains("[INVITE] testda4@theja.in https://site.example.com/admin");
 	}
@@ -159,18 +159,18 @@ class SmtpEmailSenderTests {
 	}
 
 	@Test
-	void consoleRolesGetTheConsoleLinkAndOthersTheDownloadLink() throws Exception {
+	void consoleRolesGetTheConsoleLinkAndOthersTheWebsiteInvitePage() throws Exception {
 		for (BusinessRole role : List.of(BusinessRole.OWNER, BusinessRole.ADMIN, BusinessRole.BILLING)) {
 			this.sender.sendBusinessInvite("m@example.com", "Acme", "Ravi", role, List.of(), "tok-" + role, WHEN).block();
 			assertRendered("m@example.com", "Ravi invited you to Acme on Dual App");
 			assertThat(html(last())).contains("href=\"https://console.example.com/invite/tok-" + role + "\"")
-				.contains("Open the invite").doesNotContain("Install Dual App").doesNotContain("download?invite");
+				.contains("Open the invite").doesNotContain("Install Dual App").doesNotContain("/invite/?token");
 		}
 		// A plain member, and a member who only manages a workspace: the app.
 		for (List<String> workspaces : List.of(List.<String>of(), List.of("Client A"))) {
 			this.sender.sendBusinessInvite("m@example.com", "Acme", "Ravi", null, workspaces, "tok-app", WHEN).block();
 			assertRendered("m@example.com", "Ravi invited you to Acme on Dual App");
-			assertThat(html(last())).contains("href=\"https://example.com/download?invite=tok-app\"").contains("Get Dual App")
+			assertThat(html(last())).contains("href=\"https://site.example.com/invite/?token=tok-app\"").contains("Get Dual App")
 				.contains("Install Dual App").doesNotContain("/invite/tok-app");
 		}
 	}

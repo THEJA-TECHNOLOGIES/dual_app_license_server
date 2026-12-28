@@ -207,21 +207,17 @@ class AdminBillingTests extends BillingTestBase {
 	}
 
 	@Test
-	void aBusinessRefundEmailsTheBillingEmail() {
+	void aBusinessRefundEmailsTheOwner() {
 		Signed owner = signedIn(StaffRole.OWNER);
 		AppUser businessOwner = businessOwner();
 		String businessId = JsonPath.read(body(get("/v1/business", businessOwner)), "$.id");
-		String billingEmail = "accounts-" + Ids.newId() + "@acme.example";
-		Map<String, Object> change = new HashMap<>(reason());
-		change.put("billingEmail", billingEmail);
-		patch("/admin/v1/businesses/" + businessId, owner, change).expectStatus().isOk();
 		String sub = JsonPath.read(body(post("/v1/business/billing/subscription", businessOwner,
 				Map.of("planCode", "business_plus", "period", "MONTHLY", "seats", 5))), "$.subscriptionId");
 		String paymentId = "pay_" + Ids.newId();
 		razorpay(this.client, "subscription.charged", sub, until(inDays(30)), payment(paymentId, sub, "captured", 99500));
 		Charge charge = new Charge(businessOwner, sub, paid(paymentId));
 		refundWebhook("refund.processed", JsonPath.read(body(refund(owner, charge, 100)), "$.razorpayRefundId"), charge, 10000);
-		emailed(billingEmail, "refund-processed", 1);
+		emailed(businessOwner.email(), "refund-processed", 1);
 
 		String list = body(get("/admin/v1/payments?ownerType=BUSINESS&ownerId=" + businessId, owner));
 		assertThat((Integer) JsonPath.read(list, "$.total")).isEqualTo(1);

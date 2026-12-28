@@ -98,7 +98,8 @@ public class LicenseService {
 	/**
 	 * {@code POST /v1/licenses}: a license for this user and device with the user's current plan
 	 * and edition from the database (a member's plan is their Business's). Saved for audit. 429
-	 * after 60 per hour per device; 403 {@code /problems/no-license-for-web} for a console (WEB) session.
+	 * after 60 per hour per device; 403 {@code /problems/no-license-for-web} for a console (WEB) session
+	 * and {@code /problems/no-seat} for a member without a seat ({@code /problems/console-only} for Billing).
 	 * A Business member's license also carries {@code pol} (lock required, allowed types).
 	 */
 	public Mono<LicenseResponse> issue(String userId, String deviceId) {
@@ -108,6 +109,7 @@ public class LicenseService {
 			.then(this.devices.isWeb(deviceId))
 			.flatMap(web -> web ? Mono.<User>error(new ApiException(ErrorCode.NO_LICENSE_FOR_WEB)) : this.users.findById(userId))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.UNAUTHORIZED)))
+			.flatMap(user -> this.memberships.check(user).flatMap(MembershipService::requireSeat).thenReturn(user))
 			.flatMap(user -> {
 				// Read once, in whole seconds, so the token's iat, exp and grace agree with each other and the response.
 				Instant now = this.clock.instant().truncatedTo(ChronoUnit.SECONDS);

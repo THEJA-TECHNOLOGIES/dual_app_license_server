@@ -53,7 +53,7 @@ public class DeviceController {
 	@ResponseStatus(HttpStatus.NO_CONTENT)
 	Mono<Void> remove(@AuthenticationPrincipal CurrentPrincipal principal,
 			@Parameter(description = "Device id.", example = "01936f3a-7b2c-7d4e-9f10-2a3b4c5d6e7f") @PathVariable String id) {
-		return this.devices.remove(principal.userId(), id);
+		return this.devices.removeFrom(principal.deviceId(), principal.userId(), id);
 	}
 
 }

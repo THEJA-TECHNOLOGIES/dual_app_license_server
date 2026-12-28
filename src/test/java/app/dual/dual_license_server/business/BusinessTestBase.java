@@ -93,7 +93,6 @@ abstract class BusinessTestBase {
 		body.put("ownerUsesSeat", ownerUsesSeat);
 		body.put("planCode", planCode);
 		body.put("seats", seats);
-		body.put("contactPhone", "+919876543210");
 		String response = this.client.post().uri("/dev/businesses").bodyValue(body).exchange()
 			.expectStatus().isCreated().expectBody(String.class).returnResult().getResponseBody();
 		return new Onboarded(JsonPath.read(response, "$.businessId"), email, JsonPath.read(response, "$.inviteToken"));
