@@ -309,6 +309,15 @@ class EmailSignInTests {
 	}
 
 	@Test
+	void aTestAddressHasTheNormalLimitWhileTestAccountsAreOff() {
+		String email = "testda-" + randomEmail().split("@")[0] + "@theja.in";
+		for (int i = 0; i < 5; i++) {
+			start(email, "SIGN_IN", randomIp()).expectStatus().isNotFound();
+		}
+		start(email, "SIGN_IN", randomIp()).expectStatus().isEqualTo(429);
+	}
+
+	@Test
 	void missingOrUnknownIntentIs400() {
 		this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", randomIp())
 			.bodyValue(Map.of("email", randomEmail())).exchange().expectStatus().isBadRequest();

@@ -113,7 +113,7 @@ Codes are different. They are sent **inside** the request, so a failure reaches 
 503 `/problems/email-unavailable`.
 
 `SmtpEmailSender` is used when `spring.mail.host` is set. Otherwise `LoggingEmailSender` only writes
-debug lines. Templates are HTML files in `src/main/resources/templates`. `${key}` is replaced with an escaped value.
+debug lines, plus invite links under `local`. Templates are HTML files in `src/main/resources/templates`. `${key}` is replaced with an escaped value.
 
 ## Scheduled jobs
 

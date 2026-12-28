@@ -20,6 +20,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
+import org.springframework.mock.env.MockEnvironment;
 
 import app.dual.dual_license_server.admin.StaffRole;
 import app.dual.dual_license_server.business.BusinessRole;
@@ -87,6 +88,27 @@ class SmtpEmailSenderTests {
 			.contains("[INVITE] testda2@theja.in https://site.example.com/invite/?token=tokMember")
 			.contains("[INVITE] testda3@theja.in https://console.example.com/invite/tokOwner")
 			.contains("[INVITE] testda4@theja.in https://site.example.com/admin");
+	}
+
+	/** Without a mail host: every invite link under profile local, else only a test address's. */
+	@Test
+	void theLoggingSenderLogsInviteLinksOnlyUnderLocalOrForTestAddresses(CapturedOutput output) {
+		MockEnvironment local = new MockEnvironment();
+		local.setActiveProfiles("local");
+		LoggingEmailSender onLocal = new LoggingEmailSender(PROPERTIES, new TestAccounts(false, TEST_ACCOUNTS.emailPattern()), local);
+		onLocal.sendBusinessInvite("member@example.com", "Acme", "Ravi", null, List.of(), "tokMember", WHEN).block();
+		onLocal.sendBusinessInvite("admin@example.com", "Acme", "Ravi", BusinessRole.ADMIN, List.of(), "tokAdmin", WHEN).block();
+		onLocal.sendOwnerInvite("owner@example.com", "Owner", "Acme", "tokOwner", WHEN).block();
+		onLocal.sendStaffInvite("staff@theja.in", "Sam", StaffRole.SUPPORT, "Priya", "https://site.example.com/admin").block();
+		LoggingEmailSender noProfile = new LoggingEmailSender(PROPERTIES, TEST_ACCOUNTS, new MockEnvironment());
+		noProfile.sendOwnerInvite("testda9@theja.in", "Owner", "Acme", "tokTest", WHEN).block();
+		noProfile.sendOwnerInvite("hidden@example.com", "Owner", "Acme", "tokHidden", WHEN).block();
+		assertThat(output).contains("[INVITE] member@example.com https://site.example.com/invite/?token=tokMember")
+			.contains("[INVITE] admin@example.com https://console.example.com/invite/tokAdmin")
+			.contains("[INVITE] owner@example.com https://console.example.com/invite/tokOwner")
+			.contains("[INVITE] staff@theja.in https://site.example.com/admin")
+			.contains("[INVITE] testda9@theja.in https://console.example.com/invite/tokTest")
+			.doesNotContain("[INVITE] hidden@example.com");
 	}
 
 	@Test
