@@ -79,7 +79,7 @@ Each secret lives in GitHub secrets. The build needs no secrets (tests use Testc
 | `AUTH_GOOGLE_CLIENT_IDS` | not needed | `APP_AUTH_GOOGLE_CLIENT_IDS` | Comma-separated Google OAuth client ids |
 | `AUTH_APPLE_AUDIENCES` | not needed | `APP_AUTH_APPLE_AUDIENCES` | Comma-separated Apple audiences (bundle id, service id) |
 | `DATA_KEY` | not needed | `APP_DATA_KEY` | AES-256 key for encrypting identifiers, base64 of 32 bytes (`openssl rand -base64 32`); random with a warning outside `prod` |
-| `ADMIN_ALLOWED_DOMAIN` | not needed | `APP_ADMIN_ALLOWED_DOMAIN` | Email domain of Theja staff; optional: the test and prod profile files set `theja.in` (not a secret) |
+| `ADMIN_ALLOWED_DOMAIN` | not needed | `APP_ADMIN_ALLOWED_DOMAIN` | Email domain of Theja staff, or several separated by commas (`theja.in,theja.com`); optional: the test and prod profile files set `theja.in` (not a secret) |
 | `CORS_ALLOWED_ORIGINS` | not needed | `APP_CORS_ALLOWED_ORIGINS` | Comma-separated browser origins allowed to call the API; optional: the test and prod profile files list each server's site and console (not a secret) |
 | `TRUSTED_PROXY_HOPS` | not needed | `APP_TRUSTED_PROXY_HOPS` | With `APP_TRUST_PROXY=true`, how many of our proxies add to `X-Forwarded-For`; the client IP is that many entries from the right (default 1; not a secret) |
 | `MAIL_USERNAME` | not needed | `SPRING_MAIL_USERNAME` | SMTP user name (also the sender when `APP_MAIL_FROM` is empty) |

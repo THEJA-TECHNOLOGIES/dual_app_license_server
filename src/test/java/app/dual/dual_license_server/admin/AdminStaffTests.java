@@ -23,7 +23,8 @@ class AdminStaffTests extends AdminTestBase {
 		post("/admin/v1/staff", owner, Map.of("email", email, "name", "Ravi", "role", "SUPPORT", "reason", "Joining support"))
 			.expectStatus().isEqualTo(409);
 		post("/admin/v1/staff", owner, Map.of("email", "ravi@gmail.com", "name", "Ravi", "role", "SUPPORT", "reason", "Joining support"))
-			.expectStatus().isBadRequest().expectBody().jsonPath("$.errors[0].field").isEqualTo("email");
+			.expectStatus().isBadRequest().expectBody().jsonPath("$.errors[0].field").isEqualTo("email")
+			.jsonPath("$.errors[0].message").isEqualTo("Use an email from theja.in");
 		get("/admin/v1/staff", owner).expectStatus().isOk().expectBody().jsonPath("$[?(@.email == '" + email + "')]").exists();
 	}
 

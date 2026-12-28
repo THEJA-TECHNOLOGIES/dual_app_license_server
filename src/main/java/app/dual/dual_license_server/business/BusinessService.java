@@ -41,6 +41,7 @@ import app.dual.dual_license_server.business.dto.response.BusinessLimitsResponse
 import app.dual.dual_license_server.business.dto.response.BusinessResponse;
 import app.dual.dual_license_server.business.dto.response.BusinessStatsResponse;
 import app.dual.dual_license_server.business.dto.response.InvitePreviewResponse;
+import app.dual.dual_license_server.business.dto.response.InviteWorkspaceRoleResponse;
 import app.dual.dual_license_server.business.dto.response.InviteResultsResponse;
 import app.dual.dual_license_server.business.dto.response.InviteResultsResponse.Outcome;
 import app.dual.dual_license_server.business.dto.response.MemberResponse;
@@ -138,8 +139,8 @@ public class BusinessService {
 
 	/**
 	 * Dev only ({@code POST /dev/businesses}): creates an ACTIVE Business and an OWNER invite. The
-	 * owner email must not have a user (409 {@code /problems/email-in-use}); seats as in
-	 * {@link #requireOnboardingSeats}.
+	 * owner email must not have a user (409 {@code /problems/email-in-use}). Every Business starts on
+	 * the free plan; the Owner picks and pays for another in the console.
 	 */
 	public Mono<OnboardBusinessResponse> onboard(OnboardBusinessRequest request) {
 		String ownerEmail = EmailCodeService.normalize(request.ownerEmail());
@@ -157,34 +158,23 @@ public class BusinessService {
 			.website(request.website())
 			.industry(request.industry())
 			.teamSize(request.teamSize())
-			.planCode(request.planCode())
-			.seats((request.seats() == null) ? 0 : request.seats())
+			.planCode(this.plans.freePlanCode(User.Edition.BUSINESS))
+			.seats(0)
 			.status(Business.Status.ACTIVE)
 			.createdAt(now)
 			.updatedAt(now)
 			.build();
 		String token = Hashes.randomToken();
 		BusinessInvite invite = newInvite(business.id(), ownerEmail, BusinessRole.OWNER,
-				!Boolean.FALSE.equals(request.ownerUsesSeat()), null, token, now);
-		return requireOnboardingSeats(request.planCode(), request.seats()).then(this.users.findByEmail(ownerEmail))
+				!Boolean.FALSE.equals(request.ownerUsesSeat()), null, token, now)
+			.withInviteeName(request.ownerName().trim());
+		return this.users.findByEmail(ownerEmail)
 			.flatMap(_ -> Mono.<OnboardBusinessResponse>error(new ApiException(ErrorCode.EMAIL_IN_USE)))
 			.switchIfEmpty(Mono.defer(() -> this.transactional
 				.transactional(this.businesses.insert(business).then(this.invites.insert(invite)))
 				.doOnNext(_ -> this.events.publishEvent(new BusinessOwnerInvitedEvent(ownerEmail, request.ownerName(),
-						business.name(), token, invite.expiresAt(), business.planCode(), business.seats())))
+						business.name(), token, invite.expiresAt())))
 				.map(_ -> new OnboardBusinessResponse(business.id(), token, invite.expiresAt()))));
-	}
-
-	/** 400 on {@code seats} when a paid plan is onboarded without seats or with fewer than its included seats (its minimum). */
-	public Mono<Void> requireOnboardingSeats(String planCode, Integer seats) {
-		if (!this.plans.isPaid(planCode)) {
-			return Mono.empty();
-		}
-		int minimum = this.plans.limits(planCode).includedSeats();
-		if (seats == null) {
-			return Mono.error(badField("seats", "is required for a paid plan"));
-		}
-		return (seats < minimum) ? Mono.error(badField("seats", "must be at least " + minimum)) : Mono.empty();
 	}
 
 	/** {@code GET /v1/business}: any member. */
@@ -462,6 +452,59 @@ public class BusinessService {
 						mask(this.cipher.decrypt(invite.emailEnc())), null, null))));
 	}
 
+	/**
+	 * {@code POST /v1/business/invites/{id}/resend}: Owner or Admin, by the rules of {@link #invite}
+	 * (only the Owner for a Business role; 409 when the email got an account elsewhere or a
+	 * workspace is locked). A pending invite gets a new link for 7 more days and keeps its roles.
+	 */
+	public Mono<PendingInviteResponse> resendInvite(String userId, String inviteId) {
+		Instant now = this.clock.instant();
+		String token = Hashes.randomToken();
+		return caller(userId, BusinessRole.OWNER, BusinessRole.ADMIN).flatMap(caller -> this.invites.findById(inviteId)
+			.filter(invite -> invite.businessId().equals(caller.business().id()) && invite.isPending(now))
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVITE_NOT_FOUND)))
+			.flatMap(invite -> {
+				if (invite.businessRole() != null && caller.role() != BusinessRole.OWNER) {
+					return Mono.error(new ApiException(ErrorCode.BUSINESS_ROLE_REQUIRED));
+				}
+				String email = this.cipher.decrypt(invite.emailEnc());
+				return classify(caller.business(), email, now)
+					.flatMap(result -> switch (result.outcome()) {
+						case EMAIL_IS_PERSONAL -> Mono.<Map<String, Workspace>>error(new ApiException(ErrorCode.EMAIL_IS_PERSONAL));
+						case ALREADY_MEMBER -> Mono.<Map<String, Workspace>>error(new ApiException(ErrorCode.EMAIL_IN_USE));
+						default -> liveWorkspaces(caller.business().id());
+					})
+					.flatMap(live -> {
+						// Workspaces archived since are skipped on joining, so they don't stop a resend.
+						List<InviteWorkspaceRoleResponse> roles = inviteRoles(invite, live);
+						List<String> workspaceIds = roles.stream().map(InviteWorkspaceRoleResponse::workspaceId).toList();
+						return this.locks.requireUnlocked(caller.business(), workspaceIds)
+							.then(inviterName(userId).defaultIfEmpty(""))
+							.flatMap(inviter -> this.invites.save(invite.withTokenHash(Hashes.sha256(token)).withInvitedBy(userId)
+								.withCreatedAt(now).withExpiresAt(now.plus(INVITE_TTL)))
+								.doOnNext(saved -> this.events.publishEvent(new MemberInvitedEvent(email, caller.business().name(),
+										inviter.isEmpty() ? null : inviter, saved.businessRole(), token, saved.expiresAt(), workspaceIds))))
+							.flatMap(saved -> audit(caller, "invite.send", "INVITE", saved.id(), mask(email),
+									Map.of("businessRole", roleName(saved.businessRole()), "workspaces", workspaceIds.size()), null)
+								.thenReturn(this.mapper.toPendingInvite(saved, roles, this.cipher)));
+					});
+			}));
+	}
+
+	/** The invite's workspace roles in the given (non-archived) workspaces, with their names. */
+	private List<InviteWorkspaceRoleResponse> inviteRoles(BusinessInvite invite, Map<String, Workspace> live) {
+		return (invite.workspaceRoles() == null) ? List.of() : invite.workspaceRoles().stream()
+			.filter(grant -> live.containsKey(grant.workspaceId()))
+			.map(grant -> this.mapper.toInviteWorkspaceRole(live.get(grant.workspaceId()), grant.role()))
+			.toList();
+	}
+
+	private Mono<Map<String, Workspace>> liveWorkspaces(String businessId) {
+		return this.workspaces.findByBusinessIdOrderByCreatedAtAsc(businessId)
+			.filter(w -> w.archivedAt() == null)
+			.collectMap(Workspace::id);
+	}
+
 	/** {@code GET /v1/business/invites/{token}} (public): 404 for an unknown token. */
 	public Mono<InvitePreviewResponse> preview(String token) {
 		Instant now = this.clock.instant();
@@ -473,7 +516,8 @@ public class BusinessService {
 						invite.businessRole(), found.getT2().isEmpty() ? null : found.getT2(), invite.expiresAt(),
 						(invite.usedAt() != null) ? InvitePreviewResponse.Status.USED
 								: invite.expiresAt().isAfter(now) ? InvitePreviewResponse.Status.VALID
-										: InvitePreviewResponse.Status.EXPIRED)));
+										: InvitePreviewResponse.Status.EXPIRED,
+						(invite.businessRole() == BusinessRole.OWNER) ? invite.inviteeName() : null)));
 	}
 
 	/**
@@ -487,9 +531,7 @@ public class BusinessService {
 
 	/** A Business's members (and pending invites unless {@code billing}), as the console lists them; also for Theja Admin. */
 	public Mono<MembersResponse> members(String businessId, boolean billing) {
-		Mono<Map<String, Workspace>> live = this.workspaces.findByBusinessIdOrderByCreatedAtAsc(businessId)
-			.filter(w -> w.archivedAt() == null)
-			.collectMap(Workspace::id);
+		Mono<Map<String, Workspace>> live = liveWorkspaces(businessId);
 		Mono<List<MemberResponse>> members = live.flatMap(workspaces -> this.members.findByBusinessId(businessId)
 			.concatMap(member -> this.users.findById(member.userId())
 				.flatMap(user -> billing ? Mono.just(this.mapper.toBillingView(member, user))
@@ -500,9 +542,10 @@ public class BusinessService {
 									extra.getT1().getT2().isEmpty() ? null : extra.getT1().getT2(), extra.getT2()))))
 			.collectList());
 		return members.zipWith(billing ? Mono.just(List.<PendingInviteResponse>of())
-				: this.invites.findByBusinessIdAndUsedAtIsNullAndExpiresAtAfterOrderByCreatedAtAsc(businessId, this.clock.instant())
-					.map(invite -> this.mapper.toPendingInvite(invite, this.cipher))
-					.collectList())
+				: live.flatMap(workspaces -> this.invites
+					.findByBusinessIdAndUsedAtIsNullAndExpiresAtAfterOrderByCreatedAtAsc(businessId, this.clock.instant())
+					.map(invite -> this.mapper.toPendingInvite(invite, inviteRoles(invite, workspaces), this.cipher))
+					.collectList()))
 			.map(found -> new MembersResponse(found.getT1(), found.getT2()));
 	}
 
@@ -826,7 +869,8 @@ public class BusinessService {
 				if (ownerEmail == null && found.isPresent()) {
 					email = oldEmail;
 					saved = this.invites.save(found.get().withTokenHash(Hashes.sha256(token)).withCreatedAt(now)
-						.withExpiresAt(now.plus(INVITE_TTL)));
+						.withExpiresAt(now.plus(INVITE_TTL))
+						.withInviteeName((ownerName != null) ? ownerName : found.get().inviteeName()));
 				}
 				else if (ownerEmail == null) {
 					return Mono.error(badField("ownerEmail", "is required when there is no pending Owner invite"));
@@ -834,7 +878,7 @@ public class BusinessService {
 				else {
 					email = EmailCodeService.normalize(ownerEmail);
 					BusinessInvite fresh = newInvite(business.id(), email, BusinessRole.OWNER,
-							found.map(BusinessInvite::usesSeat).orElse(true), null, token, now);
+							found.map(BusinessInvite::usesSeat).orElse(true), null, token, now).withInviteeName(ownerName);
 					// The pending Owner invite, and any old invite of this email (unique per Business).
 					Query replaced = Query.query(Criteria.where("businessId").is(business.id()).orOperator(
 							Criteria.where("businessRole").is(BusinessRole.OWNER).and("usedAt").isNull(),
@@ -842,8 +886,8 @@ public class BusinessService {
 					saved = this.transactional.transactional(this.mongo.remove(replaced, BusinessInvite.class).then(this.invites.insert(fresh)));
 				}
 				return saved
-					.doOnNext(invite -> this.events.publishEvent(new BusinessOwnerInvitedEvent(email, ownerName, business.name(), token,
-							invite.expiresAt(), business.planCode(), business.seats())))
+					.doOnNext(invite -> this.events.publishEvent(new BusinessOwnerInvitedEvent(email, invite.inviteeName(),
+							business.name(), token, invite.expiresAt())))
 					.map(invite -> new OwnerInviteResent(invite.expiresAt(), (oldEmail == null) ? null : mask(oldEmail), mask(email)));
 			});
 	}

@@ -130,7 +130,7 @@ ones marked **required**, and names what is missing.
 | `APP_RAZORPAY_KEY_ID`, `APP_RAZORPAY_KEY_SECRET`, `APP_RAZORPAY_WEBHOOK_SECRET` | Razorpay | required |
 | `APP_REVENUECAT_SECRET_KEY`, `APP_REVENUECAT_PROJECT_ID`, `APP_REVENUECAT_WEBHOOK_AUTH` | RevenueCat | required |
 | `APP_REVENUECAT_ALLOW_SANDBOX` | `true` accepts store sandbox purchases (testing) | |
-| `APP_ADMIN_ALLOWED_DOMAIN` | Email domain of Theja staff | required, set in the profile files |
+| `APP_ADMIN_ALLOWED_DOMAIN` | Email domains of Theja staff, comma-separated (`theja.in,theja.com`) | required, set in the profile files |
 | `APP_ADMIN_BOOTSTRAP_OWNER_EMAIL` | The first staff Owner, used while there is none | |
 | `APP_MAIL_SITE_URL` | Website address used in staff invites | required, set in the profile files |
 | `APP_MAIL_SUPPORT_EMAIL` | Where refund and deletion requests go | |

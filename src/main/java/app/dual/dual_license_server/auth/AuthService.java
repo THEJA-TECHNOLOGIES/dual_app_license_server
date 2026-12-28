@@ -68,7 +68,8 @@ public class AuthService {
 	 * with {@code SIGN_UP} creates the user if needed (linking if one appeared meanwhile); a
 	 * {@code SIGN_IN} code never creates one (404 {@code /problems/account-not-found}). A
 	 * matching {@code SIGN_UP} code needs {@code displayName}; it is checked before the code is
-	 * used, so a missing name is 400 and the code still works (a wrong code is still 401).
+	 * used, so a missing name is 400 and the code still works (a wrong code is still 401). An invited
+	 * Owner may leave it out: the name given at onboarding is used.
 	 * {@code client: CONSOLE} signs an Owner, Admin or Billing member in on a WEB device; a
 	 * {@code SIGN_UP} code there joins with a console-granting invite (its {@code inviteToken} is
 	 * required, see {@link MembershipService#consoleJoinCheck}) exactly like the app sign-up.
@@ -78,15 +79,20 @@ public class AuthService {
 		boolean console = request.client() == SignInClient.CONSOLE;
 		Mono<Void> appDevice = console ? Mono.empty() : Mono.fromRunnable(() -> requireAppDevice(request.device()));
 		return limit(SignInBudget.CODE_CHECK, clientIp).then(appDevice)
-			.then(this.emailCodes.verify(request.email(), request.code(), intent -> {
-				if (intent == SignInIntent.SIGN_UP) {
-					UserService.requireDisplayName(request.displayName());
-					if (console && (request.inviteToken() == null || request.inviteToken().isBlank())) {
-						throw new ApiException(ErrorCode.BAD_REQUEST, "Invalid request content.").with("errors",
-								List.of(Map.of("field", "inviteToken", "message", "is required to join from the console")));
-					}
+			.then(givenName(request.displayName(), EmailCodeService.normalize(request.email())))
+			.flatMap(name -> signInWithEmail(request, name, console));
+	}
+
+	private Mono<SignInResponse> signInWithEmail(EmailVerifyRequest request, String name, boolean console) {
+		return this.emailCodes.verify(request.email(), request.code(), intent -> {
+			if (intent == SignInIntent.SIGN_UP) {
+				UserService.requireDisplayName(name);
+				if (console && (request.inviteToken() == null || request.inviteToken().isBlank())) {
+					throw new ApiException(ErrorCode.BAD_REQUEST, "Invalid request content.").with("errors",
+							List.of(Map.of("field", "inviteToken", "message", "is required to join from the console")));
 				}
-			}))
+			}
+		})
 			.flatMap(verified -> {
 				SignInIdentity identity = new SignInIdentity(Provider.EMAIL, verified.email(), verified.email(), true, null);
 				if (console) {
@@ -96,7 +102,7 @@ public class AuthService {
 						Mono<User> joined = this.memberships.consoleJoinCheck(verified.email(), request.inviteToken())
 							.then(this.users.findAndLink(identity)
 								.switchIfEmpty(Mono.defer(() -> this.users.create(identity,
-										UserService.requireDisplayName(request.displayName()), request.inviteToken()))));
+										UserService.requireDisplayName(name), request.inviteToken()))));
 						return consoleSession(joined, web, request.inviteToken());
 					}
 					return this.memberships.consoleCheck(verified.email())
@@ -104,7 +110,7 @@ public class AuthService {
 				}
 				Mono<User> user = this.users.findAndLink(identity)
 					.switchIfEmpty(Mono.defer(() -> verified.maySignUp()
-							? this.users.create(identity, UserService.requireDisplayName(request.displayName()),
+							? this.users.create(identity, UserService.requireDisplayName(name),
 									request.inviteToken())
 							: Mono.error(new ApiException(ErrorCode.ACCOUNT_NOT_FOUND))));
 				return startSession(user, request.device(), request.inviteToken());
@@ -141,7 +147,7 @@ public class AuthService {
 		return limit(SignInBudget.SOCIAL_SIGN_UP, clientIp).then(Mono.fromRunnable(() -> requireAppDevice(request.device())))
 			.then(this.mongo.findOne(live, SignUpToken.class))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_SIGN_UP_TOKEN)))
-			.doOnNext(token -> displayName(request.displayName(), token.name()))
+			.flatMap(token -> displayName(request.displayName(), token.identity()))
 			.then(this.mongo.findAndRemove(live, SignUpToken.class))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_SIGN_UP_TOKEN)))
 			.flatMap(token -> startSession(signUp(token.identity(), request.displayName(), request.inviteToken()),
@@ -163,26 +169,36 @@ public class AuthService {
 	/**
 	 * Creates the user (joining a Business when the email has a pending invite), unless the
 	 * identity or its verified email already has one (409); a re-invited removed member gets
-	 * their existing account back. The name is the request's, else the provider's, else 400.
+	 * their existing account back. The name is as in {@link #displayName}.
 	 */
 	private Mono<User> signUp(SignInIdentity identity, String requestedName, String inviteToken) {
 		Mono<Boolean> rejoin = (identity.verifiedEmail() == null) ? Mono.just(false)
 				: this.memberships.canRejoin(identity.verifiedEmail());
 		return this.users.exists(identity)
 			.flatMap(exists -> !exists
-					? Mono.fromCallable(() -> displayName(requestedName, identity.name()))
+					? displayName(requestedName, identity)
 						.flatMap(name -> this.users.create(identity, name, inviteToken))
 					: rejoin.flatMap(again -> again ? this.users.findAndLink(identity)
 							: Mono.error(new ApiException(ErrorCode.ACCOUNT_EXISTS))));
 	}
 
-	private static String displayName(String requested, String fromProvider) {
-		return UserService.requireDisplayName((requested == null || requested.isBlank()) ? fromProvider : requested);
+	/** The request's name, else the one on the email's pending Owner invite, else the provider's, else 400. */
+	private Mono<String> displayName(String requested, SignInIdentity identity) {
+		return givenName(requested, identity.verifiedEmail())
+			.map(name -> UserService.requireDisplayName(name.isEmpty() ? identity.name() : name));
+	}
+
+	/** The request's name, else the one on the email's pending Owner invite, else "". */
+	private Mono<String> givenName(String requested, String email) {
+		if (requested != null && !requested.isBlank()) {
+			return Mono.just(requested);
+		}
+		return (email == null) ? Mono.just("") : this.memberships.inviteeName(email).defaultIfEmpty("");
 	}
 
 	/**
 	 * 404, writing no user; offers a sign-up token only if sign-up could succeed (verified email), and
-	 * then names the Business in {@code invite} when the email has a pending invite.
+	 * then names the Business (and the invited Owner) in {@code invite} when the email has a pending invite.
 	 */
 	private Mono<User> noAccount(SignInIdentity identity) {
 		ApiException notFound = new ApiException(ErrorCode.ACCOUNT_NOT_FOUND);
@@ -198,8 +214,13 @@ public class AuthService {
 			notFound.with("displayName", identity.name());
 		}
 		return this.signUpTokens.insert(token)
-			.then(this.memberships.invitingBusiness(identity.verifiedEmail()))
-			.doOnNext(name -> notFound.with("invite", Map.of("businessName", name)))
+			.then(this.memberships.joinable(identity.verifiedEmail()))
+			.doOnNext(join -> {
+				String business = join.business().name();
+				String name = join.invite().inviteeName();
+				notFound.with("invite", (name == null) ? Map.of("businessName", business)
+						: Map.of("businessName", business, "inviteeName", name));
+			})
 			.then(Mono.error(notFound));
 	}
 

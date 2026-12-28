@@ -29,8 +29,7 @@ public interface EmailSender {
 			List<String> workspaceNames, String token, Instant expiresAt);
 
 	/** The invite to set up a new Business as its Owner, with the link token. */
-	Mono<Void> sendOwnerInvite(String email, String ownerName, String businessName, String planCode, int seats, String token,
-			Instant expiresAt);
+	Mono<Void> sendOwnerInvite(String email, String ownerName, String businessName, String token, Instant expiresAt);
 
 	/** A refresh-token reuse revoked the sessions of this device. */
 	Mono<Void> sendSignedOutForSafety(String email, String displayName, Platform platform, String model, Instant revokedAt);

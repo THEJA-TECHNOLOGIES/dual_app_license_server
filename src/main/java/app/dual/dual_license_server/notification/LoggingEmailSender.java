@@ -3,27 +3,39 @@ package app.dual.dual_license_server.notification;
 import java.time.Instant;
 import java.util.List;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.admin.StaffRole;
 import app.dual.dual_license_server.business.BusinessRole;
+import app.dual.dual_license_server.common.TestAccounts;
 import app.dual.dual_license_server.device.Device.Platform;
 
 /**
  * Development stand-in for a real email provider: logs at DEBUG so a developer can sign in
  * locally (enable with {@code LOGGING_LEVEL_APP_DUAL_DUAL_LICENSE_SERVER_NOTIFICATION=DEBUG}). Never active under {@code prod} or
  * {@code test}, so a deployed server never logs codes. Only when {@code spring.mail.host} is blank; otherwise
- * {@link SmtpEmailSender} sends.
+ * {@link SmtpEmailSender} sends. Under {@code local}, and for test addresses, invite links are logged at INFO
+ * ({@code EmailCodeService} logs the codes under the same condition).
  */
 @Slf4j
 @Component
 @Profile("!prod & !test")
 @ConditionalOnExpression("'${spring.mail.host:}'.isBlank()")
+@RequiredArgsConstructor
 class LoggingEmailSender implements EmailSender {
+
+	private final MailProperties properties;
+
+	private final TestAccounts testAccounts;
+
+	private final Environment environment;
 
 	@Override
 	public Mono<Void> sendSignInCode(String email, String code) {
@@ -44,15 +56,20 @@ class LoggingEmailSender implements EmailSender {
 	@Override
 	public Mono<Void> sendBusinessInvite(String email, String businessName, String inviterName, BusinessRole role,
 			List<String> workspaceNames, String token, Instant expiresAt) {
-		return Mono.fromRunnable(() -> log.debug("Business invite for {} to {} as {} (until {}): token {}", mask(email),
-				businessName, role, expiresAt, token));
+		return Mono.fromRunnable(() -> {
+			log.debug("Business invite for {} to {} as {} (until {}): token {}", mask(email), businessName, role, expiresAt, token);
+			// The same links as SmtpEmailSender: a Business role joins in the console, a member on the site.
+			logInvite(email, (role != null) ? this.properties.consoleUrl() + "/invite/" + token
+					: this.properties.siteUrl() + "/invite/?token=" + token);
+		});
 	}
 
 	@Override
-	public Mono<Void> sendOwnerInvite(String email, String ownerName, String businessName, String planCode, int seats, String token,
-			Instant expiresAt) {
-		return Mono.fromRunnable(() -> log.debug("Owner invite for {} to {} on {} (until {}): token {}", mask(email), businessName,
-				planCode, expiresAt, token));
+	public Mono<Void> sendOwnerInvite(String email, String ownerName, String businessName, String token, Instant expiresAt) {
+		return Mono.fromRunnable(() -> {
+			log.debug("Owner invite for {} to {} (until {}): token {}", mask(email), businessName, expiresAt, token);
+			logInvite(email, this.properties.consoleUrl() + "/invite/" + token);
+		});
 	}
 
 	@Override
@@ -87,6 +104,12 @@ class LoggingEmailSender implements EmailSender {
 		return Mono.fromRunnable(() -> log.debug("Staff authenticator reset email for {}", mask(email)));
 	}
 
+	private void logInvite(String email, String link) {
+		if (this.environment.acceptsProfiles(Profiles.of("local")) || this.testAccounts.isTest(email)) {
+			log.info("[INVITE] {} {}", email, link);
+		}
+	}
+
 	static String mask(String email) {
 		int at = email.indexOf('@');
 		return (at <= 1) ? "***" + email.substring(Math.max(at, 0)) : email.charAt(0) + "***" + email.substring(at);
@@ -109,7 +132,10 @@ class LoggingEmailSender implements EmailSender {
 
 	@Override
 	public Mono<Void> sendStaffInvite(String email, String name, StaffRole role, String inviterName, String consoleUrl) {
-		return Mono.fromRunnable(() -> log.debug("Theja Admin invite for {}: sign in with this email at {}", mask(email), consoleUrl));
+		return Mono.fromRunnable(() -> {
+			log.debug("Theja Admin invite for {}: sign in with this email at {}", mask(email), consoleUrl);
+			logInvite(email, consoleUrl);
+		});
 	}
 
 	@Override

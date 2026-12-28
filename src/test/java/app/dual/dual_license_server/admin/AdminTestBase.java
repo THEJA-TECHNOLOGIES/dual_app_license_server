@@ -28,6 +28,8 @@ import org.springframework.test.web.reactive.server.WebTestClient;
 import app.dual.dual_license_server.TestcontainersConfiguration;
 import app.dual.dual_license_server.auth.AuthTestSupport;
 import app.dual.dual_license_server.auth.IdTokenDecoders;
+import app.dual.dual_license_server.business.Business;
+import app.dual.dual_license_server.business.BusinessService;
 import app.dual.dual_license_server.common.Ids;
 import app.dual.dual_license_server.common.security.DataCipher;
 import app.dual.dual_license_server.common.security.Totp;
@@ -81,6 +83,9 @@ abstract class AdminTestBase {
 
 	@Autowired
 	DataCipher cipher;
+
+	@Autowired
+	BusinessService businessService;
 
 	/** A signed-in staff member: their TOTP secret and admin tokens. */
 	/** {@code app.admin.cookie-secure} is true by default, so the name has the {@code __Secure-} prefix. */
@@ -245,7 +250,7 @@ abstract class AdminTestBase {
 			.exchange();
 	}
 
-	/** A Business onboarded with dev tools, its Owner signed up. */
+	/** A Business onboarded with dev tools, on business-pro as if it had paid, its Owner signed up. */
 	AppUser businessOwner() {
 		String email = AuthTestSupport.randomEmail();
 		Map<String, Object> body = new HashMap<>();
@@ -253,9 +258,10 @@ abstract class AdminTestBase {
 		body.put("ownerEmail", email);
 		body.put("ownerName", "Owner Name");
 		body.put("ownerUsesSeat", true);
-		body.put("planCode", "business-pro");
-		body.put("seats", 5);
-		this.client.post().uri("/dev/businesses").bodyValue(body).exchange().expectStatus().isCreated();
+		String created = this.client.post().uri("/dev/businesses").bodyValue(body).exchange().expectStatus().isCreated()
+			.expectBody(String.class).returnResult().getResponseBody();
+		this.businessService.applyPlan(this.mongo.findById(JsonPath.<String>read(created, "$.businessId"), Business.class).block(),
+				"business-pro", 5).block();
 		return appUser(email);
 	}
 

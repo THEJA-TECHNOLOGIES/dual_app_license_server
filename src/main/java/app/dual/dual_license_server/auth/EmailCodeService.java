@@ -139,7 +139,7 @@ public class EmailCodeService {
      * sends it within the request: the 202 means the code was handed to the email sender. If
      * sending fails the code is deleted and the answer is 503 {@code /problems/email-unavailable},
      * so a failure is never silent. Limits run first (5 per
-     * hour per email, 100 per hour per IP, loose for carrier NAT), so refused requests count too.
+     * hour per email, 30 for a test address, 100 per hour per IP, loose for carrier NAT), so refused requests count too.
      * Then: {@code SIGN_IN} without a user is 404 {@code /problems/account-not-found} (with an empty
      * {@code invite} when the email has a pending Business invite),
      * {@code SIGN_UP} with a user is 409 {@code /problems/account-exists}; neither stores or sends a code.
@@ -155,7 +155,7 @@ public class EmailCodeService {
             return this.codes.save(otp).then(send(normalized, code, emailKey));
         });
         Mono<Void> limits = this.rateLimiter.check("code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
-                .then(this.rateLimiter.check("code-email:" + emailKey, 5, Duration.ofHours(1)));
+                .then(this.rateLimiter.check("code-email:" + emailKey, signInCodesPerHour(normalized), Duration.ofHours(1)));
         if (console) {
             // Console: only Owner, Admin and Billing members (or people invited as one) get a code;
             // everyone else gets the same 403.
@@ -166,10 +166,10 @@ public class EmailCodeService {
         return limits.then(this.users.emailExists(normalized))
                 .flatMap(found -> {
                     if (intent == SignInIntent.SIGN_IN && !found) {
-                        // The email isn't proven yet, so a pending invite is mentioned without the Business's name.
+                        // The email isn't proven yet, so a pending invite is mentioned without any name, only whether it has one.
                         ApiException notFound = new ApiException(ErrorCode.ACCOUNT_NOT_FOUND);
-                        return this.memberships.invitingBusiness(normalized)
-                                .doOnNext(_ -> notFound.with("invite", Map.of()))
+                        return this.memberships.joinable(normalized)
+                                .doOnNext(join -> notFound.with("invite", Map.of("hasName", join.invite().inviteeName() != null)))
                                 .then(Mono.error(notFound));
                     }
                     if (intent == SignInIntent.SIGN_UP && found) {
@@ -201,7 +201,7 @@ public class EmailCodeService {
         String normalized = normalize(email);
         String emailKey = Hashes.sha256(STAFF + normalized);
         return this.rateLimiter.check("staff-code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
-                .then(this.rateLimiter.check("staff-code-email:" + emailKey, 5, Duration.ofHours(1)))
+                .then(this.rateLimiter.check("staff-code-email:" + emailKey, signInCodesPerHour(normalized), Duration.ofHours(1)))
                 .then(eligible)
                 .filter(Boolean::booleanValue)
                 .flatMap(_ -> {
@@ -357,6 +357,11 @@ public class EmailCodeService {
         } catch (GeneralSecurityException ex) {
             throw new IllegalStateException("HmacSHA256 is always available", ex);
         }
+    }
+
+    /** Sign-in codes one address may ask for per hour: 5, or 30 for a test address ({@link TestAccounts}). */
+    private int signInCodesPerHour(String normalizedEmail) {
+        return this.testAccounts.isTest(normalizedEmail) ? 30 : 5;
     }
 
     private Mono<Void> send(String email, String code, String emailKey) {

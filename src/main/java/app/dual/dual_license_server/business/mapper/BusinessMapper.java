@@ -20,6 +20,7 @@ import app.dual.dual_license_server.business.dto.response.AuditEventResponse;
 import app.dual.dual_license_server.business.dto.response.BusinessLimitsResponse;
 import app.dual.dual_license_server.business.dto.response.BusinessResponse;
 import app.dual.dual_license_server.business.dto.response.BusinessSummaryResponse;
+import app.dual.dual_license_server.business.dto.response.InviteWorkspaceRoleResponse;
 import app.dual.dual_license_server.business.dto.response.MemberResponse;
 import app.dual.dual_license_server.business.dto.response.MemberDetailResponse;
 import app.dual.dual_license_server.business.dto.response.MemberDeviceResponse;
@@ -90,9 +91,16 @@ public interface BusinessMapper {
 	@Mapping(target = "workspaceId", source = "event.workspaceId")
 	AuditEventResponse toAuditEvent(AuditEvent event, String workspaceName);
 
-	@Mapping(target = "email", source = "emailEnc", qualifiedByName = "decrypt")
-	@Mapping(target = "sentAt", source = "createdAt")
-	PendingInviteResponse toPendingInvite(BusinessInvite invite, @Context DataCipher cipher);
+	@Mapping(target = "email", source = "invite.emailEnc", qualifiedByName = "decrypt")
+	@Mapping(target = "sentAt", source = "invite.createdAt")
+	@Mapping(target = "workspaceRoles", source = "workspaceRoles")
+	PendingInviteResponse toPendingInvite(BusinessInvite invite, List<InviteWorkspaceRoleResponse> workspaceRoles,
+			@Context DataCipher cipher);
+
+	@Mapping(target = "workspaceId", source = "workspace.id")
+	@Mapping(target = "workspaceName", source = "workspace.name")
+	@Mapping(target = "role", source = "role")
+	InviteWorkspaceRoleResponse toInviteWorkspaceRole(Workspace workspace, WorkspaceRole role);
 
 	@Mapping(target = "id", source = "workspace.id")
 	WorkspaceResponse toWorkspace(Workspace workspace, UsageResponse linkedAccounts, long memberCount,

@@ -22,6 +22,7 @@ import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.web.reactive.server.WebTestClient;
 
 import app.dual.dual_license_server.billing.BillingPeriod;
 import app.dual.dual_license_server.billing.Payment;
@@ -58,8 +59,11 @@ class TestAccountResetTests extends BillingTestBase {
 
 	String onboard(String ownerEmail) {
 		Map<String, Object> body = Map.of("name", "Acme " + Ids.newId(), "ownerEmail", ownerEmail, "ownerName", "Owner Name",
-				"ownerUsesSeat", true, "planCode", "business-pro", "seats", 5);
-		return JsonPath.read(body(this.client.post().uri("/dev/businesses").bodyValue(body).exchange()), "$.businessId");
+				"ownerUsesSeat", true);
+		String id = JsonPath.read(body(this.client.post().uri("/dev/businesses").bodyValue(body).exchange()), "$.businessId");
+		// As if it had paid: every Business starts on the free plan.
+		this.businessService.applyPlan(this.mongo.findById(id, Business.class).block(), "business-pro", 5).block();
+		return id;
 	}
 
 	void invite(AppUser owner, String... emails) {
@@ -223,6 +227,27 @@ class TestAccountResetTests extends BillingTestBase {
 		}
 		this.client.post().uri(RESET).bodyValue(stepUp("000000")).exchange().expectStatus().isUnauthorized();
 		assertThat(this.mongo.findById(testUser.userId(), User.class).block()).isNotNull();
+	}
+
+	/** 30 sign-in codes an hour for a test address, users and staff alike; 5 for every other. */
+	@Test
+	void aTestAddressMayAskForMoreSignInCodes() {
+		assertSignInCodesPerHour(testEmail(), 30);
+		assertSignInCodesPerHour(randomEmail(), 5);
+	}
+
+	void assertSignInCodesPerHour(String email, int limit) {
+		for (int i = 0; i < limit; i++) {
+			startSignUp(email).expectStatus().isAccepted();
+			emailStart(email).expectStatus().isAccepted();
+		}
+		startSignUp(email).expectStatus().isEqualTo(429);
+		emailStart(email).expectStatus().isEqualTo(429);
+	}
+
+	WebTestClient.ResponseSpec startSignUp(String email) {
+		return this.client.post().uri("/v1/auth/email/start").header("X-Forwarded-For", randomIp())
+			.bodyValue(Map.of("email", email, "intent", "SIGN_UP")).exchange();
 	}
 
 }

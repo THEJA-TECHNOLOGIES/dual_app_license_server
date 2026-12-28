@@ -171,4 +171,34 @@ class BillingConsoleOnlyTests extends BusinessTestBase {
 		assertThat(memberOf(admin).usesSeat()).isTrue();
 	}
 
+	void seats(Session owner, int total, int used, int invited, int free) {
+		get("/v1/business", owner).expectStatus().isOk().expectBody()
+			.jsonPath("$.seats.total").isEqualTo(total)
+			.jsonPath("$.seats.used").isEqualTo(used)
+			.jsonPath("$.seats.invited").isEqualTo(invited)
+			.jsonPath("$.seats.free").isEqualTo(free);
+		get("/v1/business/stats", owner).expectStatus().isOk().expectBody()
+			.jsonPath("$.seats.bought").isEqualTo(total)
+			.jsonPath("$.seats.used").isEqualTo(used)
+			.jsonPath("$.seats.pendingInvites").isEqualTo(invited);
+	}
+
+	/** The seat the Owner gives up can be used for an invite, on the free plan (included seats) and a paid one (bought). */
+	@Test
+	void anOwnerWithoutASeatIsNotCounted() {
+		for (String plan : List.of("business-free", "business-plus")) {
+			Session owner = ownerOf(plan, 2);
+			invite(owner, List.of(randomEmail()), null).expectStatus().isOk();
+			seats(owner, 2, 1, 1, 0);
+			invite(owner, List.of(randomEmail()), null).expectStatus().isEqualTo(409);
+
+			// The Owner's app session ends with the seat; the console keeps working.
+			Session console = consoleSignIn(owner.email());
+			seat(console, owner.userId(), false).expectStatus().isNoContent();
+			seats(console, 2, 0, 1, 1);
+			invite(console, List.of(randomEmail()), null).expectStatus().isOk();
+			seats(console, 2, 0, 2, 0);
+		}
+	}
+
 }

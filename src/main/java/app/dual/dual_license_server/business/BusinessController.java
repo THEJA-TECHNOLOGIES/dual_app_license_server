@@ -40,6 +40,7 @@ import app.dual.dual_license_server.business.dto.response.InviteResultsResponse;
 import app.dual.dual_license_server.business.dto.response.MemberDetailResponse;
 import app.dual.dual_license_server.business.dto.response.MemberDeviceResponse;
 import app.dual.dual_license_server.business.dto.response.MembersResponse;
+import app.dual.dual_license_server.business.dto.response.PendingInviteResponse;
 import app.dual.dual_license_server.business.dto.response.PolicyResponse;
 import app.dual.dual_license_server.common.OpenApiConfig;
 import app.dual.dual_license_server.common.ProblemDoc;
@@ -312,6 +313,19 @@ public class BusinessController {
 	Mono<InviteResultsResponse> inviteMembers(@AuthenticationPrincipal CurrentPrincipal principal,
 			@Valid @RequestBody InviteMembersRequest body) {
 		return this.business.invite(principal.userId(), body);
+	}
+
+	@Operation(summary = "Resend an invite", description = "Owner or Admin (only the Owner for an invite with a Business role): emails a new link for 7 more days, keeping the Business role and workspace roles. The old link stops working. Audited `invite.send`.")
+	@ApiResponse(responseCode = "200", description = "The invite with its new expiry.")
+	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/invite-not-found`: not pending in this Business.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/email-is-personal` or `/problems/email-in-use` (the email got an account since), or `/problems/plan-limit-locked` (a workspace over the plan's limits).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@PostMapping("/invites/{id}/resend")
+	Mono<PendingInviteResponse> resendInvite(@AuthenticationPrincipal CurrentPrincipal principal,
+			@Parameter(description = "Invite id.") @PathVariable String id) {
+		return this.business.resendInvite(principal.userId(), id);
 	}
 
 	@Operation(summary = "Revoke an invite", description = "Owner or Admin: removes a pending invite, freeing its seat.")

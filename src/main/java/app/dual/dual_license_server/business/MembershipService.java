@@ -96,9 +96,17 @@ public class MembershipService {
 				}));
 	}
 
-	/** The name of the Business {@code email} could join now with its newest pending invite, or empty. */
-	public Mono<String> invitingBusiness(String email) {
-		return prepareJoin(email, null).map(join -> join.business().name())
+	/** The name given for {@code email} in its newest pending invite (Owner invites), or empty. */
+	public Mono<String> inviteeName(String email) {
+		return this.invites
+			.findByEmailHashAndUsedAtIsNullAndExpiresAtAfterOrderByCreatedAtDesc(Hashes.sha256(email), this.clock.instant())
+			.next()
+			.mapNotNull(BusinessInvite::inviteeName);
+	}
+
+	/** The newest pending invite {@code email} could join with now, or empty. */
+	public Mono<Join> joinable(String email) {
+		return prepareJoin(email, null)
 			// A suspended or deleted Business can't be joined, so there is nothing to offer.
 			.onErrorResume(ApiException.class, _ -> Mono.empty());
 	}
@@ -149,7 +157,7 @@ public class MembershipService {
 			.then();
 		return this.members.insert(member)
 			.then(roles)
-			.then(this.mongo.findAndModify(unused, new Update().set("usedAt", now), FindAndModifyOptions.options().returnNew(true),
+			.then(this.mongo.findAndModify(unused, new Update().set("usedAt", now).unset("inviteeName"), FindAndModifyOptions.options().returnNew(true),
 					BusinessInvite.class))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVITE_NOT_FOUND)))
 			.then(owner)

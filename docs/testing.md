@@ -21,13 +21,13 @@ These addresses never get email. Look in the server log instead:
 | `[INVITE] <email> <link>` | The invite link. The token is at the end |
 | `[TEST-MAIL] skipped <template> <email>` | The name of the email that would have been sent |
 
-`[INVITE]` and `[TEST-MAIL]` lines appear only when the server has a mail server set, as on the test server.
-On your machine there is none. Start with `LOGGING_LEVEL_APP_DUAL_DUAL_LICENSE_SERVER_NOTIFICATION=DEBUG` and the log
-shows the invite **token** instead. `[OTP]` lines work everywhere except production.
+`[TEST-MAIL]` lines appear only when the server has a mail server set, as on the test server.
+`[OTP]` and `[INVITE]` lines also work on your machine with the `local` profile. Console links there open
+`APP_MAIL_CONSOLE_URL`, so set it to your own console. Without it they point to the production console.
 
 To check how an email **looks**, use a real mailbox you own. Under `local` no email is sent, so do this on the test server.
 
-> On `local` and `test`, the log shows the code of **every** address, not only test ones.
+> On `local` and `test`, the log shows the code of **every** address, not only test ones. On `local`, every invite link too.
 > Treat the test server's log as private.
 
 ### Start again
@@ -105,7 +105,7 @@ Limits below are called N, because staff can change them. Read the real ones in 
 - [ ] Wrong code → 401 `invalid-code`. After too many → 429 `too-many-attempts`; a new code works.
 - [ ] Code older than 10 minutes → 401.
 - [ ] Ask for a second code → the first one stops working.
-- [ ] Ask for more than 5 codes in an hour → 429 `rate-limited` with a `Retry-After` header.
+- [ ] Ask for more than 5 codes in an hour → 429 `rate-limited` with a `Retry-After` header. `testda…` addresses may ask for 30 sign-in codes.
 - [ ] Google and Apple with no account → 404 with a `signUpToken`; finishing the sign-up works.
 - [ ] Google with the email of an existing account → signs in to that account.
 - [ ] Use an old refresh token again → 401 `token-reused`, and that device is signed out.
@@ -154,6 +154,10 @@ The end of a period is handled by a job at **minute 5 of every hour**. Allow up 
 - [ ] Invite → email or `[INVITE]` line; joining works and takes a seat.
 - [ ] Invite more people than free seats → 409 `not-enough-seats`, and nobody is invited.
 - [ ] Open an invite after 7 days → 410 `invite-expired`.
+- [ ] Resend a pending invite → a new link; the old one stops working; the roles stay.
+- [ ] Take the Owner's seat → `seats.used` goes down by one and `seats.free` up by one. Pending invites still hold seats.
+- [ ] Onboard a Business → no plan is asked and it is on the free plan; the Owner can pay for a plan in the console.
+- [ ] Owner signs up without a name → gets the name given at onboarding.
 - [ ] Billing member signs in to the app → 403 `console-only`.
 - [ ] Owner without a seat signs in to the app → 403 `no-seat`; after the seat is given it works.
 - [ ] App Lock can be turned on only when the plan has it (`planAllowsAppLock` in the policy).
@@ -338,8 +342,8 @@ Some errors carry more fields:
 | `device-limit` | `maxDevices`, `devices`, `pendingSignIn` |
 | `plan-limit` | `limit` |
 | `not-enough-seats` | `freeSeats`, `needed` (in Theja Admin: `inUse`, `requested`) |
-| `account-not-found` after Google or Apple | `signUpToken`, `email`, and `displayName` when known; `invite.businessName` for an invited email |
-| `account-not-found` from `/email/start` | an empty `invite` for an invited email |
+| `account-not-found` after Google or Apple | `signUpToken`, `email`, and `displayName` when known; `invite.businessName` for an invited email, with `invite.inviteeName` when the invite has a name |
+| `account-not-found` from `/email/start` | `invite.hasName` (true or false) for an invited email |
 | `already-subscribed` | `source` |
 | `member-suspended` | `reason`, when there is one |
 

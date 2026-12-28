@@ -122,11 +122,9 @@ public class SmtpEmailSender implements EmailSender {
 	}
 
 	@Override
-	public Mono<Void> sendOwnerInvite(String email, String ownerName, String businessName, String planCode, int seats, String token,
-			Instant expiresAt) {
+	public Mono<Void> sendOwnerInvite(String email, String ownerName, String businessName, String token, Instant expiresAt) {
 		return send(email, "Set up " + businessName + " on Dual App", "business-owner-invite",
-				Map.of("email", email, "ownerName", text(ownerName), "businessName", businessName, "planName", planName(planCode),
-						"seats", Integer.toString(seats), "billingCycle", "Monthly", "inviteUrl",
+				Map.of("email", email, "ownerName", text(ownerName), "businessName", businessName, "inviteUrl",
 						this.properties.consoleUrl() + "/invite/" + token, "expiresAt", format(expiresAt)));
 	}
 
