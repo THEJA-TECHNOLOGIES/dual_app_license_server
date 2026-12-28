@@ -9,13 +9,12 @@ import app.dual.dual_license_server.business.dto.response.BusinessLimitsResponse
 import app.dual.dual_license_server.business.dto.response.PolicyResponse;
 import app.dual.dual_license_server.business.dto.response.SeatsResponse;
 
-@Schema(description = "One Business for Theja Admin. The contact phone is masked.")
+@Schema(description = "One Business for Theja Admin.")
 public record AdminBusinessDetailResponse(String id, String name, @Schema(nullable = true) String legalName,
 		@Schema(nullable = true) String gstin, @Schema(nullable = true) String country,
 		@Schema(description = "ISO 3166-1 alpha-2, used for prices", example = "IN", nullable = true) String countryCode, @Schema(nullable = true) String address,
 		@Schema(nullable = true) String website, @Schema(nullable = true) String industry, @Schema(nullable = true) String teamSize,
-		@Schema(nullable = true) String billingEmail, @Schema(nullable = true) String contactName,
-		@Schema(example = "+91 ••••• ••118", nullable = true) String contactPhoneMasked, @Schema(nullable = true) String logoUrl,
+		@Schema(nullable = true) String logoUrl,
 		Owner owner, String planCode, SeatsResponse seats, Limits limits, PolicyResponse policy, Business.Status status,
 		@Schema(nullable = true) String suspendedReason, Counts counts, Instant createdAt, @Schema(nullable = true) Instant updatedAt,
 		@Schema(description = "When the Owner asked for deletion.", nullable = true) Instant deletionRequestedAt,

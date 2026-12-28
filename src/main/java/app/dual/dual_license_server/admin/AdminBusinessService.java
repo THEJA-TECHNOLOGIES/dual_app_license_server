@@ -23,6 +23,7 @@ import app.dual.dual_license_server.admin.dto.request.AdminComplimentaryRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminOnboardBusinessRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminPlanRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminResendOwnerInviteRequest;
+import app.dual.dual_license_server.admin.dto.request.AdminSeatRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminUpdateBusinessRequest;
 import app.dual.dual_license_server.admin.dto.response.AdminAuditPageResponse;
 import app.dual.dual_license_server.admin.dto.response.AdminBusinessDetailResponse;
@@ -131,11 +132,7 @@ public class AdminBusinessService {
 	 */
 	public Mono<AdminOnboardBusinessResponse> onboard(StaffPrincipal principal, AdminOnboardBusinessRequest request) {
 		return this.access.caller(principal, OPS)
-			.flatMap(caller -> {
-				int minimum = this.plans.isPaid(request.planCode()) ? this.plans.limits(request.planCode()).includedSeats() : 0;
-				return (request.seats() != null && request.seats() < minimum)
-						? Mono.error(StaffAccess.badField("seats", "must be at least " + minimum)) : Mono.just(caller);
-			})
+			.flatMap(caller -> this.business.requireOnboardingSeats(request.planCode(), request.seats()).thenReturn(caller))
 			.flatMap(caller -> ownerEmailFree(request.ownerEmail()).thenReturn(caller))
 			.flatMap(caller -> this.business.onboard(this.mapper.toOnboard(request))
 				.flatMap(created -> record(caller, "business.onboard", created.businessId(), request.name().trim(), request.reason(),
@@ -143,15 +140,14 @@ public class AdminBusinessService {
 					.thenReturn(new AdminOnboardBusinessResponse(created.businessId(), created.expiresAt()))));
 	}
 
-	/** {@code GET /admin/v1/businesses/{id}}: every role; the contact phone masked. */
+	/** {@code GET /admin/v1/businesses/{id}}: every role. */
 	public Mono<AdminBusinessDetailResponse> detail(StaffPrincipal principal, String id) {
 		return this.access.caller(principal, ALL).then(find(id)).flatMap(this::toDetail);
 	}
 
 	/**
 	 * {@code PATCH /admin/v1/businesses/{id}} (ops): company fields, null fields unchanged. Audited
-	 * {@code business.update} with the fields and, except billing email and contact phone, their
-	 * values before and after.
+	 * {@code business.update} with the fields and their values before and after.
 	 */
 	public Mono<AdminBusinessDetailResponse> update(StaffPrincipal principal, String id, AdminUpdateBusinessRequest request) {
 		return this.access.caller(principal, OPS)
@@ -349,6 +345,18 @@ public class AdminBusinessService {
 	}
 
 	/**
+	 * {@code PATCH /admin/v1/businesses/{id}/members/{userId}/seat} (ops): gives a member a Dual App
+	 * seat or takes it back, by the console's rules ({@link BusinessService#setSeat}). Audited
+	 * {@code member.seat-change} when it changed.
+	 */
+	public Mono<Void> changeSeat(StaffPrincipal principal, String id, String targetUserId, AdminSeatRequest request) {
+		return this.access.caller(principal, OPS)
+			.flatMap(caller -> liveBusiness(id).flatMap(b -> this.business.setSeat(b, targetUserId, request.usesSeat())
+				.flatMap(changed -> changed ? record(caller, "member.seat-change", b.id(), b.name(), request.reason(),
+						Map.of("userId", targetUserId, "usesSeat", request.usesSeat())) : Mono.empty())));
+	}
+
+	/**
 	 * {@code POST /admin/v1/businesses/{id}/resend-owner-invite} (ops): only before the Owner joins
 	 * (else 409 {@code /problems/owner-already-joined}). With {@code ownerEmail} (checked like
 	 * onboarding), or when no Owner invite is left, a new invite for that email replaces the pending
@@ -422,8 +430,7 @@ public class AdminBusinessService {
 				var counts = new AdminBusinessDetailResponse.Counts(t.getT2(), found.getT1().getT1().getT1().getT2(),
 						found.getT1().getT1().getT2(), found.getT1().getT2());
 				var limits = new AdminBusinessDetailResponse.Limits(this.businessMapper.toLimits(this.plans.limits(b.planCode())));
-				String phone = (b.contactPhoneEnc() == null) ? null : IdentifierMask.mask(this.cipher.decrypt(b.contactPhoneEnc()));
-				return this.mapper.toBusinessDetail(b, phone, owner, seats, limits, this.businessMapper.toPolicy(b.policyOrDefault()),
+				return this.mapper.toBusinessDetail(b, owner, seats, limits, this.businessMapper.policyOf(b, this.business.limits(b).appLock()),
 						counts, found.getT2().orElse(null));
 			});
 	}
@@ -451,7 +458,7 @@ public class AdminBusinessService {
 		return Query.query(Criteria.where("businessId").is(b.id()).and("workspaceId").ne(null).and("deletedAt").isNull());
 	}
 
-	/** Values of the changed fields fit for the audit log: billing email and contact phone are left out. */
+	/** Values of the changed fields for the audit log. */
 	private static Map<String, Object> visible(Business b, List<String> fields) {
 		Map<String, Object> all = new LinkedHashMap<>();
 		all.put("name", b.name());
@@ -463,7 +470,6 @@ public class AdminBusinessService {
 		all.put("website", b.website());
 		all.put("industry", b.industry());
 		all.put("teamSize", b.teamSize());
-		all.put("contactName", b.contactName());
 		Map<String, Object> shown = new LinkedHashMap<>();
 		for (String field : fields) {
 			if (all.containsKey(field)) {

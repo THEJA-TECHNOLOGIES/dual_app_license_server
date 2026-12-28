@@ -196,14 +196,14 @@ class BusinessBillingTests extends BusinessTestBase {
 	void theBillingPageShowsDetailsInvoicesAndTheUpdatePaymentLink() {
 		Session owner = ownerOf("business_free", 0);
 		Business b = business(owner);
-		this.businesses.save(b.withBillingEmail("accounts@acme.example").withGstin("29ABCDE1234F1Z5")).block();
+		this.businesses.save(b.withGstin("29ABCDE1234F1Z5")).block();
 		String id = checkout(owner, "business_plus", 5);
 		get(BILLING, owner).expectStatus().isOk().expectBody().jsonPath("$.updatePaymentUrl").isEmpty(); // nothing paid yet
 		String paymentId = "pay_" + Ids.newId();
 		BillingTestSupport.razorpay(this.client, "subscription.charged", id, until(inDays(30)),
 				BillingTestSupport.payment(paymentId, id, "captured", 99500));
 		get(BILLING, owner).expectStatus().isOk().expectBody()
-			.jsonPath("$.billingEmail").isEqualTo("accounts@acme.example")
+			.jsonPath("$.billingEmail").doesNotExist()
 			.jsonPath("$.gstin").isEqualTo("29ABCDE1234F1Z5")
 			.jsonPath("$.updatePaymentUrl").isEqualTo("https://rzp.test/s/" + id)
 			.jsonPath("$.payments[0].id").isNotEmpty()

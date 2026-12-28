@@ -180,7 +180,10 @@ public class AuthService {
 		return UserService.requireDisplayName((requested == null || requested.isBlank()) ? fromProvider : requested);
 	}
 
-	/** 404, writing no user; offers a sign-up token only if sign-up could succeed (verified email). */
+	/**
+	 * 404, writing no user; offers a sign-up token only if sign-up could succeed (verified email), and
+	 * then names the Business in {@code invite} when the email has a pending invite.
+	 */
 	private Mono<User> noAccount(SignInIdentity identity) {
 		ApiException notFound = new ApiException(ErrorCode.ACCOUNT_NOT_FOUND);
 		if (identity.verifiedEmail() == null) {
@@ -194,7 +197,10 @@ public class AuthService {
 		if (identity.name() != null && !identity.name().isBlank()) {
 			notFound.with("displayName", identity.name());
 		}
-		return this.signUpTokens.insert(token).then(Mono.error(notFound));
+		return this.signUpTokens.insert(token)
+			.then(this.memberships.invitingBusiness(identity.verifiedEmail()))
+			.doOnNext(name -> notFound.with("invite", Map.of("businessName", name)))
+			.then(Mono.error(notFound));
 	}
 
 	/** A disabled user is refused, unless they are a removed Business member re-invited (re-activated here). */

@@ -140,7 +140,8 @@ public class EmailCodeService {
      * sending fails the code is deleted and the answer is 503 {@code /problems/email-unavailable},
      * so a failure is never silent. Limits run first (5 per
      * hour per email, 100 per hour per IP, loose for carrier NAT), so refused requests count too.
-     * Then: {@code SIGN_IN} without a user is 404 {@code /problems/account-not-found},
+     * Then: {@code SIGN_IN} without a user is 404 {@code /problems/account-not-found} (with an empty
+     * {@code invite} when the email has a pending Business invite),
      * {@code SIGN_UP} with a user is 409 {@code /problems/account-exists}; neither stores or sends a code.
      */
     public Mono<Void> start(EmailStartRequest request, String clientIp) {
@@ -165,7 +166,11 @@ public class EmailCodeService {
         return limits.then(this.users.emailExists(normalized))
                 .flatMap(found -> {
                     if (intent == SignInIntent.SIGN_IN && !found) {
-                        return Mono.error(new ApiException(ErrorCode.ACCOUNT_NOT_FOUND));
+                        // The email isn't proven yet, so a pending invite is mentioned without the Business's name.
+                        ApiException notFound = new ApiException(ErrorCode.ACCOUNT_NOT_FOUND);
+                        return this.memberships.invitingBusiness(normalized)
+                                .doOnNext(_ -> notFound.with("invite", Map.of()))
+                                .then(Mono.error(notFound));
                     }
                     if (intent == SignInIntent.SIGN_UP && found) {
                         // A removed Business member who was invited again joins with the same account.

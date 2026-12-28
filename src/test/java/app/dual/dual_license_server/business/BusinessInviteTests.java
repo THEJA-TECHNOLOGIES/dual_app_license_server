@@ -1,11 +1,15 @@
 package app.dual.dual_license_server.business;
 
+import static app.dual.dual_license_server.auth.AuthTestSupport.appleToken;
+import static app.dual.dual_license_server.auth.AuthTestSupport.device;
 import static app.dual.dual_license_server.auth.AuthTestSupport.randomEmail;
+import static app.dual.dual_license_server.auth.AuthTestSupport.randomIp;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
@@ -125,6 +129,41 @@ class BusinessInviteTests extends BusinessTestBase {
 		invite(owner, List.of(email), "BILLING").expectStatus().isOk();
 		this.client.get().uri("/v1/business/invites/{t}", sender().lastInviteToken(email)).exchange().expectStatus().isOk()
 			.expectBody().jsonPath("$.businessRole").isEqualTo("BILLING").jsonPath("$.businessName").isNotEmpty();
+	}
+
+	@Test
+	void theWebsiteMayReadThePreview() {
+		Session owner = ownerOf("business-pro", 10);
+		String email = randomEmail();
+		invite(owner, List.of(email), null).expectStatus().isOk();
+		for (String origin : List.of("https://dualapp.theja.in", "https://test-dualapp.theja.in")) {
+			this.client.get().uri("/v1/business/invites/{t}", sender().lastInviteToken(email)).header("Origin", origin).exchange()
+				.expectStatus().isOk().expectHeader().valueEquals("Access-Control-Allow-Origin", origin);
+		}
+	}
+
+	@Test
+	void signingInWithAnInvitedEmailMentionsTheInvite() {
+		Session owner = ownerOf("business-pro", 10);
+		String email = randomEmail();
+		invite(owner, List.of(email), null).expectStatus().isOk();
+		String business = this.businesses.findById(this.members.findByUserId(owner.userId()).block().businessId()).block().name();
+		google(email, "SIGN_IN", "install-a", null).expectStatus().isNotFound().expectBody()
+			.jsonPath("$.type").isEqualTo("/problems/account-not-found")
+			.jsonPath("$.signUpToken").isNotEmpty()
+			.jsonPath("$.invite.businessName").isEqualTo(business);
+		this.client.post().uri("/v1/auth/oauth/apple").header("X-Forwarded-For", randomIp())
+			.bodyValue(Map.of("idToken", appleToken("a-" + email, email), "device", device("install-a"), "intent", "SIGN_IN"))
+			.exchange().expectStatus().isNotFound().expectBody().jsonPath("$.invite.businessName").isEqualTo(business);
+		// The email isn't proven here, so the Business isn't named.
+		start(email, "SIGN_IN", null).expectStatus().isNotFound().expectBody()
+			.jsonPath("$.type").isEqualTo("/problems/account-not-found")
+			.jsonPath("$.invite").isEqualTo(Map.of());
+
+		this.mongo.updateFirst(Query.query(Criteria.where("emailHash").is(Hashes.sha256(email))),
+				Update.update("expiresAt", Instant.now().minusSeconds(60)), BusinessInvite.class).block();
+		google(email, "SIGN_IN", "install-a", null).expectStatus().isNotFound().expectBody().jsonPath("$.invite").doesNotExist();
+		start(email, "SIGN_IN", null).expectStatus().isNotFound().expectBody().jsonPath("$.invite").doesNotExist();
 	}
 
 }

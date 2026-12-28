@@ -81,7 +81,9 @@ class EmailNotificationListener {
 
 	private final ReactiveMongoTemplate mongo;
 
-	/** Who a billing email goes to: the user, or the Business's billing email (else its Owner). */
+	private final BusinessService businesses;
+
+	/** Who a billing email goes to: the user, or the Business's Owner. */
 	private record Recipient(String email, String displayName, String manageUrl) {
 	}
 
@@ -166,7 +168,7 @@ class EmailNotificationListener {
 			.flatMap(sub -> recipient(sub).flatMap(to -> billingEmail(event, sub, to))));
 	}
 
-	/** The payer of a refund: as every billing email, the Business's billing email (else its Owner) or the user. */
+	/** The payer of a refund: as every billing email, the Business's Owner or the user. */
 	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
 	void onRefundProcessed(RefundProcessedEvent event) {
 		send("refund processed", this.mongo.findById(event.refundId(), Refund.class)
@@ -250,10 +252,8 @@ class EmailNotificationListener {
 		String manageUrl = this.mail.consoleUrl() + "/billing";
 		return this.mongo.findById(sub.ownerId(), Business.class)
 			.filter(b -> b.status() != Business.Status.DELETED)
-			.flatMap(b -> StringUtils.hasText(b.billingEmail()) ? Mono.just(new Recipient(b.billingEmail(), b.name(), manageUrl))
-					: this.users.findById(b.ownerUserId())
-						.filter(owner -> owner.email() != null)
-						.map(owner -> new Recipient(owner.email(), owner.displayName(), manageUrl)));
+			.flatMap(this.businesses::billingRecipient)
+			.map(owner -> new Recipient(owner.email(), owner.name(), manageUrl));
 	}
 
 	/** What one period costs: a Razorpay price, or no amount for the stores (they charge in their own prices). */

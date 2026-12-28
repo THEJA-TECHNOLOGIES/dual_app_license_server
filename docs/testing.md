@@ -155,6 +155,9 @@ The end of a period is handled by a job at **minute 5 of every hour**. Allow up 
 - [ ] Invite more people than free seats → 409 `not-enough-seats`, and nobody is invited.
 - [ ] Open an invite after 7 days → 410 `invite-expired`.
 - [ ] Billing member signs in to the app → 403 `console-only`.
+- [ ] Owner without a seat signs in to the app → 403 `no-seat`; after the seat is given it works.
+- [ ] App Lock can be turned on only when the plan has it (`planAllowsAppLock` in the policy).
+- [ ] Sign in with an invited email that has no account → 404 `account-not-found` with `invite`.
 - [ ] Member with no role and no managed workspace opens the console → 403 `not-business-admin`.
 - [ ] Admin tries to change the Owner or another Admin → refused.
 - [ ] Suspend → signed out everywhere, sign-in gives 403 `member-suspended`. Resume → works again.
@@ -284,6 +287,7 @@ The table comes from `common/exception/ErrorCode`. The text is what the server s
 | `/problems/device-wiped` | 403 | Your admin removed this device. Delete this Business's data on it. |
 | `/problems/device-removed` | 403 | This device was removed from your account. Its accounts were erased. |
 | `/problems/console-only` | 403 | Billing members use the Business console, not Dual App. |
+| `/problems/no-seat` | 403 | Your role doesn't include a Dual App seat. Ask your Owner to give you a seat. |
 | `/problems/workspace-not-found` | 404 | No such workspace in your Business. |
 | `/problems/workspace-name-taken` | 409 | Another workspace of your Business already has this name. |
 | `/problems/restore-window-passed` | 409 | A workspace can be restored only within 30 days of archiving it. |
@@ -334,7 +338,8 @@ Some errors carry more fields:
 | `device-limit` | `maxDevices`, `devices`, `pendingSignIn` |
 | `plan-limit` | `limit` |
 | `not-enough-seats` | `freeSeats`, `needed` (in Theja Admin: `inUse`, `requested`) |
-| `account-not-found` after Google or Apple | `signUpToken`, `email`, and `displayName` when known |
+| `account-not-found` after Google or Apple | `signUpToken`, `email`, and `displayName` when known; `invite.businessName` for an invited email |
+| `account-not-found` from `/email/start` | an empty `invite` for an invited email |
 | `already-subscribed` | `source` |
 | `member-suspended` | `reason`, when there is one |
 

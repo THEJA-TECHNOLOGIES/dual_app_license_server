@@ -17,6 +17,7 @@ import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.billing.PlanCatalog;
 import app.dual.dual_license_server.business.dto.response.BusinessSummaryResponse;
 import app.dual.dual_license_server.business.mapper.BusinessMapper;
 import app.dual.dual_license_server.common.Hashes;
@@ -57,16 +58,18 @@ public class MembershipService {
 
 	private final AuditService audit;
 
+	private final PlanCatalog plans;
+
 	private final Clock clock;
 
 	/** A pending invite and its Business, for a user about to join. */
 	public record Join(BusinessInvite invite, Business business) {
 	}
 
-	/** The caller's Business and role; both null for a Personal user. */
-	public record Access(String businessId, BusinessRole businessRole) {
+	/** The caller's Business, role and whether they may use Dual App; the first two null for a Personal user. */
+	public record Access(String businessId, BusinessRole businessRole, boolean usesSeat) {
 
-		static final Access PERSONAL = new Access(null, null);
+		static final Access PERSONAL = new Access(null, null, true);
 
 	}
 
@@ -91,6 +94,13 @@ public class MembershipService {
 					case SUSPENDED -> Mono.<Join>error(new ApiException(ErrorCode.BUSINESS_SUSPENDED));
 					default -> Mono.just(new Join(invite, business));
 				}));
+	}
+
+	/** The name of the Business {@code email} could join now with its newest pending invite, or empty. */
+	public Mono<String> invitingBusiness(String email) {
+		return prepareJoin(email, null).map(join -> join.business().name())
+			// A suspended or deleted Business can't be joined, so there is nothing to offer.
+			.onErrorResume(ApiException.class, _ -> Mono.empty());
 	}
 
 	/** The user as a member of the joining Business (not saved). */
@@ -124,7 +134,7 @@ public class MembershipService {
 				? this.mongo.updateFirst(Query.query(Criteria.where("_id").is(invite.businessId())),
 						new Update().set("ownerUserId", user.id()).set("updatedAt", now), Business.class).then()
 				: Mono.empty();
-		Mono<Void> roles = Flux.fromIterable((invite.workspaceRoles() == null) ? List.of() : invite.workspaceRoles())
+		Mono<Void> roles = Flux.fromIterable((invite.workspaceRoles() == null) ? List.<BusinessInvite.WorkspaceGrant>of() : invite.workspaceRoles())
 			.concatMap(grant -> this.workspaces.findById(grant.workspaceId())
 				.filter(w -> w.businessId().equals(invite.businessId()) && w.archivedAt() == null)
 				.flatMap(w -> this.workspaceMembers.insert(WorkspaceMember.builder()
@@ -197,7 +207,18 @@ public class MembershipService {
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.ACCOUNT_DISABLED)))
 			.flatMap(member -> this.businesses.findById(member.businessId())
 				.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.ACCOUNT_DISABLED)))
-				.flatMap(business -> refusal(business, member).then(Mono.just(new Access(business.id(), member.businessRole())))));
+				.flatMap(business -> refusal(business, member).then(Mono.just(new Access(business.id(), member.businessRole(), member.usesSeat())))));
+	}
+
+	/**
+	 * Dual App needs a seat: a Billing member is 403 {@code /problems/console-only}, any other member
+	 * without one 403 {@code /problems/no-seat}. Personal users always pass.
+	 */
+	public static Mono<Void> requireSeat(Access access) {
+		if (access.businessRole() == BusinessRole.BILLING) {
+			return Mono.error(new ApiException(ErrorCode.CONSOLE_ONLY));
+		}
+		return access.usesSeat() ? Mono.empty() : Mono.error(new ApiException(ErrorCode.NO_SEAT));
 	}
 
 	/**
@@ -244,7 +265,7 @@ public class MembershipService {
 		if (invite.businessRole() != null && CONSOLE_ROLES.contains(invite.businessRole())) {
 			return Mono.just(true);
 		}
-		return Flux.fromIterable((invite.workspaceRoles() == null) ? List.of() : invite.workspaceRoles())
+		return Flux.fromIterable((invite.workspaceRoles() == null) ? List.<BusinessInvite.WorkspaceGrant>of() : invite.workspaceRoles())
 			.filter(grant -> grant.role() == WorkspaceRole.MANAGER)
 			.concatMap(grant -> this.workspaces.findById(grant.workspaceId()))
 			.filter(w -> w.businessId().equals(invite.businessId()) && w.archivedAt() == null)
@@ -259,11 +280,11 @@ public class MembershipService {
 			.hasElements();
 	}
 
-	/** The member's Business policy (defaults filled in); empty for a Personal user. */
+	/** The member's Business policy as it applies now ({@link Business#effectivePolicy}); empty for a Personal user. */
 	public Mono<Business.Policy> policy(String userId) {
 		return this.members.findByUserId(userId)
 			.flatMap(member -> this.businesses.findById(member.businessId()))
-			.map(Business::policyOrDefault);
+			.map(business -> business.effectivePolicy(planAllowsAppLock(business)));
 	}
 
 	/** {@code /v1/me}'s {@code business}; empty for a Personal user. */
@@ -272,7 +293,12 @@ public class MembershipService {
 			return Mono.empty();
 		}
 		return this.members.findByUserId(user.id())
-			.flatMap(member -> this.businesses.findById(member.businessId()).map(business -> this.mapper.toSummary(business, member)));
+			.flatMap(member -> this.businesses.findById(member.businessId()).map(business -> this.mapper.toSummary(business, member, planAllowsAppLock(business))));
+	}
+
+	/** Whether the plan that applies to the Business has App Lock. */
+	private boolean planAllowsAppLock(Business business) {
+		return this.plans.limits(BusinessService.effectivePlanCode(business)).appLock();
 	}
 
 	private static Mono<Void> refusal(Business business, BusinessMember member) {

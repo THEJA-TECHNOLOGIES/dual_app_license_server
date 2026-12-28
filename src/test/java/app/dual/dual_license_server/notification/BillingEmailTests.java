@@ -28,6 +28,7 @@ import app.dual.dual_license_server.billing.Subscription.Source;
 import app.dual.dual_license_server.billing.event.BillingEmailEvent;
 import app.dual.dual_license_server.billing.event.BillingEmailEvent.Kind;
 import app.dual.dual_license_server.business.Business;
+import app.dual.dual_license_server.business.BusinessService;
 import app.dual.dual_license_server.common.PlanProperties;
 import app.dual.dual_license_server.linkedaccount.LinkedAccount;
 import app.dual.dual_license_server.notification.SmtpEmailSenderTests.CapturingMailSender;
@@ -45,11 +46,13 @@ class BillingEmailTests {
 
 	final UserService users = mock(UserService.class);
 
+	final BusinessService businesses = mock(BusinessService.class);
+
 	final PlanCatalog plans = new PlanCatalog(new PlanProperties(Map.of()), this.mongo, Clock.systemUTC());
 
 	final EmailNotificationListener listener = new EmailNotificationListener(
 			new SmtpEmailSender(this.mail, SmtpEmailSenderTests.PROPERTIES, "", Clock.systemUTC(), SmtpEmailSenderTests.TEST_ACCOUNTS), this.users, null, null, null, this.plans,
-			Clock.systemUTC(), SmtpEmailSenderTests.PROPERTIES, this.mongo);
+			Clock.systemUTC(), SmtpEmailSenderTests.PROPERTIES, this.mongo, this.businesses);
 
 	static Plan plan(String code, User.Edition edition, String name, boolean paid, int devices, int accounts, int perWorkspace) {
 		return new Plan(code, edition, name, new PlanProperties.Plan(devices, accounts, true, true, false, 0, perWorkspace, 0), paid, null,
@@ -74,7 +77,8 @@ class BillingEmailTests {
 		when(this.users.findById("o1")).thenReturn(Mono.just(User.builder().id("o1").email("a@example.com").displayName("Ann")
 			.status(User.Status.ACTIVE).build()));
 		when(this.mongo.findById("o1", Business.class)).thenReturn(Mono.just(Business.builder().id("o1").name("Acme")
-			.billingEmail("bills@example.com").status(Business.Status.ACTIVE).build()));
+			.ownerUserId("u1").status(Business.Status.ACTIVE).build()));
+		when(this.businesses.billingRecipient(any())).thenReturn(Mono.just(new BusinessService.BillingRecipient("owner@example.com", "Olive")));
 		when(this.mongo.findOne(any(Query.class), eq(PlanPrice.class))).thenReturn(
 				Mono.just(new PlanPrice("p1", sub.planCode(), "IN", sub.period(), "INR", 5000, "plan_1", true, END, "test")));
 		when(this.mongo.findById("pay1", Payment.class)).thenReturn(Mono.just(Payment.builder().id("pay1").amount(5000).currency("INR")
@@ -117,10 +121,10 @@ class BillingEmailTests {
 	void aFailedPaymentSaysWhatHappensNext() throws Exception {
 		assertThat(html(personal(), Kind.PAYMENT_FAILED, null, Instant.parse("2026-12-20T05:00:00Z"), false)).contains("20 Dec 2026");
 		assertThat(html(personal(), Kind.PAYMENT_FAILED, null, null, false)).contains("next few days");
-		// A Business pays per seat, and its billing email gets the mail.
+		// A Business pays per seat, and its Owner gets the mail.
 		Subscription business = subscription(OwnerType.BUSINESS, Source.RAZORPAY, "business_plus").build();
 		assertThat(html(business, Kind.PAYMENT_FAILED, null, null, true)).contains("is paused").contains("₹150.00");
-		assertThat(lastRecipient()).isEqualTo("bills@example.com");
+		assertThat(lastRecipient()).isEqualTo("owner@example.com");
 	}
 
 	@Test

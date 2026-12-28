@@ -138,7 +138,8 @@ public class BusinessService {
 
 	/**
 	 * Dev only ({@code POST /dev/businesses}): creates an ACTIVE Business and an OWNER invite. The
-	 * owner email must not have a user (409 {@code /problems/email-in-use}).
+	 * owner email must not have a user (409 {@code /problems/email-in-use}); seats as in
+	 * {@link #requireOnboardingSeats}.
 	 */
 	public Mono<OnboardBusinessResponse> onboard(OnboardBusinessRequest request) {
 		String ownerEmail = EmailCodeService.normalize(request.ownerEmail());
@@ -156,9 +157,6 @@ public class BusinessService {
 			.website(request.website())
 			.industry(request.industry())
 			.teamSize(request.teamSize())
-			.billingEmail(request.billingEmail())
-			.contactName(request.contactName())
-			.contactPhoneEnc(this.cipher.encrypt(request.contactPhone()))
 			.planCode(request.planCode())
 			.seats((request.seats() == null) ? 0 : request.seats())
 			.status(Business.Status.ACTIVE)
@@ -168,13 +166,25 @@ public class BusinessService {
 		String token = Hashes.randomToken();
 		BusinessInvite invite = newInvite(business.id(), ownerEmail, BusinessRole.OWNER,
 				!Boolean.FALSE.equals(request.ownerUsesSeat()), null, token, now);
-		return this.users.findByEmail(ownerEmail)
+		return requireOnboardingSeats(request.planCode(), request.seats()).then(this.users.findByEmail(ownerEmail))
 			.flatMap(_ -> Mono.<OnboardBusinessResponse>error(new ApiException(ErrorCode.EMAIL_IN_USE)))
 			.switchIfEmpty(Mono.defer(() -> this.transactional
 				.transactional(this.businesses.insert(business).then(this.invites.insert(invite)))
 				.doOnNext(_ -> this.events.publishEvent(new BusinessOwnerInvitedEvent(ownerEmail, request.ownerName(),
 						business.name(), token, invite.expiresAt(), business.planCode(), business.seats())))
 				.map(_ -> new OnboardBusinessResponse(business.id(), token, invite.expiresAt()))));
+	}
+
+	/** 400 on {@code seats} when a paid plan is onboarded without seats or with fewer than its included seats (its minimum). */
+	public Mono<Void> requireOnboardingSeats(String planCode, Integer seats) {
+		if (!this.plans.isPaid(planCode)) {
+			return Mono.empty();
+		}
+		int minimum = this.plans.limits(planCode).includedSeats();
+		if (seats == null) {
+			return Mono.error(badField("seats", "is required for a paid plan"));
+		}
+		return (seats < minimum) ? Mono.error(badField("seats", "must be at least " + minimum)) : Mono.empty();
 	}
 
 	/** {@code GET /v1/business}: any member. */
@@ -279,15 +289,6 @@ public class BusinessService {
 		if (request.teamSize() != null) {
 			b = b.withTeamSize(request.teamSize());
 		}
-		if (request.billingEmail() != null) {
-			b = b.withBillingEmail(request.billingEmail());
-		}
-		if (request.contactName() != null) {
-			b = b.withContactName(request.contactName());
-		}
-		if (request.contactPhone() != null) {
-			b = b.withContactPhoneEnc(this.cipher.encrypt(request.contactPhone()));
-		}
 		return b;
 	}
 
@@ -297,8 +298,7 @@ public class BusinessService {
 		Object[][] given = { { "name", request.name() }, { "legalName", request.legalName() }, { "gstin", request.gstin() },
 				{ "country", (request.countryCode() != null) ? request.countryCode() : request.country() },
 				{ "countryCode", request.countryCode() }, { "address", request.address() }, { "website", request.website() },
-				{ "industry", request.industry() }, { "teamSize", request.teamSize() }, { "billingEmail", request.billingEmail() },
-				{ "contactName", request.contactName() }, { "contactPhone", request.contactPhone() } };
+				{ "industry", request.industry() }, { "teamSize", request.teamSize() } };
 		for (Object[] field : given) {
 			if (field[1] != null) {
 				fields.add((String) field[0]);
@@ -366,13 +366,14 @@ public class BusinessService {
 	/** {@code GET /v1/business/policy}: Owner or Admin. */
 	public Mono<PolicyResponse> policy(String userId) {
 		return caller(userId, BusinessRole.OWNER, BusinessRole.ADMIN)
-			.map(caller -> this.mapper.toPolicy(caller.business().policyOrDefault()));
+			.map(caller -> this.mapper.policyOf(caller.business(), limits(caller.business()).appLock()));
 	}
 
 	/**
 	 * {@code PUT /v1/business/policy}: Owner or Admin. {@code maxDevicesPerMember} must be 1 or
-	 * more and within the plan's device limit (any number on unlimited plans). Nothing existing
-	 * changes: narrower rules only block new linked accounts and devices.
+	 * more and within the plan's device limit (any number on unlimited plans); {@code requireLock}
+	 * needs a plan with App Lock (else 400), and without one the stored value is kept. Nothing
+	 * existing changes: narrower rules only block new linked accounts and devices.
 	 */
 	public Mono<PolicyResponse> updatePolicy(String userId, PolicyRequest request) {
 		return caller(userId, BusinessRole.OWNER, BusinessRole.ADMIN).flatMap(caller -> {
@@ -383,14 +384,20 @@ public class BusinessService {
 				return Mono.error(badField("maxDevicesPerMember",
 						(planMax == PlanProperties.UNLIMITED) ? "must be 1 or more" : "must be between 1 and " + planMax));
 			}
-			Business.Policy policy = new Business.Policy(request.requireLock(), request.allowedTypes(), max);
+			boolean planAppLock = limits(b).appLock();
+			if (request.requireLock() && !planAppLock) {
+				return Mono.error(badField("requireLock", "Your plan doesn't include App Lock"));
+			}
+			// Without App Lock the console can only send false, so the stored choice is kept for when the plan has it again.
+			boolean lock = planAppLock ? request.requireLock() : b.policyOrDefault().requireLock();
+			Business.Policy policy = new Business.Policy(lock, request.allowedTypes(), max);
 			Map<String, Object> details = new LinkedHashMap<>();
-			details.put("requireLock", policy.requireLock());
+			details.put("requireLock", request.requireLock());
 			details.put("allowedTypes", policy.allowedTypes().stream().map(Enum::name).sorted().toList());
 			details.put("maxDevicesPerMember", (max == null) ? "plan" : max);
 			return this.businesses.save(b.withPolicy(policy).withUpdatedAt(this.clock.instant()))
 				.flatMap(saved -> audit(caller, "policy.update", "POLICY", saved.id(), saved.name(), details, null)
-					.thenReturn(this.mapper.toPolicy(saved.policyOrDefault())));
+					.thenReturn(this.mapper.policyOf(saved, planAppLock)));
 		});
 	}
 
@@ -581,11 +588,45 @@ public class BusinessService {
 					.then(this.devices.revokeAppDevices(target.userId()))
 					.then(audited);
 			}
-			if (target.businessRole() == BusinessRole.BILLING && role != BusinessRole.BILLING) {
+			boolean leavesBilling = target.businessRole() == BusinessRole.BILLING && role != BusinessRole.BILLING;
+			// A plain member always has a seat, so an Admin without one needs it too.
+			if (leavesBilling || (role == null && !target.usesSeat())) {
 				return needSeat(caller.business()).then(this.members.save(changed.withUsesSeat(true))).then(audited);
 			}
 			return this.members.save(changed).then(audited);
 		});
+	}
+
+	/** {@code PATCH /v1/business/members/{userId}/seat}: Owner only, themself included; see {@link #setSeat}. */
+	public Mono<Void> changeSeat(String userId, String targetUserId, boolean usesSeat) {
+		return caller(userId, BusinessRole.OWNER).flatMap(caller -> setSeat(caller.business(), targetUserId, usesSeat)
+			.flatMap(changed -> changed
+					? auditMember(caller, "member.seat-change", targetUserId, Map.of("usesSeat", usesSeat), null) : Mono.empty()));
+	}
+
+	/**
+	 * Gives a member a Dual App seat (409 {@code /problems/not-enough-seats} when none is free) or
+	 * takes it back, which signs out their app devices. Only the Owner and Admins can be without one:
+	 * 400 on {@code usesSeat} for taking a plain member's or giving a Billing member's. False when
+	 * nothing changed. Not audited (the caller audits). Also used by Theja Admin.
+	 */
+	public Mono<Boolean> setSeat(Business business, String targetUserId, boolean usesSeat) {
+		return this.members.findByBusinessIdAndUserId(business.id(), targetUserId)
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.MEMBER_NOT_FOUND)))
+			.flatMap(target -> {
+				if (usesSeat && target.businessRole() == BusinessRole.BILLING) {
+					return Mono.error(badField("usesSeat", "a Billing member can't have a seat"));
+				}
+				if (!usesSeat && target.businessRole() == null) {
+					return Mono.error(badField("usesSeat", "only the Owner and Admins can be without a seat"));
+				}
+				if (target.usesSeat() == usesSeat) {
+					return Mono.just(false);
+				}
+				Mono<BusinessMember> save = this.members.save(target.withUsesSeat(usesSeat).withAccessChangedAt(this.clock.instant()));
+				return (usesSeat ? needSeat(business).then(save).then() : save.then(this.devices.revokeAppDevices(targetUserId)))
+					.thenReturn(true);
+			});
 	}
 
 	/** Suspends a member: keeps the seat and roles, revokes all their devices. */
@@ -664,8 +705,8 @@ public class BusinessService {
 	 * invites first (so no one joins meanwhile); then each member, devices wiped and revoked before
 	 * the usual removal (a failure there leaves the membership, so a retry finds it again); then the
 	 * workspaces' linked accounts as tombstones, their device rows, workspace roles and workspaces;
-	 * and last the Business as a DELETED tombstone (invoice and tax fields kept; contact phone, logo
-	 * and policy cleared). Not one transaction: after a failure part-way the Business is not DELETED
+	 * and last the Business as a DELETED tombstone (invoice and tax fields kept; logo and policy
+	 * cleared). Not one transaction: after a failure part-way the Business is not DELETED
 	 * yet and a second call finishes the job. Not audited (the caller audits).
 	 */
 	public Mono<Business> deleteBusiness(Business business) {
@@ -685,10 +726,32 @@ public class BusinessService {
 					.then(this.businesses.save(business.withStatus(Business.Status.DELETED)
 						.withDeletedAt(now)
 						.withUpdatedAt(now)
-						.withContactPhoneEnc(null)
 						.withLogoUrl(null)
 						.withPolicy(null)));
 			}));
+	}
+
+	/** Who gets a Business's billing emails, and the name to greet. */
+	public record BillingRecipient(String email, String name) {
+	}
+
+	/**
+	 * The Owner, who gets every email about the Business: their current email and name; before they
+	 * join, the latest unused Owner invite's email (greeted by the Business name). Empty, with a
+	 * warning, when there is neither.
+	 */
+	public Mono<BillingRecipient> billingRecipient(Business business) {
+		Mono<BillingRecipient> owner = (business.ownerUserId() == null) ? Mono.empty()
+				: this.users.findById(business.ownerUserId())
+					.filter(user -> user.email() != null)
+					.map(user -> new BillingRecipient(user.email(), user.displayName()));
+		Query invite = Query.query(Criteria.where("businessId").is(business.id()).and("businessRole").is(BusinessRole.OWNER)
+			.and("usedAt").isNull()).with(Sort.by(Sort.Direction.DESC, "createdAt"));
+		return owner
+			.switchIfEmpty(Mono.defer(() -> this.mongo.findOne(invite, BusinessInvite.class)
+				.map(found -> new BillingRecipient(this.cipher.decrypt(found.emailEnc()), business.name()))))
+			.switchIfEmpty(Mono.fromRunnable(() -> log.warn("Business {} has no Owner or Owner invite: billing email skipped",
+					business.id())));
 	}
 
 	private static Query ofBusiness(String businessId) {
@@ -720,8 +783,8 @@ public class BusinessService {
 					return Mono.error(new ApiException(ErrorCode.INVALID_TRANSFER_TARGET));
 				}
 				Instant now = this.clock.instant();
-				// A Billing member becoming Owner starts using Dual App, so takes a seat.
-				Mono<Void> seat = (target.businessRole() == BusinessRole.BILLING) ? needSeat(business) : Mono.empty();
+				// A member without a seat (Billing, or an Admin) becoming Owner takes one.
+				Mono<Void> seat = !target.usesSeat() ? needSeat(business) : Mono.empty();
 				Mono<Void> demote = (business.ownerUserId() == null) ? Mono.empty()
 						: this.members.findByBusinessIdAndUserId(business.id(), business.ownerUserId())
 							.flatMap(owner -> this.members.save(owner.withBusinessRole(BusinessRole.ADMIN).withAccessChangedAt(now)))
@@ -855,7 +918,7 @@ public class BusinessService {
 
 	private Mono<BusinessResponse> toResponse(Business business, BusinessRole myRole) {
 		return seats(business, this.clock.instant())
-			.map(seats -> this.mapper.toResponse(business, limits(business), seats, myRole, this.cipher));
+			.map(seats -> this.mapper.toResponse(business, limits(business), seats, myRole));
 	}
 
 	/** The ISO code prices use: the stored one, else (older documents) the one its country text names; null when unknown. */

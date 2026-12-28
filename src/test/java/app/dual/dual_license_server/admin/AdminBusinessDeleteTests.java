@@ -61,7 +61,6 @@ class AdminBusinessDeleteTests extends AdminTestBase {
 		this.mongo.insert(new LinkedAccountDevice(Ids.newId(), accountId, workspaceId, business.id(), member.userId(),
 				member.deviceId(), Instant.now())).block();
 		this.mongo.save(this.mongo.findById(business.id(), Business.class).block()
-			.withContactPhoneEnc(this.cipher.encrypt("+919876543210"))
 			.withLogoUrl("https://cdn.example.com/acme.png")
 			.withPolicy(new Business.Policy(true, null, 2))).block();
 		return new Seeded(business.id(), business.name(), owner, member, workspaceId, accountId);
@@ -90,7 +89,6 @@ class AdminBusinessDeleteTests extends AdminTestBase {
 		assertThat(stored.deletedAt()).isNotNull();
 		assertThat(stored.name()).isEqualTo(b.name());
 		assertThat(stored.planCode()).isEqualTo("business-pro");
-		assertThat(stored.contactPhoneEnc()).isNull();
 		assertThat(stored.logoUrl()).isNull();
 		assertThat(stored.policy()).isNull();
 		assertThat(count(BusinessMember.class, b.businessId())).isZero();

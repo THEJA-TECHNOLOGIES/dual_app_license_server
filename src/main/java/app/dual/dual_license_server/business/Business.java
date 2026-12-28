@@ -22,8 +22,7 @@ import app.dual.dual_license_server.linkedaccount.LinkedAccount;
 @Builder
 @Document("businesses")
 public record Business(@Id String id, String name, String legalName, String gstin, String country, String countryCode, String address,
-		String website, String industry, String teamSize, String billingEmail, String contactName,
-		String contactPhoneEnc, String logoUrl, String ownerUserId, String planCode, int seats,
+		String website, String industry, String teamSize, String logoUrl, String ownerUserId, String planCode, int seats,
 		Status status, String suspendedReason, Instant createdAt, Instant updatedAt,
 		Policy policy, Instant deletionRequestedAt, String deletionRequestReason, Instant deletedAt) {
 
@@ -44,6 +43,12 @@ public record Business(@Id String id, String name, String legalName, String gsti
 	public Policy policyOrDefault() {
 		Policy p = (this.policy != null) ? this.policy : new Policy(false, null, null);
 		return (p.allowedTypes() != null) ? p : new Policy(p.requireLock(), EnumSet.allOf(LinkedAccount.Type.class), p.maxDevicesPerMember());
+	}
+
+	/** The policy members get: the lock is required only while the plan has App Lock (the stored value stays). */
+	public Policy effectivePolicy(boolean planAllowsAppLock) {
+		Policy p = policyOrDefault();
+		return new Policy(p.requireLock() && planAllowsAppLock, p.allowedTypes(), p.maxDevicesPerMember());
 	}
 
 }

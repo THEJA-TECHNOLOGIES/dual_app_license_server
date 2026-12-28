@@ -7,19 +7,34 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import com.nimbusds.jwt.JWTClaimsSet;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 
 import app.dual.dual_license_server.common.Hashes;
+import app.dual.dual_license_server.common.Ids;
+import app.dual.dual_license_server.user.Identity;
+import app.dual.dual_license_server.user.SignInIdentity;
 import app.dual.dual_license_server.user.User;
+import app.dual.dual_license_server.user.UserService;
 
 /** Dev onboarding and joining a Business at sign-up. */
 class BusinessJoinTests extends BusinessTestBase {
+
+	static final Map<String, Object> OLD_CONTACT_FIELDS = Map.of("billingEmail", "not an email", "contactName", "Asha Rao",
+			"contactPhone", "+919876543210");
+
+	@Autowired
+	UserService userService;
+
+	@Autowired
+	BusinessService businessService;
 
 	@Test
 	void onboardingCreatesTheBusinessAndAnOwnerInvite() {
@@ -27,11 +42,56 @@ class BusinessJoinTests extends BusinessTestBase {
 		Business business = this.businesses.findById(b.businessId()).block();
 		assertThat(business.status()).isEqualTo(Business.Status.ACTIVE);
 		assertThat(business.planCode()).isEqualTo("business-plus");
-		assertThat(business.contactPhoneEnc()).startsWith("v1:");
 		BusinessInvite invite = this.invites.findByTokenHash(Hashes.sha256(b.inviteToken())).block();
 		assertThat(invite.businessRole()).isEqualTo(BusinessRole.OWNER);
 		assertThat(invite.businessId()).isEqualTo(b.businessId());
 		assertThat(sender().lastInviteToken(b.ownerEmail())).isEqualTo(b.inviteToken());
+	}
+
+	@Test
+	void theOldContactFieldsAreIgnored() {
+		Map<String, Object> body = new HashMap<>(Map.of("name", "Acme", "ownerEmail", randomEmail(), "ownerName", "O",
+				"planCode", "business-free"));
+		body.putAll(OLD_CONTACT_FIELDS);
+		this.client.post().uri("/dev/businesses").bodyValue(body).exchange().expectStatus().isCreated();
+		Session owner = ownerOf("business-free", 0);
+		Map<String, Object> change = new HashMap<>(OLD_CONTACT_FIELDS);
+		change.put("industry", "Retail");
+		this.client.patch().uri("/v1/business").headers(h -> h.setBearerAuth(owner.access())).bodyValue(change).exchange()
+			.expectStatus().isOk().expectBody()
+			.jsonPath("$.industry").isEqualTo("Retail")
+			.jsonPath("$.billingEmail").doesNotExist()
+			.jsonPath("$.contactName").doesNotExist()
+			.jsonPath("$.contactPhone").doesNotExist();
+	}
+
+	@Test
+	void aStoredBusinessWithTheOldContactFieldsStillLoadsAndLosesThemWhenSaved() {
+		String id = onboard("business-free", 0, true).businessId();
+		Query byId = Query.query(Criteria.where("_id").is(id));
+		this.mongo.updateFirst(byId, new Update().set("billingEmail", "old@acme.example").set("contactName", "Asha Rao")
+			.set("contactPhoneEnc", "v1:old"), "businesses").block();
+		this.businesses.save(this.businesses.findById(id).block()).block();
+		assertThat(this.mongo.findOne(byId, org.bson.Document.class, "businesses").block())
+			.doesNotContainKeys("billingEmail", "contactName", "contactPhoneEnc");
+	}
+
+	@Test
+	void billingEmailsGoToTheInvitedOwnerThenTheOwnersCurrentEmail() {
+		Onboarded b = onboard("business-free", 0, true);
+		Business business = this.businesses.findById(b.businessId()).block();
+		assertThat(this.businessService.billingRecipient(business).block())
+			.isEqualTo(new BusinessService.BillingRecipient(b.ownerEmail(), business.name()));
+
+		Session owner = googleSignUp(b.ownerEmail());
+		User user = this.users.findById(owner.userId()).block();
+		String changed = randomEmail();
+		this.users.save(user.withEmail(changed)).block();
+		assertThat(this.businessService.billingRecipient(this.businesses.findById(b.businessId()).block()).block())
+			.isEqualTo(new BusinessService.BillingRecipient(changed, user.displayName()));
+
+		// Neither an Owner nor an invite: nobody to email.
+		assertThat(this.businessService.billingRecipient(business.withId(Ids.newId())).blockOptional()).isEmpty();
 	}
 
 	@Test
@@ -85,7 +145,7 @@ class BusinessJoinTests extends BusinessTestBase {
 	@Test
 	void ownerWhoDoesNotUseDualAppTakesNoSeat() {
 		Onboarded b = onboard("business-free", 0, false);
-		Session owner = googleSignUp(b.ownerEmail());
+		Session owner = consoleSignUp(b.ownerEmail());
 		assertThat(this.members.findByUserId(owner.userId()).block().usesSeat()).isFalse();
 		get("/v1/business", owner).expectStatus().isOk().expectBody()
 			.jsonPath("$.seats.total").isEqualTo(2)
@@ -123,6 +183,44 @@ class BusinessJoinTests extends BusinessTestBase {
 	void unknownInviteTokenIs404() {
 		this.client.get().uri("/v1/business/invites/{t}", "nope").exchange().expectStatus().isNotFound()
 			.expectBody().jsonPath("$.type").isEqualTo("/problems/invite-not-found");
+	}
+
+	/** A brand-new user joining writes the join to the audit log in the same transaction, whoever joins and from wherever. */
+	@Test
+	void everyFirstJoinIsAudited() {
+		Onboarded app = onboard("business-pro", 10, true);
+		Session owner = googleSignUp(app.ownerEmail());
+		assertJoinAudited(owner.userId(), "OWNER", "Google Name");
+		Onboarded console = onboard("business-pro", 10, true);
+		assertJoinAudited(consoleSignUp(console.ownerEmail()).userId(), "OWNER", "Console Name");
+		assertJoinAudited(member(owner, null).userId(), "MEMBER", "Google Name");
+		assertJoinAudited(billing(owner).userId(), "BILLING", "Console Name");
+
+		// Sign-up always asks for a name; a user without one must still be able to join.
+		String email = randomEmail();
+		invite(owner, List.of(email), null).expectStatus().isOk();
+		User nameless = this.userService.create(new SignInIdentity(Identity.Provider.EMAIL, email, email, true, null), null,
+				sender().lastInviteToken(email)).block();
+		assertJoinAudited(nameless.id(), "MEMBER", null);
+	}
+
+	void assertJoinAudited(String userId, String role, String name) {
+		assertThat(this.mongo.find(Query.query(Criteria.where("actorUserId").is(userId).and("action").is("member.join")), AuditEvent.class)
+			.collectList().block()).singleElement().satisfies(event -> {
+				assertThat(event.targetLabel()).isEqualTo(name);
+				assertThat(event.actorName()).isEqualTo(name);
+				assertThat(event.details()).containsEntry("businessRole", role);
+			});
+	}
+
+	@Test
+	void onboardingAPaidPlanNeedsItsSeats() {
+		Map<String, Object> body = new HashMap<>(Map.of("name", "Acme", "ownerEmail", randomEmail(), "ownerName", "O",
+				"planCode", "business-plus"));
+		this.client.post().uri("/dev/businesses").bodyValue(body).exchange().expectStatus().isBadRequest()
+			.expectBody().jsonPath("$.errors[0].field").isEqualTo("seats");
+		body.put("planCode", "business-free");
+		this.client.post().uri("/dev/businesses").bodyValue(body).exchange().expectStatus().isCreated();
 	}
 
 }

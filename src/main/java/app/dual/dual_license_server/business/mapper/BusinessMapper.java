@@ -43,14 +43,14 @@ public interface BusinessMapper {
 	@Mapping(target = "name", source = "business.name")
 	@Mapping(target = "role", source = "member.businessRole")
 	@Mapping(target = "status", source = "business.status")
-	@Mapping(target = "policy", source = "business", qualifiedByName = "policy")
-	BusinessSummaryResponse toSummary(Business business, BusinessMember member);
+	@Mapping(target = "policy", expression = "java(policyOf(business, planAllowsAppLock))")
+	BusinessSummaryResponse toSummary(Business business, BusinessMember member, boolean planAllowsAppLock);
 
-	PolicyResponse toPolicy(Business.Policy policy);
+	PolicyResponse toPolicy(Business.Policy policy, boolean planAllowsAppLock);
 
-	@Named("policy")
-	default PolicyResponse policyOf(Business business) {
-		return toPolicy(business.policyOrDefault());
+	/** The policy that applies now ({@link Business#effectivePolicy}). */
+	default PolicyResponse policyOf(Business business, boolean planAllowsAppLock) {
+		return toPolicy(business.effectivePolicy(planAllowsAppLock), planAllowsAppLock);
 	}
 
 	@Mapping(target = "devices", source = "maxDevices")
@@ -58,12 +58,10 @@ public interface BusinessMapper {
 	@Mapping(target = "linkedAccountsPerWorkspace", source = "maxLinkedAccountsPerWorkspace")
 	BusinessLimitsResponse toLimits(Plan plan);
 
-	@Mapping(target = "contactPhone", source = "business.contactPhoneEnc", qualifiedByName = "decrypt")
 	@Mapping(target = "countryCode", source = "business", qualifiedByName = "countryCode")
 	@Mapping(target = "seats", source = "seats")
 	@Mapping(target = "status", source = "business.status")
-	BusinessResponse toResponse(Business business, BusinessLimitsResponse limits, SeatsResponse seats, BusinessRole myRole,
-			@Context DataCipher cipher);
+	BusinessResponse toResponse(Business business, BusinessLimitsResponse limits, SeatsResponse seats, BusinessRole myRole);
 
 	@Mapping(target = "userId", source = "member.userId")
 	@Mapping(target = "name", source = "user.displayName")

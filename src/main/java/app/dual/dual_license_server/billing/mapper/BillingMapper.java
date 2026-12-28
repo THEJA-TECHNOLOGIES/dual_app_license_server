@@ -35,7 +35,6 @@ public interface BillingMapper {
 	@Mapping(target = "status", source = "subscription.status")
 	@Mapping(target = "currentPeriodEnd", source = "subscription.currentPeriodEnd")
 	@Mapping(target = "cancelAtPeriodEnd", source = "subscription.cancelAtPeriodEnd")
-	@Mapping(target = "billingEmail", source = "business.billingEmail")
 	@Mapping(target = "gstin", source = "business.gstin")
 	@Mapping(target = "scheduledSeats", source = "subscription.scheduledSeats")
 	@Mapping(target = "scheduledAt", source = "subscription.scheduledAt")

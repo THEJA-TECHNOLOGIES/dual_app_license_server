@@ -33,6 +33,7 @@ import app.dual.dual_license_server.admin.dto.request.AdminDeleteBusinessRequest
 import app.dual.dual_license_server.admin.dto.request.AdminReasonRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminResendOwnerInviteRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminTransferOwnerRequest;
+import app.dual.dual_license_server.admin.dto.request.AdminSeatRequest;
 import app.dual.dual_license_server.admin.dto.request.AdminUpdateBusinessRequest;
 import app.dual.dual_license_server.admin.dto.response.AdminAuditPageResponse;
 import app.dual.dual_license_server.admin.dto.response.AdminBusinessDetailResponse;
@@ -70,7 +71,7 @@ public class AdminBusinessController {
 		return this.businesses.list(principal, q, plan, status, deletionRequested, page, size);
 	}
 
-	@Operation(summary = "Onboard a Business (Theja Admin)", description = "Creates an ACTIVE Business and emails its Owner an invite (7 days). The invite link is never returned. For a paid plan, `seats` (when given) at least the plan's minimum (`includedSeats`), else 400. OWNER, SUPPORT. Audited `business.onboard`.")
+	@Operation(summary = "Onboard a Business (Theja Admin)", description = "Creates an ACTIVE Business and emails its Owner an invite (7 days). The invite link is never returned. For a paid plan, `seats` is required and at least the plan's minimum (`includedSeats`), else 400. OWNER, SUPPORT. Audited `business.onboard`.")
 	@ApiResponse(responseCode = "201", description = "The Business id and when the invite expires.")
 	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
@@ -84,7 +85,7 @@ public class AdminBusinessController {
 		return this.businesses.onboard(principal, body);
 	}
 
-	@Operation(summary = "Get a Business (Theja Admin)", description = "Profile (contact phone masked), Owner or pending Owner invite, plan, seats, plan limits, policy, status and counts. Every role.")
+	@Operation(summary = "Get a Business (Theja Admin)", description = "Profile, Owner or pending Owner invite, plan, seats, plan limits, policy, status and counts. Every role.")
 	@ApiResponse(responseCode = "200", description = "The Business.")
 	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: every role).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
@@ -95,7 +96,7 @@ public class AdminBusinessController {
 		return this.businesses.detail(principal, id);
 	}
 
-	@Operation(summary = "Update a Business profile (Theja Admin)", description = "Company fields; null fields stay as they are. OWNER, SUPPORT. Audited `business.update` with before and after (not billing email or phone).")
+	@Operation(summary = "Update a Business profile (Theja Admin)", description = "Company fields; null fields stay as they are. OWNER, SUPPORT. Audited `business.update` with before and after.")
 	@ApiResponse(responseCode = "200", description = "The Business.")
 	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
@@ -210,6 +211,21 @@ public class AdminBusinessController {
 	Mono<AdminBusinessDetailResponse> transferAdminBusinessOwner(@AuthenticationPrincipal StaffPrincipal principal, @PathVariable String id,
 			@Valid @RequestBody AdminTransferOwnerRequest body) {
 		return this.businesses.transferOwner(principal, id, body.userId(), body.reason());
+	}
+
+	@Operation(summary = "Give or take a member's seat (Theja Admin)", description = "By the console's rules: giving needs a free seat; taking (Owner and Admins only) signs out their Dual App devices. OWNER, SUPPORT. Audited `member.seat-change`.")
+	@ApiResponse(responseCode = "204", description = "Changed, or already so.", content = @Content)
+	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "Missing or invalid admin access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/admin-role-required` (allowed: OWNER, SUPPORT).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/business-not-found` or `/problems/member-not-found`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/not-enough-seats`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@PatchMapping("/{id}/members/{userId}/seat")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	Mono<Void> changeAdminBusinessMemberSeat(@AuthenticationPrincipal StaffPrincipal principal, @PathVariable String id,
+			@PathVariable String userId, @Valid @RequestBody AdminSeatRequest body) {
+		return this.businesses.changeSeat(principal, id, userId, body);
 	}
 
 	@Operation(summary = "Resend the Owner invite (Theja Admin)", description = "Only while the Owner hasn't joined. With `ownerEmail` (checked like onboarding), or when no Owner invite is left, a new Owner invite for that email replaces the pending one; otherwise the pending one gets a new link for 7 more days. Emailed; the old link stops working. OWNER, SUPPORT. Audited `owner.invite-resend` with the old and new email masked.")

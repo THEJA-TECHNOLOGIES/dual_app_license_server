@@ -92,6 +92,8 @@ public enum ErrorCode {
 			"This device was removed from your account. Its accounts were erased."),
 	CONSOLE_ONLY(HttpStatus.FORBIDDEN, "/problems/console-only", "Console only",
 			"Billing members use the Business console, not Dual App."),
+	NO_SEAT(HttpStatus.FORBIDDEN, "/problems/no-seat", "No Dual App seat",
+			"Your role doesn't include a Dual App seat. Ask your Owner to give you a seat."),
 	WORKSPACE_NOT_FOUND(HttpStatus.NOT_FOUND, "/problems/workspace-not-found", "Workspace not found",
 			"No such workspace in your Business."),
 	WORKSPACE_NAME_TAKEN(HttpStatus.CONFLICT, "/problems/workspace-name-taken", "Workspace name taken",

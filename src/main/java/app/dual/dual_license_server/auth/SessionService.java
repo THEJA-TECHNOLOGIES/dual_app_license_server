@@ -18,7 +18,6 @@ import app.dual.dual_license_server.auth.dto.request.CompleteRequest;
 import app.dual.dual_license_server.auth.dto.request.RefreshRequest;
 import app.dual.dual_license_server.auth.dto.response.SignInResponse;
 import app.dual.dual_license_server.auth.mapper.AuthMapper;
-import app.dual.dual_license_server.business.BusinessRole;
 import app.dual.dual_license_server.business.MembershipService;
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.Ids;
@@ -133,7 +132,7 @@ public class SessionService {
 					.then(Mono.error(new ApiException(ErrorCode.ACCOUNT_DISABLED))))
 				.flatMap(user -> this.memberships.check(user)
 					.flatMap(access -> this.devices.touch(rotation.deviceId())
-						// A Billing member's app session ends here (the new refresh token is never handed out).
+						// The app session of a member without a seat ends here (the new refresh token is never handed out).
 						.flatMap(device -> consoleOnly(access, device.platform())
 							.onErrorResume(error -> this.tokens.revokeFamily(rotation.refreshToken().familyId()).then(Mono.error(error)))
 							.thenReturn(device))
@@ -151,10 +150,9 @@ public class SessionService {
 		return this.devices.remove(principal.userId(), principal.deviceId(), RevokedReason.SIGNED_OUT);
 	}
 
-	/** Billing members use only the console: any other device is 403 {@code /problems/console-only}. */
+	/** Billing members and members without a seat use only the console: any other device is 403, see {@link MembershipService#requireSeat}. */
 	private static Mono<Void> consoleOnly(MembershipService.Access access, Platform platform) {
-		return (access.businessRole() == BusinessRole.BILLING && platform != Platform.WEB)
-				? Mono.error(new ApiException(ErrorCode.CONSOLE_ONLY)) : Mono.empty();
+		return (platform != Platform.WEB) ? MembershipService.requireSeat(access) : Mono.empty();
 	}
 
 	/** One refresh-token family per device: a new sign-in ends the device's earlier session. */

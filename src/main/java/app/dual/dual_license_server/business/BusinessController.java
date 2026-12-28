@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.business.dto.request.ChangeRoleRequest;
+import app.dual.dual_license_server.business.dto.request.ChangeSeatRequest;
 import app.dual.dual_license_server.business.dto.request.DeletionRequestRequest;
 import app.dual.dual_license_server.business.dto.request.InviteMembersRequest;
 import app.dual.dual_license_server.business.dto.request.PolicyRequest;
@@ -137,7 +138,7 @@ public class BusinessController {
 		return this.business.policy(principal.userId());
 	}
 
-	@Operation(summary = "Replace the policy", description = "Owner or Admin. `maxDevicesPerMember` must be 1 or more and within the plan's device limit. Narrowing the policy blocks only new linked accounts and new devices: nothing is deleted and nobody is signed out.")
+	@Operation(summary = "Replace the policy", description = "Owner or Admin. `maxDevicesPerMember` must be 1 or more and within the plan's device limit. `requireLock: true` needs a plan with App Lock, else 400 on `requireLock`. Narrowing the policy blocks only new linked accounts and new devices: nothing is deleted and nobody is signed out.")
 	@ApiResponse(responseCode = "200", description = "The policy.")
 	@ApiResponse(responseCode = "400", description = "Invalid body, with field errors (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
@@ -171,6 +172,21 @@ public class BusinessController {
 	Mono<Void> changeMemberRole(@AuthenticationPrincipal CurrentPrincipal principal,
 			@Parameter(description = "The member's user id.") @PathVariable String userId, @Valid @RequestBody ChangeRoleRequest body) {
 		return this.business.changeRole(principal.userId(), userId, body);
+	}
+
+	@Operation(summary = "Give or take a member's seat", description = "Owner only, for themself too. A member without a seat uses only the console. Giving needs a free seat; taking (Owner and Admins only) signs out their Dual App devices. Billing members never have one.")
+	@ApiResponse(responseCode = "204", description = "Changed, or already so.", content = @Content)
+	@ApiResponse(responseCode = "400", description = "Field error on `usesSeat` (`about:blank`): a Billing member can't have a seat; a plain member can't be without one.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "Missing or invalid access token (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "403", description = "`/problems/business-role-required`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/member-not-found`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/not-enough-seats`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@SecurityRequirement(name = OpenApiConfig.BEARER)
+	@PatchMapping("/members/{userId}/seat")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	Mono<Void> changeMemberSeat(@AuthenticationPrincipal CurrentPrincipal principal,
+			@Parameter(description = "The member's user id.") @PathVariable String userId, @Valid @RequestBody ChangeSeatRequest body) {
+		return this.business.changeSeat(principal.userId(), userId, body.usesSeat());
 	}
 
 	@Operation(summary = "Get a member", description = "Owner or Admin: profile, roles in non-archived workspaces, Dual App devices (a wiped device is listed until it receives the wipe) and the device limit that applies.")

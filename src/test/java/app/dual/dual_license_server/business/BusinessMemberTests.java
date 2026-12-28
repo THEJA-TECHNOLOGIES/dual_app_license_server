@@ -186,7 +186,6 @@ class BusinessMemberTests extends BusinessTestBase {
 			.jsonPath("$.seats.used").isEqualTo(1)
 			.jsonPath("$.seats.invited").isEqualTo(1)
 			.jsonPath("$.seats.free").isEqualTo(0)
-			.jsonPath("$.contactPhone").isEqualTo("+919876543210")
 			.jsonPath("$.myRole").isEqualTo("OWNER");
 	}
 

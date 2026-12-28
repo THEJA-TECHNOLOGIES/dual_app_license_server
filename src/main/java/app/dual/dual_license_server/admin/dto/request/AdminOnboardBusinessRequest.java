@@ -17,8 +17,6 @@ public record AdminOnboardBusinessRequest(@Schema(example = "Acme Digital") @Not
 		@Schema(description = "ISO 3166-1 alpha-2, used for prices; sets country to its English name. Wins over country.", example = "IN", nullable = true) String countryCode,
 		@Size(max = 500) String address, @Size(max = 200) String website,
 		@Size(max = 100) String industry, @Size(max = 32) String teamSize,
-		@Email @Size(max = 254) String billingEmail, @Size(max = 100) String contactName,
-		@Schema(description = "Stored encrypted.") @Size(max = 32) String contactPhone,
 		@Schema(example = "owner@acme.example") @NotBlank @Email @Size(max = 254) String ownerEmail,
 		@NotBlank @Size(max = 80) String ownerName,
 		@Schema(description = "Whether the Owner uses Dual App (takes a seat); default true.") Boolean ownerUsesSeat,

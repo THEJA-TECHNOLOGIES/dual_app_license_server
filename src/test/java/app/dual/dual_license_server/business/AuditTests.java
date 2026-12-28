@@ -51,7 +51,7 @@ class AuditTests extends BusinessTestBase {
 		String inviteId = JsonPath.read(body("/v1/business/members", owner), "$.invites[0].id");
 		delete("/v1/business/invites/" + inviteId, owner).expectStatus().isNoContent();
 		patch("/v1/business", owner, Map.of("name", "Acme Two")).expectStatus().isOk();
-		put("/v1/business/policy", owner, PolicyTests.policy(true, List.of("WHATSAPP", "INSTAGRAM"), null)).expectStatus().isOk();
+		put("/v1/business/policy", owner, PolicyTests.policy(false, List.of("WHATSAPP", "INSTAGRAM"), null)).expectStatus().isOk();
 		String ws = created("/v1/business/workspaces", owner, Map.of("name", "Bakery"));
 		patch("/v1/business/workspaces/" + ws, owner, Map.of("notes", "Main shop")).expectStatus().isOk();
 		put("/v1/business/workspaces/" + ws + "/members/" + plain.userId(), owner, Map.of("role", "MEMBER")).expectStatus()

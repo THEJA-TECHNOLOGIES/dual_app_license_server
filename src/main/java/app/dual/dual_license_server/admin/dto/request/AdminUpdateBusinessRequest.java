@@ -1,7 +1,6 @@
 package app.dual.dual_license_server.admin.dto.request;
 
 import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
@@ -17,9 +16,6 @@ public record AdminUpdateBusinessRequest(@Schema(nullable = true) @Size(min = 1,
 		@Schema(nullable = true) @Size(max = 500) String address,
 		@Schema(nullable = true) @Size(max = 200) String website, @Schema(nullable = true) @Size(max = 100) String industry,
 		@Schema(nullable = true) @Size(max = 32) String teamSize,
-		@Schema(nullable = true) @Email @Size(max = 254) String billingEmail,
-		@Schema(nullable = true) @Size(max = 100) String contactName,
-		@Schema(description = "Stored encrypted.", nullable = true) @Size(max = 32) String contactPhone,
 		@Schema(example = "Customer asked on ticket 5120") @NotBlank @Size(min = 5, max = 500) String reason) {
 
 	@Override

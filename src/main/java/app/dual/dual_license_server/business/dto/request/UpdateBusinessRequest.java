@@ -1,7 +1,6 @@
 package app.dual.dual_license_server.business.dto.request;
 
 import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
@@ -14,10 +13,7 @@ public record UpdateBusinessRequest(@Schema(example = "Acme Digital", nullable =
 		@Schema(nullable = true) @Size(max = 500) String address,
 		@Schema(nullable = true) @Size(max = 200) String website,
 		@Schema(nullable = true) @Size(max = 100) String industry,
-		@Schema(example = "11-50", nullable = true) @Size(max = 32) String teamSize,
-		@Schema(nullable = true) @Email @Size(max = 254) String billingEmail,
-		@Schema(nullable = true) @Size(max = 100) String contactName,
-		@Schema(description = "Stored encrypted.", nullable = true) @Size(max = 32) String contactPhone) {
+		@Schema(example = "11-50", nullable = true) @Size(max = 32) String teamSize) {
 
 	/** Indian GSTIN: state code, PAN, entity number, Z, check character. */
 	public static final String GSTIN = "^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$";

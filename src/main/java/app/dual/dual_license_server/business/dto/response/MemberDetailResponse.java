@@ -14,6 +14,7 @@ public record MemberDetailResponse(@Schema(example = "01936f3a-7b2c-7d4e-9f10-2a
 		@Schema(example = "asha@acme.example") String email,
 		@Schema(example = "ACTIVE") BusinessMember.Status status,
 		@Schema(example = "ADMIN", nullable = true) BusinessRole businessRole,
+		@Schema(description = "Has a Dual App seat; without one only the console works.", example = "true") boolean usesSeat,
 		@Schema(example = "2026-12-01T10:00:00Z") Instant joinedAt,
 		@Schema(description = "Last day (IST) the member signed in or refreshed.", example = "2026-12-17", nullable = true) String lastActiveDay,
 		@Schema(description = "Roles in non-archived workspaces.") List<MemberWorkspaceRoleResponse> workspaceRoles,

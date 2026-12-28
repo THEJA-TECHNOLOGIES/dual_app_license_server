@@ -154,6 +154,7 @@ A Business has members, seats, one plan and one Owner.
 | `GET`, `PATCH /v1/business` | Profile. Only the Owner edits |
 | `GET /v1/business/members`, `/members/{userId}` | List and details |
 | `PATCH /v1/business/members/{userId}` | Change the Business role |
+| `PATCH /v1/business/members/{userId}/seat` | Give or take the Owner's or an Admin's Dual App seat. Owner only |
 | `POST …/members/{userId}/suspend`, `/resume`, `/remove` | Suspend, resume, remove |
 | `POST …/members/{userId}/sign-out-all`, `/wipe`, `/devices/{deviceId}/sign-out` | Device actions |
 | `POST /v1/business/transfer-owner` | Give ownership to an active Admin or Billing member |
@@ -175,14 +176,18 @@ A Business has members, seats, one plan and one Owner.
 - People join only by invite, when they sign up. An invite lasts 7 days.
 - An email with a Personal account can't join a Business.
 - Only the Owner gives or takes the Admin and Billing roles.
-- A pending invite holds a seat, except a Billing one.
+- A pending invite holds a seat, except a Billing one and an Owner who won't use Dual App.
+- An Owner or Admin without a seat uses only the console: app sign-in, refresh and license are 403 `no-seat`.
+- App Lock (`requireLock`) needs a plan with App Lock. After a downgrade it stops for members; the choice is kept for a later upgrade.
+- A member invite links to `<site-url>/invite/?token=…`; Owner, Admin and Billing invites to the console.
+- Onboarding a paid plan needs `seats`, at least the plan's minimum.
 - **Suspend** signs the member out and keeps the seat. **Remove** frees the seat, wipes the devices and disables the user.
 - **Wipe:** at its next refresh, the app gets 403 `device-wiped` and deletes the Business's data on that device.
 - A narrower policy blocks new accounts and devices. It deletes nothing.
 - Every change is written to the audit log. Phone numbers, codes and tokens never are.
 - `POST /dev/businesses` creates a Business without Theja Admin. It exists only with dev tools on.
 
-**Errors:** `business-role-required`, `not-business-admin`, `console-only`, `not-enough-seats`, `email-in-use`, `invite-not-found`,
+**Errors:** `business-role-required`, `not-business-admin`, `console-only`, `no-seat`, `not-enough-seats`, `email-in-use`, `invite-not-found`,
 `invite-expired`, `member-not-found`, `member-suspended`, `business-suspended`, `business-deleted`,
 `owner-change-not-allowed`, `invalid-transfer-target`, `device-wiped`
 
@@ -492,7 +497,7 @@ Staff are in `staff`, never in `users`.
 | Refund asked for, refund done | `refund-request`, `refund-processed` |
 | Staff invite, step-up code, authenticator reset | `staff-invite`, `staff-step-up-code`, `staff-totp-reset` |
 
-- Business billing emails go to the billing email, or else to the Owner.
+- Every email about a Business goes to the Owner's current email. Before the Owner joins, it goes to the pending Owner invite's email. A Business has no separate billing or contact details.
 - Request emails go to `APP_MAIL_SUPPORT_EMAIL`. With none set, a refund request answers 503 and deletion requests send no email.
 - `business-invoice`, `invoice-overdue` and `support-received` exist, but no code uses them.
 
