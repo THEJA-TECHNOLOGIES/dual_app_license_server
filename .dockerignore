@@ -1,3 +1,5 @@
-# Send only the built jar to the Docker build context.
+# Send only the built jar and the New Relic agent with its config to the Docker build context.
 *
 !target/dual-license-server-*.jar
+!target/newrelic/newrelic.jar
+!src/main/resources/newrelic.yml
