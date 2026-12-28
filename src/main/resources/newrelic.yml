@@ -1,0 +1,18 @@
+# New Relic Java agent settings, the same for the test server and production. What differs comes
+# from environment variables, which override this file:
+#   NEW_RELIC_LICENSE_KEY  secret, never put it here; without it the agent stays off
+#   NEW_RELIC_APP_NAME     one per server, e.g. "Dual App API (test)"
+# Any other setting can be overridden as NEW_RELIC_<SECTION>_<SETTING>.
+common: &default_settings
+  # The agent's own log goes to `docker logs`.
+  log_level: info
+  log_file_name: STDOUT
+  # Sends the application's logs, linked to the request that wrote them. On the test server that
+  # includes the sign-in codes ([OTP]) and invite links ([INVITE]) testers need; production never logs those.
+  application_logging:
+    enabled: true
+    forwarding:
+      enabled: true
+
+production:
+  <<: *default_settings

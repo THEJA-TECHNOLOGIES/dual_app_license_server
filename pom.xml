@@ -30,6 +30,7 @@
 		<java.version>25</java.version>
 		<mapstruct.version>1.6.3</mapstruct.version>
 		<lombok-mapstruct-binding.version>0.2.0</lombok-mapstruct-binding.version>
+		<newrelic.version>9.6.0</newrelic.version>
 	</properties>
 	<dependencies>
 		<dependency>
@@ -128,6 +129,14 @@
 			<artifactId>spring-boot-starter-mail-test</artifactId>
 			<scope>test</scope>
 		</dependency>
+		<dependency>
+			<groupId>com.newrelic.agent.java</groupId>
+			<artifactId>newrelic-java</artifactId>
+			<version>${newrelic.version}</version>
+			<scope>provided</scope>
+			<type>zip</type>
+		</dependency>
+
 	</dependencies>
 
 	<build>
@@ -199,6 +208,32 @@
 									<version>${mapstruct.version}</version>
 								</path>
 							</annotationProcessorPaths>
+						</configuration>
+					</execution>
+				</executions>
+			</plugin>
+			<!-- The New Relic agent, to target/newrelic/newrelic.jar for the Dockerfile. Not a dependency: it must not be inside the app jar. -->
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-dependency-plugin</artifactId>
+				<executions>
+					<execution>
+						<id>unpack-newrelic</id>
+						<phase>package</phase>
+						<goals>
+							<goal>unpack</goal>
+						</goals>
+						<configuration>
+							<artifactItems>
+								<artifactItem>
+									<groupId>com.newrelic.agent.java</groupId>
+									<artifactId>newrelic-java</artifactId>
+									<version>${newrelic.version}</version>
+									<type>zip</type>
+									<includes>newrelic/newrelic.jar</includes>
+									<outputDirectory>${project.build.directory}</outputDirectory>
+								</artifactItem>
+							</artifactItems>
 						</configuration>
 					</execution>
 				</executions>

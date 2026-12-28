@@ -94,6 +94,8 @@ Each secret lives in GitHub secrets. The build needs no secrets (tests use Testc
 | `REVENUECAT_PROJECT_ID` | not needed | `APP_REVENUECAT_PROJECT_ID` | RevenueCat project id; required under `prod` and `test` (not a secret) |
 | `REVENUECAT_WEBHOOK_AUTH` | not needed | `APP_REVENUECAT_WEBHOOK_AUTH` | The `Authorization` value set on the RevenueCat webhook; required under `prod` and `test` |
 | `MAIL_URLS` | not needed | `APP_MAIL_LOGO_URL`, `APP_MAIL_SUPPORT_URL`, `APP_MAIL_PRIVACY_URL`, `APP_MAIL_TERMS_URL`, `APP_MAIL_OPEN_APP_URL`, `APP_MAIL_DOWNLOAD_URL`, `APP_MAIL_DEVICES_URL`, `APP_MAIL_PRICING_URL`, `APP_MAIL_CONSOLE_URL` | Links used in emails, one env var each; optional: the test and prod profile files set each server's links (not secrets) |
+| `NEW_RELIC_LICENSE_KEY` | not needed | `NEW_RELIC_LICENSE_KEY` | New Relic ingest license key; optional (without it the Java agent in the image stays off) |
+| `NEW_RELIC_APP_NAME` | not needed | `NEW_RELIC_APP_NAME` | Name in New Relic, one per server, e.g. `Dual App API (test)`; required with the key (not a secret) |
 
 Generate a signing key (prints one line of JSON; pick a new `kid` per key, e.g. by date):
 ```
@@ -107,5 +109,6 @@ docker run --env-file /etc/dual-license/app.env -p 8080:8080 -p 127.0.0.1:8081:8
 - Put the runtime variables (plus `SPRING_PROFILES_ACTIVE=prod`, or `test` on the test server) in the env file, one `NAME=value` per line, no quotes; JSON values work as-is.
 - Port 8080 is the API; 8081 is Actuator health (`/actuator/health/liveness`, `/readiness`) and must stay internal.
 - With profile `prod` or `test`, startup fails naming any missing runtime variable above (mail included: the SMTP sender is used whenever `spring.mail.host` is set; the logging one is dev-only, enable its output with `LOGGING_LEVEL_APP_DUAL_DUAL_LICENSE_SERVER_NOTIFICATION=DEBUG`).
+- New Relic: Maven unpacks the Java agent (`newrelic.version`) to `target/newrelic/newrelic.jar` at `package`; the image runs it with `src/main/resources/newrelic.yml`, one file for every server, overridden by `NEW_RELIC_*` env vars. It sends performance data, errors and every log line. On the test server that deliberately includes sign-in codes (`[OTP]`) and invite links (`[INVITE]`) for the testers; production never logs those. First data shows about 3 minutes after a start; agent 9.6.0 records no MongoDB query timings with driver 5.13.
 - MongoDB must be a replica set (sign-in uses transactions). Atlas always is; a local single node needs `--replSet rs0` and `rs.initiate()`.
 - The Docker image is built only in GitHub Actions from the CI jar: on push to `test` (`ci_test.yml`, which also deploys the test server) and `prod` (`ci.yml`, which only pushes the image to ECR).
