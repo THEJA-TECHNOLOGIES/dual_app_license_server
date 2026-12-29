@@ -67,6 +67,51 @@ Use a different email for each person. An email with a Personal account can't jo
 
 On a new database the Owner must first create the plans: at least a free plan for Personal and one for Business.
 
+## App Store and Play review
+
+Reviewers can't read our email, so review accounts sign in with a fixed code. It works on every server, production too.
+Starting the server creates no account: each account is made the first time someone signs up with its email in the app.
+
+1. Pick the emails: usually two, one that stays on Free and one for a paid plan. Each must be used for nothing else: not a
+   staff email, a Business user or someone with a Business invite.
+2. Pick 6 random digits, not `123456`. All review emails share this code.
+3. Set `APP_REVIEW_ACCOUNT_EMAIL` (the emails, separated by commas, for example
+   `review-free@example.com,review-pro@example.com`) and `APP_REVIEW_ACCOUNT_CODE` on the server and restart it. Never
+   write the code in this repo.
+4. Set `APP_REVENUECAT_ALLOW_SANDBOX=true` while a store review runs, so reviewers can test purchases with sandbox payments.
+5. In the app, sign up once with each email and the code.
+6. In Theja Admin, give the paid review account its plan with **Complimentary**.
+7. In App Store Connect (App Review Information) and Play Console (App access), enter the emails as user names and the
+   code as the password. Add a note such as: "Enter the email. No email arrives. Type the 6-digit password as the code."
+
+- [ ] The code works again and again, for sign-in, for sign-up, and for deleting the account in the app. No code is emailed.
+- [ ] It does not work in the Business console, in Theja Admin or for account deletion on the website.
+- [ ] 5 wrong codes in an hour → 429 `rate-limited` for that network only. Other networks still work.
+- [ ] At the device limit → the longest unused device is signed out. To use several devices at once, give the account a
+      complimentary plan with more devices. Deleting the account loses that plan.
+
+If an account was deleted, sign up again before the next review. When no review is running, clear both settings and restart.
+
+## Sign in with Apple key
+
+Apple asks apps to end Sign in with Apple when an account is deleted. The server needs a key for that. Without it, this is off.
+
+1. In [Apple Developer](https://developer.apple.com/account), open **Certificates, Identifiers & Profiles** → **Keys** and add a key.
+2. Turn on **Sign in with Apple** and choose the app's primary App ID. Register the key.
+3. Download the `.p8` file. Apple allows this only once, so keep it safe. The **Key ID** is on the same page.
+4. The **Team ID** is under **Membership details**.
+5. Set `APP_APPLE_TEAM_ID`, `APP_APPLE_KEY_ID` and `APP_APPLE_PRIVATE_KEY` on the server and restart it.
+   An env file holds one line per value, so write the text of the `.p8` file on one line, without quotes. This prints it:
+
+```bash
+grep -v -- '-----' AuthKey_XXXXXXXXXX.p8 | tr -d '\n'
+```
+
+Never commit the key or paste it in a chat. A key that can't be read stops the server at startup, with a message naming the setting.
+
+To check it: sign in with Apple in the app and delete the account. Then look in the Apple Account settings, under Sign in with Apple:
+Dual App is gone from the list.
+
 ## Test payments
 
 ### Razorpay test mode
@@ -214,6 +259,8 @@ The end of a period is handled by a job at **minute 5 of every hour**. Allow up 
 - [ ] Website with an unknown email → same answer as a known one.
 - [ ] Use the website's `deletionToken` twice → 401 `invalid-deletion-token`.
 - [ ] Business Owner → 409 `owner-must-transfer`.
+- [ ] Signed in with Apple → Dual App is gone from the Apple Account's Sign in with Apple list.
+- [ ] `/v1/me/deletion/start` → 202 with `appleAuthorizationNeeded`: true only for an Apple sign-in with no token kept, while the key is set.
 - [ ] With a store subscription → deleted, and told to cancel in the store.
 - [ ] Sign up again with the same email → a new, empty account.
 - [ ] Business deletion: request with code → support email. Again → 409 `deletion-already-requested`. Cancel → works.
@@ -374,7 +421,7 @@ Reports are in `target/surefire-reports`.
 | Devices, licenses, sync | `DeviceServiceTests`, `LicenseTests`, `LinkedAccountTests` |
 | Business | `BusinessInviteTests`, `BusinessJoinTests`, `BusinessMemberTests`, `WorkspaceTests`, `PolicyTests`, `AuditTests` |
 | Billing | `PersonalBillingTests`, `BusinessBillingTests`, `RazorpayWebhookTests`, `RevenueCatTests`, `ComplimentaryTests` |
-| Deletion | `AccountDeletionTests`, `BusinessDeletionTests`, `AdminBusinessDeleteTests` |
+| Deletion | `AccountDeletionTests`, `AppleRevocationTests`, `BusinessDeletionTests`, `AdminBusinessDeleteTests` |
 | Theja Admin | `Admin…Tests`, `StaffTwoStepTests`, `TestAccountResetTests` |
 | Startup and settings | `ProdProfileTests`, `TestProfileTests`, `RequiredProductionSettingsTests` |
 

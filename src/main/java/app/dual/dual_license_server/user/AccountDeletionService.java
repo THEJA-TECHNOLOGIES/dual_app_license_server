@@ -3,6 +3,7 @@ package app.dual.dual_license_server.user;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 import lombok.RequiredArgsConstructor;
@@ -16,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.auth.AppleTokenService;
 import app.dual.dual_license_server.auth.ConsoleTwoStepService;
 import app.dual.dual_license_server.auth.EmailCodeService;
 import app.dual.dual_license_server.auth.PendingSignIn;
@@ -92,14 +94,23 @@ public class AccountDeletionService {
 
 	private final AuditService audit;
 
-	/** {@code POST /v1/me/deletion/start}: emails a code to the signed-in user's address. */
-	public Mono<Void> start(String userId, String clientIp) {
-		return active(userId).flatMap(user -> ownerCheck(user).then(this.codes.startDeletion(user.email(), clientIp)));
+	private final AppleTokenService appleTokens;
+
+	/**
+	 * {@code POST /v1/me/deletion/start}: emails a code to the signed-in user's address. True when
+	 * {@link #confirm} needs an Apple authorization code to revoke Sign in with Apple.
+	 */
+	public Mono<Boolean> start(String userId, String clientIp) {
+		return active(userId).flatMap(user -> ownerCheck(user).then(this.codes.startDeletion(user.email(), clientIp)))
+			.then(Mono.defer(() -> this.appleTokens.needsAuthorization(userId)));
 	}
 
 	/** {@code POST /v1/me/deletion/confirm}: with a good code, deletes the account at once. */
-	public Mono<Boolean> confirm(String userId, String code) {
-		return active(userId).flatMap(user -> ownerCheck(user).then(this.codes.verifyDeletion(user.email(), code)).then(delete(user)));
+	public Mono<Boolean> confirm(String userId, String code, String appleCode, String clientIp) {
+		return active(userId).flatMap(user -> ownerCheck(user)
+			.then(this.codes.verifyDeletion(user.email(), code, clientIp))
+			.then(this.appleTokens.saveBeforeDeletion(userId, appleCode))
+			.then(delete(user)));
 	}
 
 	/** {@code POST /v1/account-deletion/start}: always completes the same way; only an active account gets a code. */
@@ -164,6 +175,7 @@ public class AccountDeletionService {
 		Query byUser = Query.query(Criteria.where("userId").is(userId));
 		Mono<Void> data = this.mongo.remove(byUser, LinkedAccount.class)
 			.then(this.mongo.remove(byUser, LinkedAccountDevice.class))
+			.then(this.appleTokens.queueRevocations(List.of(userId)))
 			.then(this.mongo.remove(byUser, Identity.class))
 			.then(this.mongo.remove(byUser, PendingSignIn.class))
 			.then(this.mongo.remove(byUser, UserActivityDay.class))
@@ -188,6 +200,8 @@ public class AccountDeletionService {
 					this.events.publishEvent(new AccountDeletedEvent(email, displayName, now, storeActive));
 				}
 			}))
+			// Last, so waiting for Apple holds nothing back; never fails (retried hourly).
+			.then(this.appleTokens.revokeQueued(List.of(userId)))
 			.thenReturn(storeActive));
 	}
 

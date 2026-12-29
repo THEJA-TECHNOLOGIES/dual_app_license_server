@@ -2,6 +2,7 @@ package app.dual.dual_license_server.device;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 
 import lombok.RequiredArgsConstructor;
@@ -160,6 +161,16 @@ public class DeviceService {
 		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
 			.filter(device -> device.platform() != Platform.WEB)
 			.count();
+	}
+
+	/** Signs out the user's longest unused app device; false when there is none. */
+	public Mono<Boolean> signOutLongestUnused(String userId) {
+		return this.devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)
+			.filter(device -> device.platform() != Platform.WEB)
+			.sort(Comparator.comparing(Device::lastSeenAt))
+			.next()
+			.flatMap(device -> remove(userId, device.id(), RevokedReason.SIGNED_OUT).thenReturn(true))
+			.defaultIfEmpty(false);
 	}
 
 	/** True when the device is a console (WEB) session. */

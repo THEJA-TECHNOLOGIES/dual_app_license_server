@@ -13,7 +13,8 @@ public record SocialSignUpRequest(
 		@Schema(description = "`signUpToken` from the 404 response (single use, 10 minutes).", example = "Zk8pQ2v1c2lnbnVw...") @NotBlank @Size(max = 128) String signUpToken,
 		@NotNull @Valid DeviceInfo device,
 		@Schema(description = "Trimmed, 1 to 80 characters. Defaults to the provider's name kept with the token (Google). May be left out by an invited Owner: the name given at onboarding is used.", example = "Asha Rao", nullable = true) String displayName,
-		@Schema(description = "Sign-up from an invite link: the link's token, so an expired invite answers 410 `/problems/invite-expired`. Optional.", nullable = true) @Size(max = 128) String inviteToken) {
+		@Schema(description = "Sign-up from an invite link: the link's token, so an expired invite answers 410 `/problems/invite-expired`. Optional.", nullable = true) @Size(max = 128) String inviteToken,
+		@Schema(description = "After an Apple `SIGN_IN`: the same `authorizationCode` as sent there (Apple accepts it for 5 minutes). Optional; a bad one never fails the sign-up.", nullable = true) @Size(max = 1024) String appleAuthorizationCode) {
 
 	@Override
 	public String toString() {

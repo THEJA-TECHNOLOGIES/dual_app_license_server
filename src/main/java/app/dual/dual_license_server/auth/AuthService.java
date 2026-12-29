@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -59,6 +60,8 @@ public class AuthService {
 
 	private final ConsoleTwoStepService consoleTwoStep;
 
+	private final AppleTokenService appleTokens;
+
 	private final ReactiveMongoTemplate mongo;
 
 	private final Clock clock;
@@ -80,11 +83,11 @@ public class AuthService {
 		Mono<Void> appDevice = console ? Mono.empty() : Mono.fromRunnable(() -> requireAppDevice(request.device()));
 		return limit(SignInBudget.CODE_CHECK, clientIp).then(appDevice)
 			.then(givenName(request.displayName(), EmailCodeService.normalize(request.email())))
-			.flatMap(name -> signInWithEmail(request, name, console));
+			.flatMap(name -> signInWithEmail(request, name, console, clientIp));
 	}
 
-	private Mono<SignInResponse> signInWithEmail(EmailVerifyRequest request, String name, boolean console) {
-		return this.emailCodes.verify(request.email(), request.code(), intent -> {
+	private Mono<SignInResponse> signInWithEmail(EmailVerifyRequest request, String name, boolean console, String clientIp) {
+		Consumer<SignInIntent> beforeUse = intent -> {
 			if (intent == SignInIntent.SIGN_UP) {
 				UserService.requireDisplayName(name);
 				if (console && (request.inviteToken() == null || request.inviteToken().isBlank())) {
@@ -92,7 +95,9 @@ public class AuthService {
 							List.of(Map.of("field", "inviteToken", "message", "is required to join from the console")));
 				}
 			}
-		})
+		};
+		return (console ? this.emailCodes.verify(request.email(), request.code(), beforeUse)
+				: this.emailCodes.verifyApp(request.email(), request.code(), clientIp, beforeUse))
 			.flatMap(verified -> {
 				SignInIdentity identity = new SignInIdentity(Provider.EMAIL, verified.email(), verified.email(), true, null);
 				if (console) {
@@ -123,7 +128,7 @@ public class AuthService {
 		return limit(SignInBudget.GOOGLE, clientIp).then(Mono.fromRunnable(() -> requireAppDevice(request.device())))
 			.then(this.socialTokens.verifyGoogle(request.idToken()))
 			.flatMap(identity -> social(identity, request.intent(), request.device(), request.displayName(),
-					request.inviteToken()));
+					request.inviteToken(), null));
 	}
 
 	/** {@code POST /v1/auth/oauth/apple}. */
@@ -132,7 +137,7 @@ public class AuthService {
 		return limit(SignInBudget.APPLE, clientIp).then(Mono.fromRunnable(() -> requireAppDevice(request.device())))
 			.then(this.socialTokens.verifyApple(request.idToken()))
 			.flatMap(identity -> social(identity, request.intent(), request.device(), request.displayName(),
-					request.inviteToken()));
+					request.inviteToken(), request.appleAuthorizationCode()));
 	}
 
 	/**
@@ -150,20 +155,22 @@ public class AuthService {
 			.flatMap(token -> displayName(request.displayName(), token.identity()))
 			.then(this.mongo.findAndRemove(live, SignUpToken.class))
 			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.INVALID_SIGN_UP_TOKEN)))
-			.flatMap(token -> startSession(signUp(token.identity(), request.displayName(), request.inviteToken()),
+			.flatMap(token -> startSession(signUp(token.identity(), request.displayName(), request.inviteToken())
+				.delayUntil(_ -> this.appleTokens.saveAtSignIn(token.identity(), request.appleAuthorizationCode())),
 					request.device(), request.inviteToken()));
 	}
 
 	/**
 	 * {@code SIGN_IN}: the existing user (by identity, else linked by verified email), or 404
 	 * {@code /problems/account-not-found} with a {@code signUpToken} when the token had a verified
-	 * email. {@code SIGN_UP}: create, or 409 {@code /problems/account-exists}.
+	 * email. {@code SIGN_UP}: create, or 409 {@code /problems/account-exists}. {@code appleCode} is used
+	 * only once the user is known, so after a 404 it still works for {@link #signUpWithSocial}.
 	 */
 	private Mono<SignInResponse> social(SignInIdentity identity, SignInIntent intent, DeviceInfo device,
-			String requestedName, String inviteToken) {
+			String requestedName, String inviteToken, String appleCode) {
 		Mono<User> user = (intent == SignInIntent.SIGN_UP) ? signUp(identity, requestedName, inviteToken)
 				: this.users.findAndLink(identity).switchIfEmpty(Mono.defer(() -> noAccount(identity)));
-		return startSession(user, device, inviteToken);
+		return startSession(user.delayUntil(_ -> this.appleTokens.saveAtSignIn(identity, appleCode)), device, inviteToken);
 	}
 
 	/**
@@ -208,7 +215,7 @@ public class AuthService {
 		String value = Hashes.randomToken();
 		Instant expiresAt = this.clock.instant().plus(SIGN_UP_TOKEN_TTL);
 		SignUpToken token = new SignUpToken(Hashes.sha256(value), identity.provider(), identity.subject(),
-				identity.verifiedEmail(), identity.name(), expiresAt);
+				identity.verifiedEmail(), identity.name(), expiresAt, identity.clientId());
 		notFound.with("signUpToken", value).with("email", identity.verifiedEmail());
 		if (identity.name() != null && !identity.name().isBlank()) {
 			notFound.with("displayName", identity.name());

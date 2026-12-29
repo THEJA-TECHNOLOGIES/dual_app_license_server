@@ -14,7 +14,9 @@ public enum SignInBudget {
 	SOCIAL_SIGN_UP("sign-up-ip:", 30), COMPLETE("complete-ip:", 30), LICENSE("license-device:", 60),
 	LINKED_ACCOUNT_WRITE("linked-account-user:", 600), SITE_FAILURE_REPORT("site-failure-device:", 100),
 	AUDIT_EXPORT("audit-export-business:", 10), ADMIN_CODE_CHECK("admin-verify-ip:", 200), ADMIN_TOTP("admin-totp-ip:", 60),
-	ADMIN_REFRESH("admin-refresh-ip:", 200), ADMIN_REVEAL("admin-reveal-staff:", 20);
+	ADMIN_REFRESH("admin-refresh-ip:", 200), ADMIN_REVEAL("admin-reveal-staff:", 20),
+	/** Wrong codes for the store review account, see {@link ReviewAccountCodes}. */
+	REVIEW_CODE_WRONG("review-code-ip:", 5);
 
 	public static final Duration WINDOW = Duration.ofHours(1);
 

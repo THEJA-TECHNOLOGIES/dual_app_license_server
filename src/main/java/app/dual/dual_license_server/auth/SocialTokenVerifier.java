@@ -21,6 +21,8 @@ public class SocialTokenVerifier {
 
 	private final IdTokenDecoders decoders;
 
+	private final AuthProperties properties;
+
 	/** Google tokens must also carry {@code email_verified: true}. */
 	public Mono<SignInIdentity> verifyGoogle(String idToken) {
 		return decode(this.decoders.google(), idToken).flatMap(jwt -> {
@@ -39,7 +41,8 @@ public class SocialTokenVerifier {
 			String email = jwt.getClaimAsString("email");
 			boolean verified = email != null && isTrue(jwt.getClaims().get("email_verified"));
 			return new SignInIdentity(Provider.APPLE, jwt.getSubject(),
-					verified ? EmailCodeService.normalize(email) : null, verified, null);
+					verified ? EmailCodeService.normalize(email) : null, verified, null,
+					jwt.getAudience().stream().filter(this.properties.apple().audiences()::contains).findFirst().orElse(null));
 		});
 	}
 

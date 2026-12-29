@@ -111,6 +111,16 @@ public class MembershipService {
 			.onErrorResume(ApiException.class, _ -> Mono.empty());
 	}
 
+	/** True when {@code email} has a Business account (a removed member's included) or a pending Business invite. */
+	public Mono<Boolean> isBusinessEmail(String email) {
+		return this.users.findByEmail(email)
+			.filter(user -> user.edition() == User.Edition.BUSINESS)
+			.hasElement()
+			.flatMap(business -> business ? Mono.just(true) : this.invites
+				.findByEmailHashAndUsedAtIsNullAndExpiresAtAfterOrderByCreatedAtDesc(Hashes.sha256(email), this.clock.instant())
+				.hasElements());
+	}
+
 	/** The user as a member of the joining Business (not saved). */
 	public static User asMember(User user, Join join) {
 		return user.withEdition(User.Edition.BUSINESS)

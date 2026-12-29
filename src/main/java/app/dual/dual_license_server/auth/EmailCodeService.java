@@ -96,12 +96,15 @@ public class EmailCodeService {
 
     private final TestAccounts testAccounts;
 
+    private final ReviewAccountCodes reviewCodes;
+
     /**
      * Hand-written (not {@code @RequiredArgsConstructor}) because the pepper is derived here.
      */
     public EmailCodeService(OtpCodeRepository codes, UserService users, MembershipService memberships,
                             ReactiveMongoTemplate mongo, EmailSender emailSender, RateLimiter rateLimiter, AuthProperties properties,
-                            Environment environment, Clock clock, TestAccounts testAccounts) {
+                            Environment environment, Clock clock, TestAccounts testAccounts,
+                            ReviewAccountCodes reviewCodes) {
         this.codes = codes;
         this.users = users;
         this.memberships = memberships;
@@ -111,6 +114,7 @@ public class EmailCodeService {
         this.clock = clock;
         this.pepper = pepper(properties, environment);
         this.testAccounts = testAccounts;
+        this.reviewCodes = reviewCodes;
         this.logOtpCodes = environment.acceptsProfiles(Profiles.of("local | test"));
     }
 
@@ -143,19 +147,27 @@ public class EmailCodeService {
      * Then: {@code SIGN_IN} without a user is 404 {@code /problems/account-not-found} (with an empty
      * {@code invite} when the email has a pending Business invite),
      * {@code SIGN_UP} with a user is 409 {@code /problems/account-exists}; neither stores or sends a code.
+     * The store review account ({@link ReviewAccountCodes}, app only) gets the same answers but no email.
      */
     public Mono<Void> start(EmailStartRequest request, String clientIp) {
         String normalized = normalize(request.email());
+        return ((request.client() == SignInClient.CONSOLE) ? Mono.just(false) : this.reviewCodes.appliesTo(normalized))
+                .flatMap(review -> start(request, normalized, clientIp, review));
+    }
+
+    private Mono<Void> start(EmailStartRequest request, String normalized, String clientIp, boolean review) {
         String emailKey = Hashes.sha256(normalized);
         SignInIntent intent = request.intent();
         boolean console = request.client() == SignInClient.CONSOLE;
         Mono<Void> sendCode = Mono.defer(() -> {
             String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
-            OtpCode otp = new OtpCode(emailKey, hmac(normalized, code), 0, this.clock.instant().plus(CODE_TTL), intent);
-            return this.codes.save(otp).then(send(normalized, code, emailKey));
+            // For the review account it only remembers the intent: the fixed code is used, and a day leaves time to type it.
+            OtpCode otp = new OtpCode(emailKey, hmac(normalized, code), 0,
+                    this.clock.instant().plus(review ? Duration.ofDays(1) : CODE_TTL), intent);
+            return this.codes.save(otp).then(review ? Mono.empty() : send(normalized, code, emailKey));
         });
         Mono<Void> limits = this.rateLimiter.check("code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
-                .then(this.rateLimiter.check("code-email:" + emailKey, signInCodesPerHour(normalized), Duration.ofHours(1)));
+                .then(this.rateLimiter.check("code-email:" + emailLimitKey(emailKey, clientIp, review), signInCodesPerHour(normalized), Duration.ofHours(1)));
         if (console) {
             // Console: only Owner, Admin and Billing members (or people invited as one) get a code;
             // everyone else gets the same 403.
@@ -193,6 +205,24 @@ public class EmailCodeService {
     }
 
     /**
+     * As {@link #verify} for an app sign-in, where the store review account uses its fixed code. That one
+     * works any number of times; without a sign-up started first it only signs in, never creates a user.
+     */
+    public Mono<VerifiedEmail> verifyApp(String email, String code, String clientIp, Consumer<SignInIntent> beforeUse) {
+        String normalized = normalize(email);
+        String emailKey = Hashes.sha256(normalized);
+        return this.reviewCodes.appliesTo(normalized)
+                .flatMap(review -> !review ? verify(email, code, beforeUse)
+                        : this.reviewCodes.check(code, clientIp)
+                        .then(this.codes.findById(emailKey))
+                        .filter(started -> started.expiresAt().isAfter(this.clock.instant()))
+                        .map(OtpCode::intentOrSignIn)
+                        .defaultIfEmpty(SignInIntent.SIGN_IN)
+                        .doOnNext(beforeUse)
+                        .flatMap(intent -> this.codes.deleteById(emailKey).thenReturn(new VerifiedEmail(normalized, intent))));
+    }
+
+    /**
      * Theja Admin staff: sends a code (same limits, storage, pepper and email as users, under
      * {@link #STAFF}) only when {@code eligible} is true; always completes empty, so the answer
      * never shows who is staff. A failed send is only logged, for the same reason.
@@ -216,10 +246,15 @@ public class EmailCodeService {
     /**
      * Account deletion: sends a code for the signed-in user's email under {@link #DELETE} (same
      * lifetime, tries and limits as sign-in codes); a failed send is 503
-     * {@code /problems/email-unavailable}.
+     * {@code /problems/email-unavailable}. The store review account uses its fixed code, so nothing is sent.
      */
     public Mono<Void> startDeletion(String email, String clientIp) {
-        return startDeletion(email, clientIp, Mono.just(true));
+        String normalized = normalize(email);
+        return this.reviewCodes.appliesTo(normalized)
+                .flatMap(review -> !review ? startDeletion(email, clientIp, Mono.just(true))
+                        : this.rateLimiter.check("delete-code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
+                        .then(this.rateLimiter.check("delete-code-email:"
+                                + emailLimitKey(Hashes.sha256(DELETE + normalized), clientIp, true), 5, Duration.ofHours(1))));
     }
 
     /**
@@ -238,6 +273,14 @@ public class EmailCodeService {
                             SignInIntent.SIGN_IN);
                     return this.codes.save(otp).then(send ? send(normalized, code, emailKey) : Mono.empty());
                 });
+    }
+
+    /**
+     * Checks the signed-in user's account deletion code; the store review account's is its fixed code.
+     */
+    public Mono<Void> verifyDeletion(String email, String code, String clientIp) {
+        return this.reviewCodes.appliesTo(normalize(email))
+                .flatMap(review -> review ? this.reviewCodes.check(code, clientIp) : verifyDeletion(email, code));
     }
 
     /**
@@ -357,6 +400,11 @@ public class EmailCodeService {
         } catch (GeneralSecurityException ex) {
             throw new IllegalStateException("HmacSHA256 is always available", ex);
         }
+    }
+
+    /** Per email, but for the review account per email and IP, so a stranger asking for codes can't lock the reviewer out. */
+    private static String emailLimitKey(String emailKey, String clientIp, boolean review) {
+        return review ? emailKey + ":" + clientIp : emailKey;
     }
 
     /** Sign-in codes one address may ask for per hour: 5, or 30 for a test address ({@link TestAccounts}). */

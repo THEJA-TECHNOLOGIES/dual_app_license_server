@@ -54,4 +54,12 @@ public class RateLimiter {
 		});
 	}
 
+	/** Takes back one hit counted by {@link #check} in the current window. */
+	public Mono<Void> giveBack(String key, Duration window) {
+		long now = this.clock.instant().toEpochMilli();
+		long windowStart = now - Math.floorMod(now, window.toMillis());
+		return this.mongo.updateFirst(Query.query(Criteria.where("_id").is(key + ":" + windowStart)), new Update().inc("count", -1),
+				RateLimitCounter.class).then();
+	}
+
 }
