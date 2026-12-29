@@ -134,6 +134,8 @@ The hourly billing job, in order:
 6. Fetch missing invoice links.
 7. Drop seat changes nobody approved.
 
+Separately, at the same minute, `AppleTokenService` retries revoking Apple tokens of deleted users.
+
 MongoDB itself deletes short-lived data with TTL indexes: codes, tokens, tombstones and reports.
 See [data retention](features.md#data-retention).
 

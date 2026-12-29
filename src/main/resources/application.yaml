@@ -92,6 +92,19 @@ app:
   # application-local.yaml and application-test.yaml; never true under prod.
   test-accounts:
     enabled: false
+  # The account App Store and Play reviewers sign in with: its 6-digit code always works in the app
+  # and no code is emailed. Off while either is empty. Only from APP_REVIEW_ACCOUNT_EMAIL and
+  # APP_REVIEW_ACCOUNT_CODE; never put the code in a file.
+  review-account:
+    email: ""
+    code: ""
+  # The Sign in with Apple key, to revoke Apple tokens when an account is deleted. Off, with no calls
+  # to Apple, while any is empty. Only from APP_APPLE_TEAM_ID, APP_APPLE_KEY_ID and
+  # APP_APPLE_PRIVATE_KEY (the text of the .p8 file); never put the key in a file here.
+  apple:
+    team-id: ""
+    key-id: ""
+    private-key: ""
   # License token lifetime (exp) and offline grace after it (grace = exp + grace).
   license:
     valid-for: 7d

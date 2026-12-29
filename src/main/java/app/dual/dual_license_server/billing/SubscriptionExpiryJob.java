@@ -6,6 +6,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 
+import app.dual.dual_license_server.auth.AppleTokenService;
 import app.dual.dual_license_server.user.AccountDeletionService;
 
 /**
@@ -14,6 +15,7 @@ import app.dual.dual_license_server.user.AccountDeletionService;
  * refreshes RevenueCat subscriptions past their period end from RevenueCat, and runs again
  * Razorpay and RevenueCat webhook events whose processing failed in the last 3 days, and fetches
  * invoice links still missing on recent payments, and drops replacement subscriptions nobody approved.
+ * Also hourly: revokes Apple tokens of deleted users that Apple did not take at once.
  * Daily at 02:30 IST: cleans up deleted accounts ({@link AccountDeletionService#cleanUp}).
  * Also turns on scheduling for the plan catalog's reload.
  */
@@ -31,6 +33,8 @@ public class SubscriptionExpiryJob {
 
 	private final AccountDeletionService accountDeletion;
 
+	private final AppleTokenService appleTokens;
+
 	@Scheduled(cron = "0 5 * * * *")
 	void hourly() {
 		this.subscriptions.endExpiredPlans()
@@ -43,6 +47,9 @@ public class SubscriptionExpiryJob {
 			.then(this.subscriptions.fetchMissingInvoiceUrls())
 			.then(this.subscriptions.settleStaleReplacements())
 			.subscribe(null, error -> log.warn("Hourly subscription job failed: {}", error.toString()));
+		// On its own, so a failing billing step never holds it back.
+		this.appleTokens.retryRevocations()
+			.subscribe(null, error -> log.warn("Hourly Apple token job failed: {}", error.toString()));
 	}
 
 	/** On its own, so a failing billing step never holds it back. */

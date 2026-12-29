@@ -18,6 +18,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.admin.dto.response.AdminTestAccountsResetResponse;
+import app.dual.dual_license_server.auth.AppleTokenService;
 import app.dual.dual_license_server.auth.ConsoleTotpPending;
 import app.dual.dual_license_server.auth.EmailCodeService;
 import app.dual.dual_license_server.auth.PendingSignIn;
@@ -70,6 +71,8 @@ public class TestAccountResetService {
 	private final LinkedAccountService linkedAccounts;
 
 	private final EmailCodeService codes;
+
+	private final AppleTokenService appleTokens;
 
 	private final DataCipher cipher;
 
@@ -186,6 +189,7 @@ public class TestAccountResetService {
 			.then(remove("licenses", "userId", ids, License.class, counts))
 			.then(remove("refreshTokens", "userId", ids, RefreshToken.class, counts))
 			.then(remove("devices", "userId", ids, Device.class, counts))
+			.then(this.appleTokens.queueRevocations(ids))
 			.then(remove(null, "userId", ids, Identity.class, counts))
 			.then(remove(null, "userId", ids, PendingSignIn.class, counts))
 			.then(remove(null, "userId", ids, ConsoleTotpPending.class, counts))
@@ -194,7 +198,8 @@ public class TestAccountResetService {
 			.then(remove(null, "userId", ids, UserActivityDay.class, counts))
 			.then(remove(null, "userId", ids, SiteFailure.class, counts))
 			.then(removeNotes(Note.TargetType.USER, ids))
-			.then(remove("users", "_id", ids, User.class, counts));
+			.then(remove("users", "_id", ids, User.class, counts))
+			.then(this.appleTokens.revokeQueued(ids));
 	}
 
 	private Mono<Void> deleteStaff(Targets targets, Map<String, Long> counts) {

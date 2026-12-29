@@ -45,6 +45,9 @@ Users sign in with an email code, Google or Apple. Everyone needs an account, Fr
 - Google and Apple need a verified email to create an account. They link to an existing account with the same verified email.
 - With Google or Apple, a `SIGN_IN` with no account answers 404 with a `signUpToken` (10 minutes, single use).
 - If the device limit is reached, the answer is 409 with the device list and a `pendingSignIn` token (5 minutes).
+- The app can send Apple's `authorizationCode` as `appleAuthorizationCode` with an Apple sign-in or sign-up. The server swaps it
+  for a refresh token and keeps it encrypted, only to revoke it on deletion. A failure is logged and the sign-in still works.
+- One email can have a fixed code, for App Store and Play reviewers. See [testing.md](testing.md#app-store-and-play-review).
 
 **Errors:** `account-not-found`, `account-exists`, `account-disabled`, `email-required`, `invalid-code`, `code-expired`,
 `too-many-attempts`, `invalid-id-token`, `invalid-sign-up-token`, `invalid-pending-sign-in`, `invalid-refresh-token`,
@@ -369,6 +372,10 @@ Theja Owners give them with `POST /admin/v1/users/{id}/complimentary-subscriptio
 
 - The account is deleted at once. All devices are signed out and Personal linked accounts are removed.
 - Razorpay subscriptions are cancelled. If that fails, the delete still works and the cancel is retried.
+- Sign in with Apple is revoked at Apple, on every way of deleting a user (`auth/AppleTokenService`, needs the
+  [key](testing.md#sign-in-with-apple-key)). If that fails, the delete still works and it is retried every hour for 7 days.
+  Someone whose token was never kept is revoked only if the app sends a fresh `appleAuthorizationCode` with `/v1/me/deletion/confirm`.
+  `/v1/me/deletion/start` says when that is needed: 202 with `{"appleAuthorizationNeeded": true}`. It is false for everyone else.
 - Store subscriptions can't be cancelled by us. The answer is then 200 with `storeSubscriptionActive: true`. Otherwise it is 204.
 - A Business Owner must transfer ownership first.
 - The email can sign up again as a new account.
@@ -397,6 +404,7 @@ Members are removed and their devices wiped. If the delete stops half-way, run i
 | Licenses (audit copy) | 90 days after they expire |
 | Deleted linked accounts | 90 days |
 | Invites | 30 days after they expire |
+| Apple tokens of deleted users still to revoke | At most 7 days |
 | Site failure reports | 180 days |
 | Activity days, product events | 400 days |
 | Business audit log | 365 days are shown |

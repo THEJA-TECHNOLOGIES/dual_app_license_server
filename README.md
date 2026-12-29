@@ -125,6 +125,7 @@ ones marked **required**, and names what is missing.
 | `APP_AUTH_CODE_PEPPER` | Secret used to hash email codes | required |
 | `APP_DATA_KEY` | Key that encrypts phone numbers and usernames | required |
 | `APP_AUTH_GOOGLE_CLIENT_IDS`, `APP_AUTH_APPLE_AUDIENCES` | Which Google and Apple apps may sign in | required |
+| `APP_APPLE_TEAM_ID`, `APP_APPLE_KEY_ID`, `APP_APPLE_PRIVATE_KEY` | The Sign in with Apple key, to end that sign-in at Apple when an account is deleted. Off while any is empty. See [testing.md](docs/testing.md#sign-in-with-apple-key) | |
 | `SPRING_MAIL_HOST`, `APP_MAIL_FROM` | Mail server and sender | required |
 | `SPRING_MAIL_USERNAME`, `SPRING_MAIL_PASSWORD` | Mail sign-in | |
 | `APP_RAZORPAY_KEY_ID`, `APP_RAZORPAY_KEY_SECRET`, `APP_RAZORPAY_WEBHOOK_SECRET` | Razorpay | required |
@@ -134,6 +135,7 @@ ones marked **required**, and names what is missing.
 | `APP_ADMIN_BOOTSTRAP_OWNER_EMAIL` | The first staff Owner, used while there is none | |
 | `APP_MAIL_SITE_URL` | Website address used in staff invites | required, set in the profile files |
 | `APP_MAIL_SUPPORT_EMAIL` | Where refund and deletion requests go | |
+| `APP_REVIEW_ACCOUNT_EMAIL`, `APP_REVIEW_ACCOUNT_CODE` | The sign-in for App Store and Play reviewers: one email and its fixed 6-digit code. Off while either is empty. See [testing.md](docs/testing.md#app-store-and-play-review) | |
 | `APP_DEV_TOOLS_ENABLED` | `true` turns on `POST /dev/businesses`. Refused under `prod` | |
 
 If the signing key, pepper or data key is missing locally, the server makes a random one and logs a

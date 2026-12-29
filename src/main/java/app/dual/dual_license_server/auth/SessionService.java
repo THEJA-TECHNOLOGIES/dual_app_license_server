@@ -21,6 +21,7 @@ import app.dual.dual_license_server.auth.mapper.AuthMapper;
 import app.dual.dual_license_server.business.MembershipService;
 import app.dual.dual_license_server.common.Hashes;
 import app.dual.dual_license_server.common.Ids;
+import app.dual.dual_license_server.common.ReviewAccount;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.ratelimit.RateLimiter;
@@ -63,17 +64,20 @@ public class SessionService {
 
 	private final AuthMapper mapper;
 
+	private final ReviewAccount reviewAccount;
+
 	private final Clock clock;
 
 	/**
 	 * Registers the device and issues tokens for an active user. At the device limit this errors
 	 * with 409 {@code /problems/device-limit} carrying a {@code pendingSignIn} for {@link #complete}.
-	 * A suspended Business member or Business is refused first (403).
+	 * A suspended Business member or Business is refused first (403). The store review account never
+	 * stops at the limit: its longest unused device is signed out instead.
 	 */
 	public Mono<SignInResponse> signIn(User user, DeviceInfo info) {
 		return this.memberships.check(user)
 			.flatMap(access -> consoleOnly(access, info.platform()).thenReturn(access))
-			.flatMap(access -> this.devices.registerOrReuse(user.id(), user.planCode(), info)
+			.flatMap(access -> register(user, info)
 				.onErrorResume(error -> ApiException.is(error, ErrorCode.DEVICE_LIMIT),
 						error -> createPendingSignIn(user, info)
 							.flatMap(value -> Mono.error(((ApiException) error).with("pendingSignIn", value))))
@@ -188,6 +192,16 @@ public class SessionService {
 			.setOnInsert("businessId", result.user().businessId());
 		Mono.defer(() -> this.mongo.upsert(today, insertOnly, UserActivityDay.class))
 			.subscribe(null, error -> log.warn("Could not record activity day: {}", error.toString()));
+	}
+
+	private Mono<Device> register(User user, DeviceInfo info) {
+		Mono<Device> device = this.devices.registerOrReuse(user.id(), user.planCode(), info);
+		if (user.edition() == User.Edition.BUSINESS || !this.reviewAccount.is(user.email())) {
+			return device;
+		}
+		return device.onErrorResume(error -> ApiException.is(error, ErrorCode.DEVICE_LIMIT),
+				error -> this.devices.signOutLongestUnused(user.id())
+					.flatMap(freed -> freed ? register(user, info) : Mono.error(error)));
 	}
 
 	private Mono<String> createPendingSignIn(User user, DeviceInfo info) {

@@ -45,6 +45,7 @@ class IndexesTests {
 	void lookupIndexes() {
 		assertIndex("identities", "userId", false, null);
 		assertIndex("refresh_tokens", "familyId", false, null);
+		assertIndex("apple_revocations", "createdAt", false, null);
 		assertIndex("linked_accounts", "userId_updatedAt", false, null);
 		assertIndex("linked_accounts", "workspaceId_updatedAt", false, null);
 		assertIndex("linked_account_devices", "linkedAccountId_deviceId_unique", true, null);

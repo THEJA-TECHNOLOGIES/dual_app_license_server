@@ -23,6 +23,7 @@ import app.dual.dual_license_server.common.web.ClientAddress;
 import app.dual.dual_license_server.common.security.CurrentPrincipal;
 import app.dual.dual_license_server.user.dto.request.DeletionConfirmRequest;
 import app.dual.dual_license_server.user.dto.response.AccountDeletionResponse;
+import app.dual.dual_license_server.user.dto.response.DeletionStartResponse;
 
 /** Deleting the signed-in account (app or console), confirmed with an emailed code. */
 @RestController
@@ -34,15 +35,15 @@ public class AccountDeletionController {
 	private final AccountDeletionService deletion;
 
 	@Operation(summary = "Start deleting the account", description = "Emails a 6-digit code (10 minutes, 5 tries) to the account's address. A Business Owner must transfer ownership first. Limits: 5 per hour per email, 100 per hour per IP.")
-	@ApiResponse(responseCode = "202", description = "Code sent.", content = @Content)
+	@ApiResponse(responseCode = "202", description = "Code sent.")
 	@ApiResponse(responseCode = "401", description = "Missing or invalid access token, removed device or disabled account (`about:blank`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "409", description = "`/problems/owner-must-transfer`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited` (with `Retry-After`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@ApiResponse(responseCode = "503", description = "`/problems/email-unavailable`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@PostMapping("/v1/me/deletion/start")
 	@ResponseStatus(HttpStatus.ACCEPTED)
-	Mono<Void> startAccountDeletion(@AuthenticationPrincipal CurrentPrincipal principal, @ClientAddress String clientIp) {
-		return this.deletion.start(principal.userId(), clientIp);
+	Mono<DeletionStartResponse> startAccountDeletion(@AuthenticationPrincipal CurrentPrincipal principal, @ClientAddress String clientIp) {
+		return this.deletion.start(principal.userId(), clientIp).map(DeletionStartResponse::new);
 	}
 
 	@Operation(summary = "Delete the account", description = "With the emailed code, deletes the account at once: a Business member leaves their Business (workspace linked accounts stay), every device is signed out, Personal linked accounts and sign-in data are removed, and the email can sign up again as a new account. An email confirms it.")
@@ -54,8 +55,8 @@ public class AccountDeletionController {
 	@ApiResponse(responseCode = "429", description = "`/problems/too-many-attempts` (5 wrong codes).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
 	@PostMapping("/v1/me/deletion/confirm")
 	Mono<ResponseEntity<AccountDeletionResponse>> confirmAccountDeletion(@AuthenticationPrincipal CurrentPrincipal principal,
-			@Valid @RequestBody DeletionConfirmRequest body) {
-		return this.deletion.confirm(principal.userId(), body.code())
+			@Valid @RequestBody DeletionConfirmRequest body, @ClientAddress String clientIp) {
+		return this.deletion.confirm(principal.userId(), body.code(), body.appleAuthorizationCode(), clientIp)
 			.map(storeActive -> storeActive ? ResponseEntity.ok(new AccountDeletionResponse(true))
 					: ResponseEntity.noContent().<AccountDeletionResponse>build());
 	}
