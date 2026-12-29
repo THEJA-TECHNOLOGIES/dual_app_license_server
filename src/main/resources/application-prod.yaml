@@ -27,3 +27,6 @@ app:
     devices-url: "https://dualapp.theja.in"
     pricing-url: "https://dualapp.theja.in/pricing"
     console-url: "https://console-dualapp.theja.in"
+logging:
+  level:
+    app.dual.dual_license_server: DEBUG
