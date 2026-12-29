@@ -28,18 +28,20 @@ import app.dual.dual_license_server.user.Identity;
 import app.dual.dual_license_server.user.User;
 
 /** The store review account: its fixed code works for app sign-in, sign-up and deletion, and nowhere else. */
-@TestPropertySource(properties = { "app.review-account.email=Store-Review@theja.in", "app.review-account.code=482915" })
+@TestPropertySource(properties = { "app.review-account.email=Store-Review@theja.in, store-review-pro@theja.in", "app.review-account.code=482915" })
 @ExtendWith(OutputCaptureExtension.class)
 class ReviewAccountTests extends AdminTestBase {
 
 	private static final String EMAIL = "store-review@theja.in";
 
+	private static final String SECOND_EMAIL = "store-review-pro@theja.in";
+
 	private static final String CODE = "482915";
 
 	@BeforeEach
 	void forgetTheAccount() {
-		this.mongo.remove(Query.query(Criteria.where("email").is(EMAIL)), User.class).block();
-		this.mongo.remove(Query.query(Criteria.where("subject").in(EMAIL, "g-" + EMAIL)), Identity.class).block();
+		this.mongo.remove(Query.query(Criteria.where("email").in(EMAIL, SECOND_EMAIL)), User.class).block();
+		this.mongo.remove(Query.query(Criteria.where("subject").in(EMAIL, "g-" + EMAIL, SECOND_EMAIL)), Identity.class).block();
 		this.mongo.remove(Query.query(Criteria.where("email").is(EMAIL)), Staff.class).block();
 		this.mongo.remove(Query.query(Criteria.where("emailHash").is(Hashes.sha256(EMAIL))), BusinessInvite.class).block();
 		this.mongo.remove(new Query(), OtpCode.class).block();
@@ -70,6 +72,19 @@ class ReviewAccountTests extends AdminTestBase {
 
 	void assertInvalidCode(WebTestClient.ResponseSpec response) {
 		response.expectStatus().isUnauthorized().expectBody().jsonPath("$.type").isEqualTo("/problems/invalid-code");
+	}
+
+	@Test
+	void eachEmailOfTheListUsesTheSameCode() {
+		int sent = sender().sentCount(SECOND_EMAIL);
+		start(SECOND_EMAIL, "SIGN_UP", "APP", randomIp()).expectStatus().isAccepted();
+		verify(SECOND_EMAIL, CODE, "install-2", "APP", randomIp()).expectStatus().isOk().expectBody()
+			.jsonPath("$.user.email").isEqualTo(SECOND_EMAIL);
+		signUp();
+		assertThat(sender().sentCount(SECOND_EMAIL)).isEqualTo(sent);
+		String other = randomEmail();
+		start(other, "SIGN_UP", "APP", randomIp()).expectStatus().isAccepted();
+		assertInvalidCode(verify(other, CODE, "install-3", "APP", randomIp()));
 	}
 
 	@Test

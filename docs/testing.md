@@ -69,13 +69,19 @@ On a new database the Owner must first create the plans: at least a free plan fo
 
 ## App Store and Play review
 
-Reviewers can't read our email, so one account signs in with a fixed code. It works on every server, production too.
+Reviewers can't read our email, so review accounts sign in with a fixed code. It works on every server, production too.
+Starting the server creates no account: each account is made the first time someone signs up with its email in the app.
 
-1. Pick an email used for nothing else. It must not be a staff email, a Business user or someone with a Business invite.
-2. Pick 6 random digits, not `123456`.
-3. Set `APP_REVIEW_ACCOUNT_EMAIL` and `APP_REVIEW_ACCOUNT_CODE` on the server and restart it. Never write the code in this repo.
-4. In the app, sign up once with that email and the code.
-5. In App Store Connect (App Review Information) and Play Console (App access), enter the email as the user name and the
+1. Pick the emails: usually two, one that stays on Free and one for a paid plan. Each must be used for nothing else: not a
+   staff email, a Business user or someone with a Business invite.
+2. Pick 6 random digits, not `123456`. All review emails share this code.
+3. Set `APP_REVIEW_ACCOUNT_EMAIL` (the emails, separated by commas, for example
+   `review-free@example.com,review-pro@example.com`) and `APP_REVIEW_ACCOUNT_CODE` on the server and restart it. Never
+   write the code in this repo.
+4. Set `APP_REVENUECAT_ALLOW_SANDBOX=true` while a store review runs, so reviewers can test purchases with sandbox payments.
+5. In the app, sign up once with each email and the code.
+6. In Theja Admin, give the paid review account its plan with **Complimentary**.
+7. In App Store Connect (App Review Information) and Play Console (App access), enter the emails as user names and the
    code as the password. Add a note such as: "Enter the email. No email arrives. Type the 6-digit password as the code."
 
 - [ ] The code works again and again, for sign-in, for sign-up, and for deleting the account in the app. No code is emailed.
@@ -84,7 +90,7 @@ Reviewers can't read our email, so one account signs in with a fixed code. It wo
 - [ ] At the device limit → the longest unused device is signed out. To use several devices at once, give the account a
       complimentary plan with more devices. Deleting the account loses that plan.
 
-If the account was deleted, sign up again before the next review. When no review is running, clear both settings and restart.
+If an account was deleted, sign up again before the next review. When no review is running, clear both settings and restart.
 
 ## Sign in with Apple key
 
