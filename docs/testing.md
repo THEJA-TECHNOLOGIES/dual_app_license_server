@@ -310,6 +310,8 @@ The table comes from `common/exception/ErrorCode`. The text is what the server s
 | `/problems/invalid-id-token` | 401 | The sign-in token could not be verified. |
 | `/problems/invalid-sign-up-token` | 401 | This sign-up can no longer be completed. Start again. |
 | `/problems/invalid-deletion-token` | 401 | This deletion can no longer be completed. Start again. |
+| `/problems/invalid-handoff` | 401 | This link has expired or was already used. Sign in with your email. |
+| `/problems/session-expired` | 401 | Sign in again. |
 | `/problems/invalid-pending-sign-in` | 401 | This sign-in can no longer be completed. Sign in again. |
 | `/problems/invalid-refresh-token` | 401 | Sign in again. |
 | `/problems/token-reused` | 401 | This session was ended for security. Sign in again. |

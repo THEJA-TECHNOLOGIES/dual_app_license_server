@@ -287,6 +287,29 @@ The console uses the email-code endpoints with `"client": "CONSOLE"`.
 **Errors:** `already-subscribed`, `store-subscription-active`, `subscription-not-active`, `no-subscription`, `no-price`,
 `invalid-payment-signature`, `payment-provider-error`
 
+### Manage subscription on the website
+
+Personal users see their plan at `<site-url>/manage-subscription`. Read-only for now: it can't change, cancel or refund.
+
+| Endpoint | What it does |
+| --- | --- |
+| `POST /v1/web/subscription/start` | Emails a 6-digit code. The same 202 for unknown and Business emails, which get no code |
+| `POST /v1/web/subscription/verify` | Swaps the code for a session: `{token, expiresAt}` |
+| `POST /v1/web/subscription/handoff` | For the signed-in app (access token): `{code, expiresAt}` to open the page without an email code |
+| `POST /v1/web/subscription/handoff/verify` | Swaps that code for the same session |
+| `GET /v1/web/subscription` | The plan, its status and dates, price, accounts used, and where a store subscription is managed |
+| `POST /v1/web/subscription/logout` | Ends the session |
+
+**Code:** `billing/WebSubscriptionController`, `WebSubscriptionService`, `WebSession`, `WebHandoff`
+
+**Rules**
+- A session lasts 30 minutes from sign-in and can't be extended. It opens only these endpoints and is not a device.
+- The app opens `/manage-subscription#code=<code>`. The code goes after the `#`, so it is never sent to a web server or logged.
+- The app's code works once, for 2 minutes. At most 30 per hour per user. On any error the page asks for the email code.
+- Only hashes of the session token and the app's code are stored (`web_sessions`, `web_handoffs`).
+
+**Errors:** `invalid-code`, `code-expired`, `too-many-attempts`, `invalid-handoff`, `session-expired`, `personal-only`
+
 ### Seats
 
 Seats can't go below the plan's minimum (`includedSeats`), or below the seats in use plus pending invites. That is 400 on `seats`.

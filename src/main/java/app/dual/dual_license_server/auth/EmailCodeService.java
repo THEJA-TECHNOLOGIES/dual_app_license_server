@@ -67,12 +67,16 @@ public class EmailCodeService {
 	/** Codes that confirm an Owner's Business deletion request; no other code works for it, nor this one elsewhere. */
 	static final String DELETE_BUSINESS = "delete-business:";
 
+    /** Codes that sign in to the website's Manage subscription page, and nothing else. */
+    static final String WEB_SUBSCRIPTION = "web-subscription:";
+
     /** Theja Admin step-up codes: for confirming an action, never for signing in. */
     static final String STAFF_STEP_UP = "staff-step-up:";
 
     /** The send-limit key prefix of each kind of code, by the prefix its email is hashed with. */
     private static final Map<String, String> SEND_LIMITS = Map.of("", "code-email:", STAFF, "staff-code-email:", DELETE,
-            "delete-code-email:", DELETE_BUSINESS, "delete-business-code-email:", STAFF_STEP_UP, "staff-step-up-email:");
+            "delete-code-email:", DELETE_BUSINESS, "delete-business-code-email:", STAFF_STEP_UP, "staff-step-up-email:",
+            WEB_SUBSCRIPTION, "web-subscription-code-email:");
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -288,6 +292,32 @@ public class EmailCodeService {
      */
     public Mono<Void> verifyDeletion(String email, String code) {
         return verify(DELETE, email, code, _ -> {
+        }).then();
+    }
+
+    /**
+     * Website Manage subscription: like {@link #startDeletion(String, String, Mono)}, under
+     * {@link #WEB_SUBSCRIPTION}. The store review account gets a normal emailed code here.
+     */
+    public Mono<Void> startWebSubscription(String email, String clientIp, Mono<Boolean> known) {
+        String normalized = normalize(email);
+        String emailKey = Hashes.sha256(WEB_SUBSCRIPTION + normalized);
+        return this.rateLimiter.check("web-subscription-code-ip:" + clientIp, CODE_SENDS_PER_IP_PER_HOUR, Duration.ofHours(1))
+                .then(this.rateLimiter.check("web-subscription-code-email:" + emailKey, 5, Duration.ofHours(1)))
+                .then(known)
+                .flatMap(send -> {
+                    String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
+                    OtpCode otp = new OtpCode(emailKey, hmac(WEB_SUBSCRIPTION + normalized, code), 0,
+                            this.clock.instant().plus(CODE_TTL), SignInIntent.SIGN_IN);
+                    return this.codes.save(otp).then(send ? send(normalized, code, emailKey) : Mono.empty());
+                });
+    }
+
+    /**
+     * Checks a Manage subscription code like {@link #verify}.
+     */
+    public Mono<Void> verifyWebSubscription(String email, String code) {
+        return verify(WEB_SUBSCRIPTION, email, code, _ -> {
         }).then();
     }
 

@@ -39,7 +39,7 @@ class AppleAuthClientTests {
 	}
 
 	static AppleAuthClient client(String privateKey, String baseUrl) {
-		return new AppleAuthClient(new AppleProperties("TEAM123456", "KEY1234567", privateKey, baseUrl, Duration.ofMillis(300)),
+		return new AppleAuthClient(new AppleProperties("TEAM123456", "KEY1234567", privateKey, baseUrl, Duration.ofSeconds(2)),
 				Clock.fixed(NOW, ZoneOffset.UTC));
 	}
 

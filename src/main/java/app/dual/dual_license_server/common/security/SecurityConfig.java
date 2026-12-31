@@ -2,6 +2,7 @@ package app.dual.dual_license_server.common.security;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
@@ -48,6 +49,9 @@ public class SecurityConfig {
 
 	private static final String REVENUECAT_WEBHOOK = "/v1/webhooks/revenuecat";
 
+	/** Take the website's own session token, which {@code WebSubscriptionService} checks. */
+	private static final Set<String> WEB_SESSION_PATHS = Set.of("/v1/web/subscription", "/v1/web/subscription/logout");
+
 	private static final String LICENSES = "/v1/licenses";
 
 	private static final ServerBearerTokenAuthenticationConverter BEARER = new ServerBearerTokenAuthenticationConverter();
@@ -82,8 +86,8 @@ public class SecurityConfig {
 			})
 			.oauth2ResourceServer(oauth2 -> oauth2
 				// The RevenueCat webhook's Authorization header is its shared secret, not our token.
-				.bearerTokenConverter(exchange -> REVENUECAT_WEBHOOK.equals(exchange.getRequest().getPath().value()) ? Mono.empty()
-						: BEARER.convert(exchange))
+				.bearerTokenConverter(exchange -> (REVENUECAT_WEBHOOK.equals(exchange.getRequest().getPath().value())
+						|| WEB_SESSION_PATHS.contains(exchange.getRequest().getPath().value())) ? Mono.empty() : BEARER.convert(exchange))
 				.jwt(jwt -> jwt.jwtDecoder(accessTokenDecoder)
 					.jwtAuthenticationConverter(token -> Mono.just(new DeviceAuthenticationToken(token))))
 				.authenticationEntryPoint(unauthorized)

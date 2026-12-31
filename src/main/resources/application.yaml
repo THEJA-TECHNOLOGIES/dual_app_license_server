@@ -123,6 +123,12 @@ app:
       - /.well-known/jwks.json
       - /v1/business/invites/*
       - /v1/plans
+      # Manage subscription on the website has its own session; /handoff takes the app's access token.
+      - /v1/web/subscription
+      - /v1/web/subscription/start
+      - /v1/web/subscription/verify
+      - /v1/web/subscription/handoff/verify
+      - /v1/web/subscription/logout
       - /v1/webhooks/razorpay
       - /v1/webhooks/revenuecat
       # Only served when app.dev-tools.enabled (never under prod).

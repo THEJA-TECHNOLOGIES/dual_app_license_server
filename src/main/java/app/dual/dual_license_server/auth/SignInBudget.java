@@ -15,6 +15,8 @@ public enum SignInBudget {
 	LINKED_ACCOUNT_WRITE("linked-account-user:", 600), SITE_FAILURE_REPORT("site-failure-device:", 100),
 	AUDIT_EXPORT("audit-export-business:", 10), ADMIN_CODE_CHECK("admin-verify-ip:", 200), ADMIN_TOTP("admin-totp-ip:", 60),
 	ADMIN_REFRESH("admin-refresh-ip:", 200), ADMIN_REVEAL("admin-reveal-staff:", 20),
+	/** Per user: links from the app to the website's Manage subscription page. */
+	WEB_HANDOFF("web-handoff-user:", 30),
 	/** Wrong codes for the store review account, see {@link ReviewAccountCodes}. */
 	REVIEW_CODE_WRONG("review-code-ip:", 5);
 

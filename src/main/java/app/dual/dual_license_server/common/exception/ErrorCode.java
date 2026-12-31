@@ -32,6 +32,9 @@ public enum ErrorCode {
 			"This sign-up can no longer be completed. Start again."),
 	INVALID_DELETION_TOKEN(HttpStatus.UNAUTHORIZED, "/problems/invalid-deletion-token", "Deletion expired",
 			"This deletion can no longer be completed. Start again."),
+	INVALID_HANDOFF(HttpStatus.UNAUTHORIZED, "/problems/invalid-handoff", "Link expired",
+			"This link has expired or was already used. Sign in with your email."),
+	WEB_SESSION_EXPIRED(HttpStatus.UNAUTHORIZED, "/problems/session-expired", "Session expired", "Sign in again."),
 	INVALID_PENDING_SIGN_IN(HttpStatus.UNAUTHORIZED, "/problems/invalid-pending-sign-in", "Sign-in expired",
 			"This sign-in can no longer be completed. Sign in again."),
 

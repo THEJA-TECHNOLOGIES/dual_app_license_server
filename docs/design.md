@@ -324,6 +324,10 @@ All routes are versioned under `/v1` (Theja Admin under `/admin/v1`), JSON over 
 | PATCH /v1/me | access token | Change `displayName` |
 | POST /v1/me/deletion/start, /confirm | access token | Email a deletion code; with it, delete the account (Business Owner 409) |
 | POST /v1/account-deletion/start, /verify, /confirm | none, rate-limited | Delete an account from the website: email a code; code → summary and `deletionToken`; token → deleted |
+| POST /v1/web/subscription/start, /verify | none, rate-limited | Sign in to the website's Manage subscription page: email a code; code → 30-minute session |
+| POST /v1/web/subscription/handoff | access token | A single-use code (2 minutes) to open that page from the app |
+| POST /v1/web/subscription/handoff/verify | none, rate-limited | That code → the same 30-minute session |
+| GET /v1/web/subscription, POST /logout | website session | The plan to show (read-only); sign out |
 | POST /v1/me/console-2fa/setup, /enable, /disable | access token (console session) | Console 2-step sign-in |
 | POST /v1/auth/console/totp | none, rate-limited | `pendingToken` + authenticator code → tokens (console with 2-step on) |
 | POST /v1/events/upgrade-viewed | access token | Upgrade offer shown (once per user per day) |
