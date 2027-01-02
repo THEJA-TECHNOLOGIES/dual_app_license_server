@@ -289,7 +289,7 @@ The console uses the email-code endpoints with `"client": "CONSOLE"`.
 
 ### Manage subscription on the website
 
-Personal users see their plan at `<site-url>/manage-subscription`. Read-only for now: it can't change, cancel or refund.
+Personal users see, buy, change and cancel their plan at `<site-url>/manage-subscription`, through Razorpay.
 
 | Endpoint | What it does |
 | --- | --- |
@@ -297,18 +297,31 @@ Personal users see their plan at `<site-url>/manage-subscription`. Read-only for
 | `POST /v1/web/subscription/verify` | Swaps the code for a session: `{token, expiresAt}` |
 | `POST /v1/web/subscription/handoff` | For the signed-in app (access token): `{code, expiresAt}` to open the page without an email code |
 | `POST /v1/web/subscription/handoff/verify` | Swaps that code for the same session |
-| `GET /v1/web/subscription` | The plan, its status and dates, price, accounts used, and where a store subscription is managed |
+| `GET /v1/web/subscription` | The plan, its status and dates, price, accounts used, latest payment, refund (`refund`, `canCancelWithRefund`, `refundableAmount`), a lower plan waiting to start, and where a store subscription is managed |
+| `GET /v1/web/subscription/quote?planCode=` | What a plan costs now: `{dueToday, nextAmount, nextOn}` in rupees |
+| `POST /v1/web/subscription/change` | `{planCode}` → `{checkout, checkoutUrl}`: what Razorpay Checkout needs to open on the website, and Razorpay's own page for it |
+| `POST /v1/web/subscription/payment` | What Checkout gave back (payment id, subscription id, signature) → the plan to show now |
+| `POST /v1/web/subscription/cancel` | `{refund}` → the plan to show now |
 | `POST /v1/web/subscription/logout` | Ends the session |
 
-**Code:** `billing/WebSubscriptionController`, `WebSubscriptionService`, `WebSession`, `WebHandoff`
+**Code:** `billing/WebSubscriptionController`, `WebSubscriptionService`, `AutoRefundService`, `AutoRefund`, `WebSession`, `WebHandoff`, and `SubscriptionService.choosePlan` and `planCheckout`
 
 **Rules**
 - A session lasts 30 minutes from sign-in and can't be extended. It opens only these endpoints and is not a device.
 - The app opens `/manage-subscription#code=<code>`. The code goes after the `#`, so it is never sent to a web server or logged.
 - The app's code works once, for 2 minutes. At most 30 per hour per user. On any error the page asks for the email code.
 - Only hashes of the session token and the app's code are stored (`web_sessions`, `web_handoffs`).
+- Buying: monthly, at the Indian price. The plan starts when `/payment` or Razorpay's webhook confirms the payment, whichever comes first.
+- Changing: always a new subscription that the user approves in Razorpay Checkout, because Razorpay can't update a UPI or bank mandate. A higher plan starts on approval and charges the difference for the days left; a lower one charges nothing and starts at the next renewal. Only one change per paid period. An unapproved change is dropped after 24 hours.
+- Cancelling within 7 days of the user's first Razorpay payment ever: the plan is refunded in full and ends at once. After an upgrade only the upgrade's payment is refunded, and the plan before it stays until its paid period ends, then stops. Once per user (`auto_refunds`); staff are not involved. A refund that failed part-way can be finished for 24 hours.
+- A lower plan gives no refund: the higher one stays until the renewal.
+- Cancelling later: no refund, also for an upgrade, and the plan stays until the paid period ends.
+- Store subscriptions are only shown, never changed, cancelled or refunded.
+- Razorpay Checkout opens on the website and hands the result to the page. Razorpay's own page (`checkoutUrl`) doesn't return to it.
 
-**Errors:** `invalid-code`, `code-expired`, `too-many-attempts`, `invalid-handoff`, `session-expired`, `personal-only`
+**Errors:** `invalid-code`, `code-expired`, `too-many-attempts`, `invalid-handoff`, `session-expired`, `personal-only`,
+`already-subscribed`, `change-pending`, `subscription-not-active`, `store-subscription-active`, `no-subscription`, `no-price`,
+`refund-already-used`, `refund-not-available`, `payment-provider-error`
 
 ### Seats
 

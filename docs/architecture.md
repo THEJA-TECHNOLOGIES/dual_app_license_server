@@ -13,7 +13,7 @@ Base package: `app.dual.dual_license_server`. There is one package per area.
 | `license` | Signed licenses and the public key | `LicenseService` |
 | `linkedaccount` | Linked accounts and sync | `LinkedAccountService` |
 | `business` | Businesses, members, invites, workspaces, policy, audit | `BusinessService`, `MembershipService`, `WorkspaceService`, `BusinessLocks`, `AuditService` |
-| `billing` | Plans, prices, subscriptions, webhooks, refunds | `PlanCatalog`, `SubscriptionService`, `WebhookService`, `RevenueCatWebhookService`, `RefundService` |
+| `billing` | Plans, prices, subscriptions, webhooks, refunds | `PlanCatalog`, `SubscriptionService`, `WebhookService`, `RevenueCatWebhookService`, `RefundService`, `AutoRefundService` |
 | `user` | Profile, account deletion, activity, product events | `AccountDeletionService` |
 | `report` | Failed-site reports and the site support list | `SiteFailureController`, `SiteSupportController` |
 | `notification` | Emails | `EmailNotificationListener`, `SmtpEmailSender`, `LoggingEmailSender` |
@@ -76,7 +76,7 @@ These need no user token. The list is `app.security` in `application.yaml`.
 - `/v1/auth/**` (but logout needs a token)
 - `/v1/account-deletion/**`
 - `/v1/plans`
-- `/v1/web/subscription` and its `/start`, `/verify`, `/handoff/verify` and `/logout` (the website's own 30-minute session; `/handoff` needs an access token)
+- `/v1/web/subscription` and its `/start`, `/verify`, `/handoff/verify`, `/quote`, `/change`, `/payment`, `/cancel` and `/logout` (the website's own 30-minute session; `/handoff` needs an access token)
 - `GET /v1/business/invites/{token}`
 - `/.well-known/jwks.json`
 - `/v1/webhooks/razorpay` and `/v1/webhooks/revenuecat` (they check a signature or a secret header)

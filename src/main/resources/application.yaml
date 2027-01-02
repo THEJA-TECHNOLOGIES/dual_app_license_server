@@ -128,6 +128,10 @@ app:
       - /v1/web/subscription/start
       - /v1/web/subscription/verify
       - /v1/web/subscription/handoff/verify
+      - /v1/web/subscription/quote
+      - /v1/web/subscription/change
+      - /v1/web/subscription/payment
+      - /v1/web/subscription/cancel
       - /v1/web/subscription/logout
       - /v1/webhooks/razorpay
       - /v1/webhooks/revenuecat

@@ -55,6 +55,7 @@ public class BillingReset {
 					.thenMany(Flux.fromIterable(named).buffer(IDS_PER_SEARCH))
 					.concatMap(ids -> remove("billingEvents", naming(ids), BillingEvent.class, counts))
 					.then(remove("refunds", refunds, Refund.class, counts))
+					.then(this.mongo.remove(Query.query(Criteria.where("_id").in(ownerIds)), AutoRefund.class))
 					.then(remove("payments", own, Payment.class, counts))
 					.then(remove("subscriptions", own, Subscription.class, counts));
 			});

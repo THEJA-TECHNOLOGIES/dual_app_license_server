@@ -17,14 +17,20 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
+import app.dual.dual_license_server.billing.dto.request.VerifyPaymentRequest;
+import app.dual.dual_license_server.billing.dto.request.WebCancelRequest;
 import app.dual.dual_license_server.billing.dto.request.WebHandoffVerifyRequest;
+import app.dual.dual_license_server.billing.dto.request.WebPlanChangeRequest;
 import app.dual.dual_license_server.billing.dto.request.WebSubscriptionStartRequest;
 import app.dual.dual_license_server.billing.dto.request.WebSubscriptionVerifyRequest;
 import app.dual.dual_license_server.billing.dto.response.WebHandoffResponse;
+import app.dual.dual_license_server.billing.dto.response.WebPlanChangeResponse;
+import app.dual.dual_license_server.billing.dto.response.WebPlanQuoteResponse;
 import app.dual.dual_license_server.billing.dto.response.WebSessionResponse;
 import app.dual.dual_license_server.billing.dto.response.WebSubscriptionResponse;
 import app.dual.dual_license_server.common.OpenApiConfig;
@@ -36,7 +42,7 @@ import app.dual.dual_license_server.common.web.ClientAddress;
 @RestController
 @RequestMapping("/v1/web/subscription")
 @RequiredArgsConstructor
-@Tag(name = "Manage subscription (website)", description = "Personal users. Read-only for now. All but `/handoff` take no access token; `GET` and `/logout` take the session `token` as the Bearer value.")
+@Tag(name = "Manage subscription (website)", description = "Personal users. Only `/handoff` takes an access token; `GET`, `/quote`, `/change`, `/payment`, `/cancel` and `/logout` take the session `token` as the Bearer value.")
 public class WebSubscriptionController {
 
 	private final WebSubscriptionService web;
@@ -89,6 +95,62 @@ public class WebSubscriptionController {
 	Mono<WebSubscriptionResponse> webSubscription(
 			@Parameter(hidden = true) @RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
 		return this.web.view(authorization);
+	}
+
+	@Operation(summary = "What a plan costs now", description = "Changes nothing. On Free the full monthly price; for a higher plan the difference for the days left; for a lower one 0.", security = @SecurityRequirement(name = OpenApiConfig.BEARER))
+	@ApiResponse(responseCode = "200", description = "The price.")
+	@ApiResponse(responseCode = "400", description = "Not a paid Personal plan (`about:blank`, with `errors`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "`/problems/session-expired`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/no-price` or `/problems/no-subscription` (a complimentary plan).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/already-subscribed` (that plan already), `/problems/change-pending` (the last change hasn't started), `/problems/subscription-not-active` (cancelled, or the last payment failed) or `/problems/store-subscription-active`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@GetMapping("/quote")
+	Mono<WebPlanQuoteResponse> webPlanQuote(
+			@Parameter(hidden = true) @RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+			@RequestParam String planCode) {
+		return this.web.quote(authorization, planCode);
+	}
+
+	@Operation(summary = "Buy or change the plan", description = "Gives what Razorpay Checkout needs to open on the website. A bought or higher plan starts once Razorpay confirms the payment; a lower one is approved there and starts at the next renewal. At most 10 per hour.", security = @SecurityRequirement(name = OpenApiConfig.BEARER))
+	@ApiResponse(responseCode = "200", description = "The payment to open.")
+	@ApiResponse(responseCode = "400", description = "Not a paid Personal plan (`about:blank`, with `errors`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "`/problems/session-expired`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/no-price` or `/problems/no-subscription` (a complimentary plan).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/already-subscribed` (that plan already), `/problems/change-pending` (the last change hasn't started), `/problems/subscription-not-active` (cancelled, or the last payment failed) or `/problems/store-subscription-active`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "429", description = "`/problems/rate-limited` (with `Retry-After`).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "502", description = "`/problems/payment-provider-error`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@PostMapping("/change")
+	Mono<WebPlanChangeResponse> changeWebPlan(
+			@Parameter(hidden = true) @RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+			@Valid @RequestBody WebPlanChangeRequest body) {
+		return this.web.change(authorization, body.planCode());
+	}
+
+	@Operation(summary = "Confirm the payment made in Razorpay Checkout", description = "Send what Checkout's success handler gave. Safe to repeat, and together with Razorpay's webhook in any order.", security = @SecurityRequirement(name = OpenApiConfig.BEARER))
+	@ApiResponse(responseCode = "200", description = "The plan to show now, with `lastPayment`.")
+	@ApiResponse(responseCode = "400", description = "`/problems/invalid-payment-signature`, or an invalid body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "`/problems/session-expired`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/no-subscription`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/subscription-not-active`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "502", description = "`/problems/payment-provider-error`; the plan still starts with Razorpay's webhook.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@PostMapping("/payment")
+	Mono<WebSubscriptionResponse> confirmWebPayment(
+			@Parameter(hidden = true) @RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+			@Valid @RequestBody VerifyPaymentRequest body) {
+		return this.web.payment(authorization, body);
+	}
+
+	@Operation(summary = "Cancel the subscription", description = "With `refund` (within 7 days of the user's first payment, once per user): the current plan's payment is refunded and that plan ends at once; after an upgrade that is only the upgrade's payment, and the plan before it stays until its paid period ends. Without: no refund, and the plan stays until the paid period ends.", security = @SecurityRequirement(name = OpenApiConfig.BEARER))
+	@ApiResponse(responseCode = "200", description = "The plan to show now.")
+	@ApiResponse(responseCode = "400", description = "Invalid request body (`about:blank`, with `errors` per field).", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "401", description = "`/problems/session-expired`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "404", description = "`/problems/no-subscription`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "409", description = "`/problems/refund-already-used`, `/problems/refund-not-available` (7 days passed), `/problems/subscription-not-active` (already cancelled) or `/problems/store-subscription-active`.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@ApiResponse(responseCode = "502", description = "`/problems/payment-provider-error`; try again, only what is left is refunded.", content = @Content(mediaType = OpenApiConfig.PROBLEM_JSON, schema = @Schema(implementation = ProblemDoc.class)))
+	@PostMapping("/cancel")
+	Mono<WebSubscriptionResponse> cancelWebSubscription(
+			@Parameter(hidden = true) @RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+			@Valid @RequestBody WebCancelRequest body) {
+		return this.web.cancel(authorization, body.refund());
 	}
 
 	@Operation(summary = "Sign out", security = @SecurityRequirement(name = OpenApiConfig.BEARER))

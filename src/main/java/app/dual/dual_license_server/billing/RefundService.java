@@ -121,9 +121,10 @@ public class RefundService {
 	/**
 	 * Refunds {@code amount} (minor units) at Razorpay, then stores it; a refusal is 502 and nothing
 	 * is stored. Once the whole payment is refunded, see {@link SubscriptionService#endRefunded}.
+	 * {@code staffId} is null for an automatic refund ({@link AutoRefundService}).
 	 */
 	public Mono<Refund> refund(Payment payment, long amount, String staffId, String reason) {
-		Map<String, String> notes = Map.of("refundBy", staffId, "reason",
+		Map<String, String> notes = Map.of("refundBy", (staffId == null) ? "customer" : staffId, "reason",
 				reason.substring(0, Math.min(reason.length(), NOTE_LENGTH)));
 		return this.razorpay.refundPayment(payment.razorpayPaymentId(), amount, notes)
 			// The webhook may already have stored it, so this only adds who and why.

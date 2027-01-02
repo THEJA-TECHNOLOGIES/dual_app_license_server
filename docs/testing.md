@@ -189,6 +189,12 @@ Limits below are called N, because staff can change them. Read the real ones in 
 - [ ] Cancel → plan stays until the end of the period, then free, with an email.
 - [ ] Renewal keeps failing until Razorpay stops → back to Free. Paying again brings the plan back.
 - [ ] Active store subscription, then Razorpay checkout → 409 `store-subscription-active`.
+- [ ] Website Manage subscription: buy Plus with a test UPI payment → Razorpay opens on the website, then the payment is shown and the plan starts.
+- [ ] There, change Plus to Pro → Razorpay asks for the price shown, Pro starts, and Razorpay shows the old subscription cancelled at cycle end.
+- [ ] There, change Pro to Plus → nothing charged for the plan, Pro stays, Plus is shown for the next renewal.
+- [ ] There, cancel within 7 days → full refund in Razorpay, back to Free at once. Buy again and cancel → no second refund.
+- [ ] There, buy Plus, change to Pro and cancel, all within 7 days → only the Pro payment is refunded, back to Plus until the period ends, no renewal.
+- [ ] There, a store subscription → only the link to the store.
 - [ ] Buy, restore and cancel in a store → plan follows the store.
 - [ ] App Lock is offered only when `appLock` is true in `/v1/me`.
 

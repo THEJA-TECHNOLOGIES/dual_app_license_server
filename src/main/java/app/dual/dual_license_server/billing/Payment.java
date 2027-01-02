@@ -23,7 +23,7 @@ public record Payment(@Id String id, @Indexed(name = "subscriptionId") String su
 	public enum Kind {
 		/** A charge for a period of the plan. */
 		SUBSCRIPTION,
-		/** Extra seats for the rest of a period already paid for. */
+		/** Extra seats, or a Personal upgrade, for the rest of a period already paid for. */
 		SEAT_TOPUP
 	}
 

@@ -4,10 +4,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 import lombok.RequiredArgsConstructor;
-import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -16,12 +16,16 @@ import reactor.core.publisher.Mono;
 
 import app.dual.dual_license_server.auth.EmailCodeService;
 import app.dual.dual_license_server.auth.SignInBudget;
+import app.dual.dual_license_server.billing.dto.request.VerifyPaymentRequest;
 import app.dual.dual_license_server.billing.dto.response.WebHandoffResponse;
+import app.dual.dual_license_server.billing.dto.response.WebPaymentResponse;
+import app.dual.dual_license_server.billing.dto.response.WebPlanChangeResponse;
+import app.dual.dual_license_server.billing.dto.response.WebPlanQuoteResponse;
+import app.dual.dual_license_server.billing.dto.response.WebRefundResponse;
 import app.dual.dual_license_server.billing.dto.response.WebSessionResponse;
 import app.dual.dual_license_server.billing.dto.response.WebSubscriptionResponse;
 import app.dual.dual_license_server.billing.mapper.BillingMapper;
 import app.dual.dual_license_server.common.Hashes;
-import app.dual.dual_license_server.common.PlanProperties;
 import app.dual.dual_license_server.common.exception.ApiException;
 import app.dual.dual_license_server.common.exception.ErrorCode;
 import app.dual.dual_license_server.common.ratelimit.RateLimiter;
@@ -31,8 +35,8 @@ import app.dual.dual_license_server.user.UserRepository;
 
 /**
  * The website's Manage subscription page, for active Personal users: a 30-minute session
- * ({@link WebSession}) from an emailed code or from the signed-in app ({@link WebHandoff}), and the
- * plan to show. Read-only: nothing here changes a subscription.
+ * ({@link WebSession}) from an emailed code or from the signed-in app ({@link WebHandoff}), the plan to
+ * show, and buying, changing or cancelling it through Razorpay. Store subscriptions are only shown.
  */
 @Service
 @RequiredArgsConstructor
@@ -47,6 +51,8 @@ public class WebSubscriptionService {
 	private final EmailCodeService codes;
 
 	private final SubscriptionService subscriptions;
+
+	private final AutoRefundService autoRefunds;
 
 	private final PlanCatalog plans;
 
@@ -104,11 +110,51 @@ public class WebSubscriptionService {
 
 	/** {@code GET /v1/web/subscription}. */
 	public Mono<WebSubscriptionResponse> view(String authorization) {
-		return sessionId(authorization).flatMap(id -> this.mongo.findOne(live(id), WebSession.class))
-			.flatMap(session -> this.users.findById(session.userId()))
-			.filter(WebSubscriptionService::allowed)
-			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.WEB_SESSION_EXPIRED)))
-			.flatMap(this::view);
+		return signedIn(authorization).flatMap(this::view);
+	}
+
+	/** {@code GET /quote}: what the plan costs now; changes nothing. */
+	public Mono<WebPlanQuoteResponse> quote(String authorization, String planCode) {
+		return signedIn(authorization).flatMap(user -> this.subscriptions.choosePlan(user, planCode))
+			.map(choice -> this.mapper.toWebQuote(choice.price(), choice.due(), choice.nextOn()));
+	}
+
+	/** {@code POST /change}: what to pay or approve for a first purchase or a change; the plan changes once Razorpay confirms it. */
+	public Mono<WebPlanChangeResponse> change(String authorization, String planCode) {
+		return signedIn(authorization).flatMap(user -> this.subscriptions.planCheckout(user, planCode))
+			.map(started -> new WebPlanChangeResponse(started.checkout(), started.sub().shortUrl()));
+	}
+
+	/** {@code POST /payment}: what Razorpay Checkout gave back on the website; gives the plan to show. */
+	public Mono<WebSubscriptionResponse> payment(String authorization, VerifyPaymentRequest request) {
+		return signedIn(authorization).flatMap(user -> this.subscriptions.confirmPlanCheckout(user.id(), request)
+			.then(Mono.defer(() -> this.users.findById(user.id())))
+			.flatMap(this::view));
+	}
+
+	/**
+	 * {@code POST /cancel}: with {@code refund} what was paid for the current plan goes back and that plan
+	 * ends at once ({@link AutoRefundService}); without, the plan stays until the paid period ends.
+	 */
+	public Mono<WebSubscriptionResponse> cancel(String authorization, boolean refund) {
+		return signedIn(authorization).flatMap(user -> this.subscriptions.givingPlan(user)
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.NO_SUBSCRIPTION)))
+			.flatMap(sub -> {
+				if (sub.source() != Subscription.Source.RAZORPAY) {
+					return Mono.error(new ApiException((sub.source() == Subscription.Source.REVENUECAT) ? ErrorCode.STORE_SUBSCRIPTION_ACTIVE
+							: ErrorCode.NO_SUBSCRIPTION));
+				}
+				return this.subscriptions.scheduledChange(sub).hasElement().flatMap(scheduled -> {
+					if (!scheduled && this.mapper.ends(sub)) {
+						return Mono.error(new ApiException(ErrorCode.SUBSCRIPTION_NOT_ACTIVE));
+					}
+					return refund ? this.subscriptions.dropUnapprovedChanges(user.id()).then(Mono.defer(() -> this.autoRefunds.refund(user, sub)))
+							: this.subscriptions.personalCancel(user.id()).then();
+				});
+			})
+			// The plan may have ended.
+			.then(Mono.defer(() -> this.users.findById(user.id())))
+			.flatMap(this::view));
 	}
 
 	/** {@code POST /logout}: ends the session; fine when it had ended already. */
@@ -120,23 +166,47 @@ public class WebSubscriptionService {
 
 	private Mono<WebSubscriptionResponse> view(User user) {
 		return this.subscriptions.givingPlan(user).map(Optional::of).defaultIfEmpty(Optional.empty()).flatMap(giving -> {
-			Subscription sub = giving.orElse(null);
-			return Mono.zip(this.linkedAccounts.countByUserIdAndDeletedAtIsNull(user.id()), payments(sub), price(sub)).map(tuple -> {
-				List<Payment> payments = tuple.getT2();
-				PlanProperties.Plan limits = this.plans.limits(user.planCode());
-				return this.mapper.toWebSubscription(user, sub, this.plans.canonicalCode(user.planCode()),
-						this.plans.plan(user.planCode()).map(Plan::name).orElse(null), this.plans.isPaid(user.planCode()),
-						tuple.getT3().orElse(null), payments.isEmpty() ? null : payments.getFirst(),
-						payments.isEmpty() ? null : payments.getLast(), tuple.getT1(), limits);
-			});
+			Subscription held = giving.orElse(null);
+			Mono<Optional<Subscription>> change = (held == null) ? Mono.just(Optional.empty())
+					: this.subscriptions.scheduledChange(held).map(Optional::of).defaultIfEmpty(Optional.empty());
+			return Mono.zip(this.linkedAccounts.countByUserIdAndDeletedAtIsNull(user.id()), this.autoRefunds.standing(user.id(), held), price(held), change)
+				.flatMap(found -> {
+					Subscription scheduled = found.getT4().orElse(null);
+					// Its replacement renews instead, so the plan isn't ending.
+					Subscription sub = (scheduled != null) ? held.withCancelAtPeriodEnd(false) : held;
+					AutoRefundService.Standing standing = found.getT2();
+					return this.autoRefunds.made(standing.used())
+						.map(refunds -> toView(user, sub, scheduled, found.getT3().orElse(null), standing, refunds, found.getT1()));
+				});
 		});
 	}
 
-	/** The subscription's Razorpay charges, oldest first. */
-	private Mono<List<Payment>> payments(Subscription sub) {
-		return (sub == null) ? Mono.just(List.of())
-				: this.mongo.find(Query.query(Criteria.where("subscriptionId").is(sub.id())).with(Sort.by("paidAt")), Payment.class)
-					.collectList();
+	private WebSubscriptionResponse toView(User user, Subscription sub, Subscription scheduled, PlanPrice price,
+			AutoRefundService.Standing standing, List<Refund> refunds, long accountsUsed) {
+		List<Payment> payments = standing.payments();
+		boolean razorpay = sub != null && sub.source() == Subscription.Source.RAZORPAY;
+		Payment first = (!razorpay || payments.isEmpty()) ? null : payments.getFirst();
+		Payment last = (!razorpay || payments.isEmpty()) ? null : payments.getLast();
+		boolean ends = sub != null && this.mapper.ends(sub);
+		boolean paid = this.plans.isPaid(user.planCode());
+		// Unknown (null) while a just-made payment hasn't arrived, so the page promises nothing.
+		Boolean withRefund = (!paid || ends) ? Boolean.FALSE
+				: (first == null) ? null : Boolean.valueOf(standing.available(this.clock.instant()));
+		WebRefundResponse refund = refunds.isEmpty() ? null : this.mapper.toWebRefund(standing.used(), refunds,
+				planName(standing.used().planCode()), payments.stream().filter(payment -> payment.id().equals(refunds.getFirst().paymentId()))
+					.map(Payment::method).filter(Objects::nonNull).findFirst().orElse(null));
+		PlanPrice next = (scheduled == null) ? price : null;
+		WebPaymentResponse latest = (last == null || !last.subscriptionId().equals(sub.id())) ? null
+				: this.mapper.toWebPayment(last, this.plans.canonicalCode(sub.planCode()), planName(sub.planCode()), next,
+						(ends || next == null) ? null : sub.currentPeriodEnd());
+		return this.mapper.toWebSubscription(user, sub, this.plans.canonicalCode(user.planCode()), planName(user.planCode()), paid, price,
+				first, last, accountsUsed, this.plans.limits(user.planCode()), withRefund,
+				Boolean.TRUE.equals(withRefund) ? standing.total() : null, refund, latest,
+				(scheduled == null) ? null : planName(scheduled.planCode()), scheduled);
+	}
+
+	private String planName(String planCode) {
+		return this.plans.plan(planCode).map(Plan::name).orElse(null);
 	}
 
 	/** The price the subscription is charged at, which may not be the newest one. */
@@ -145,6 +215,14 @@ public class WebSubscriptionService {
 				: this.mongo.findOne(Query.query(Criteria.where("razorpayPlanId").is(sub.razorpayPlanId())), PlanPrice.class)
 					.map(Optional::of)
 					.defaultIfEmpty(Optional.empty());
+	}
+
+	/** The user of a live session; 401 without one. */
+	private Mono<User> signedIn(String authorization) {
+		return sessionId(authorization).flatMap(id -> this.mongo.findOne(live(id), WebSession.class))
+			.flatMap(session -> this.users.findById(session.userId()))
+			.filter(WebSubscriptionService::allowed)
+			.switchIfEmpty(Mono.error(() -> new ApiException(ErrorCode.WEB_SESSION_EXPIRED)));
 	}
 
 	private Mono<WebSessionResponse> newSession(User user) {

@@ -50,7 +50,8 @@ public class SecurityConfig {
 	private static final String REVENUECAT_WEBHOOK = "/v1/webhooks/revenuecat";
 
 	/** Take the website's own session token, which {@code WebSubscriptionService} checks. */
-	private static final Set<String> WEB_SESSION_PATHS = Set.of("/v1/web/subscription", "/v1/web/subscription/logout");
+	private static final Set<String> WEB_SESSION_PATHS = Set.of("/v1/web/subscription", "/v1/web/subscription/quote",
+			"/v1/web/subscription/change", "/v1/web/subscription/payment", "/v1/web/subscription/cancel", "/v1/web/subscription/logout");
 
 	private static final String LICENSES = "/v1/licenses";
 

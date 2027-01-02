@@ -300,6 +300,7 @@ The MongoDB collections below hold everything the server knows: users and their 
 | subscriptions | \_id, ownerType (USER, BUSINESS), ownerId, source (RAZORPAY, REVENUECAT), externalId, planCode, razorpayPlanId, period, region, seats, status (CREATED, ACTIVE, PENDING, HALTED, CANCELLED, COMPLETED), currentPeriodEnd, cancelAtPeriodEnd, planEndedAt, cancelRetryAt, createdAt, updatedAt, shortUrl | One per purchase chain; index on ownerType + ownerId, unique externalId |
 | payments | \_id, subscriptionId, ownerType, ownerId, razorpayPaymentId, razorpayInvoiceId, amount, currency, status, paidAt, invoiceUrl | Unique razorpayPaymentId |
 | refunds | \_id, paymentId, razorpayRefundId, amount, currency, status (PENDING, PROCESSED, FAILED), reason, staffId, createdAt, processedAt, planEnded | Unique razorpayRefundId; index on paymentId |
+| auto\_refunds | \_id (userId), planCode, paidOn, requestedAt, lockedUntil, completedAt, refundIds | A user's one automatic refund; the \_id makes a second impossible |
 | billing\_events | \_id (provider event ID), source, type, payload, receivedAt, processedAt, redactedAt | Unique \_id makes webhooks idempotent |
 | licenses | \_id (jti), userId, deviceId, planCode, issuedAt, expiresAt, revokedAt | Audit and revocation |
 | otp\_codes, rate\_limits, pending\_sign\_ins, sign\_up\_tokens, account\_deletion\_tokens | key, hash or count, expiresAt | TTL index, replaces Redis |
@@ -327,7 +328,10 @@ All routes are versioned under `/v1` (Theja Admin under `/admin/v1`), JSON over 
 | POST /v1/web/subscription/start, /verify | none, rate-limited | Sign in to the website's Manage subscription page: email a code; code → 30-minute session |
 | POST /v1/web/subscription/handoff | access token | A single-use code (2 minutes) to open that page from the app |
 | POST /v1/web/subscription/handoff/verify | none, rate-limited | That code → the same 30-minute session |
-| GET /v1/web/subscription, POST /logout | website session | The plan to show (read-only); sign out |
+| GET /v1/web/subscription, POST /logout | website session | The plan to show; sign out |
+| GET /v1/web/subscription/quote, POST /change | website session | What a plan costs now; the Razorpay Checkout to buy it or approve the change |
+| POST /v1/web/subscription/payment | website session | Confirm what Checkout gave back; the plan to show |
+| POST /v1/web/subscription/cancel | website session | Cancel: within 7 days of the first payment a refund of the current plan's payment (once per user), else at the end of the paid period |
 | POST /v1/me/console-2fa/setup, /enable, /disable | access token (console session) | Console 2-step sign-in |
 | POST /v1/auth/console/totp | none, rate-limited | `pendingToken` + authenticator code → tokens (console with 2-step on) |
 | POST /v1/events/upgrade-viewed | access token | Upgrade offer shown (once per user per day) |
